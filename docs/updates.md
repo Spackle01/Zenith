@@ -45,7 +45,9 @@ browser.
 ## Publishing a release the button can see
 
 Build with `npm run dist`, create a GitHub release whose tag is the new version (`v0.0.10a`; the package
-version is `0.0.10-a`) and attach `dist/Zenith-Setup-<version>.exe`. Within four hours, or when someone presses
+version is `0.0.10-a`) and attach `dist/Zenith-Setup-<version>.exe`. The installer is a one-click, per-user
+installer (no wizard, no administrator rights, so nothing can fail on a protected temp folder or an elevation prompt);
+the icon of the installer, the .exe and every window is `build/icon.png` (`build/icon.svg` is its source). Within four hours, or when someone presses
 the button, every installed Zenith older than that lights up.
 
 ## Trying it without publishing

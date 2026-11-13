@@ -66,6 +66,9 @@ function harden(contents) {
   contents.on('will-navigate', (e) => e.preventDefault());
 }
 
+// The icon of every window (the taskbar, Alt+Tab). An installed copy also has it in its .exe (build/icon.png).
+const APP_ICON = path.join(__dirname, 'icon.png');
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1440,
@@ -76,6 +79,7 @@ function createWindow() {
     show: false,
     backgroundColor: nativeTheme.shouldUseDarkColors ? BG.dark : BG.light,
     title: 'Zenith',
+    icon: APP_ICON,
     webPreferences: WEB_PREFS,
   });
 
@@ -128,6 +132,7 @@ function openSettings() {
     fullscreenable: false,
     show: false,
     title: 'Settings',
+    icon: APP_ICON,
     webPreferences: WEB_PREFS,
   });
   settingsWin.webContents.on('did-finish-load', () => applyPluginUi(settingsWin.webContents));
@@ -408,6 +413,7 @@ function openNoteWindow(req) {
     show: false,
     backgroundColor: bgNow(),
     title: found.title || 'Note',
+    icon: APP_ICON,
     webPreferences: WEB_PREFS,
   });
   const ctx = { key, projectId: p.id, brain: name, path: found.path, edit: req.edit === true, fresh: req.fresh === true, focused: false, flushed: false, flushing: false, timer: 0 };

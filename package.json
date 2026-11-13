@@ -28,6 +28,7 @@
       "output": "dist"
     },
     "win": {
+      "icon": "build/icon.png",
       "target": [
         {
           "target": "nsis",
@@ -38,9 +39,14 @@
       ]
     },
     "nsis": {
-      "oneClick": false,
+      "oneClick": true,
       "perMachine": false,
-      "allowToChangeInstallationDirectory": true
+      "runAfterFinish": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "Zenith",
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "Zenith-Setup-${version}.${ext}"
     }
   },
   "devDependencies": {
