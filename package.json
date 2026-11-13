@@ -8,7 +8,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test test/design-docs.test.cjs test/updater.test.cjs test/markdown.test.cjs test/markdown-obsidian.test.cjs test/brain.test.cjs test/providers.test.cjs test/wires.test.cjs test/scheduler.test.cjs test/plugin-store.test.cjs test/plugin-runtime.test.cjs && electron test/plugin-integration.test.cjs && electron test/harness.test.cjs && electron test/wires-live.test.cjs",
-    "dist": "electron-builder --win nsis --x64",
+    "dist": "electron-builder --win nsis --x64 && node scripts/check-arch.cjs",
     "postinstall": "node node_modules/electron/install.js"
   },
   "engines": {
@@ -18,7 +18,6 @@
     "appId": "app.zenith.desktop",
     "productName": "Zenith",
     "asar": false,
-    "electronDist": "node_modules/electron/dist",
     "files": [
       "app/**/*",
       "package.json",
