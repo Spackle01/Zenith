@@ -156,6 +156,45 @@ ipcMain.handle('plugins:toggle', (e, id, enabled) => pluginSender(e) ? plugins.t
 ipcMain.on('settings:open', openSettings);
 ipcMain.handle('app:version', () => app.getVersion());
 
+// Updates: the button in the corner lights up by itself when a newer Zenith has been released (updater.cjs).
+// 0.0.10-a is written the way the releases are named: 0.0.10a.
+const shownVersion = (v) => String(v || '').replace(/-(?=[a-z])/i, '');
+const updater = require('./updater.cjs').createUpdater({
+  version: app.getVersion(),
+  packaged: app.isPackaged,
+  dir: path.join(app.getPath('temp'), 'zenith-update'),
+  // a local fake of the releases API, for trying the button without publishing anything (loopback addresses only)
+  api: process.env.ZENITH_UPDATE_API || undefined,
+  allowHttp: Boolean(process.env.ZENITH_UPDATE_API),
+  firstDelay: Number(process.env.ZENITH_UPDATE_FIRST_MS) || undefined,
+  onChange: (state) => broadcast('update:changed', state),
+  openExternal: (url) => shell.openExternal(url),
+  confirm: async (info) => {
+    const mb = info.size ? ' (' + Math.max(1, Math.round(info.size / 1048576)) + ' MB)' : '';
+    const notes = String(info.notes || '').replace(/\r/g, '').trim().slice(0, 700);
+    const options = {
+      type: 'question', title: 'Update Zenith', message: 'Update to ' + shownVersion(info.version) + '?',
+      detail: 'You have ' + shownVersion(info.current) + '. Zenith downloads the new version' + mb + ', closes, installs it and opens again. Agents that are working are stopped.' + (notes ? '\n\n' + notes : ''),
+      buttons: ['Later', 'Update'], defaultId: 1, cancelId: 0, noLink: true,
+    };
+    const result = win && !win.isDestroyed() ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
+    return result.response === 1;
+  },
+  // the installer runs silently and starts the new version; if Windows wants more rights than a silent start has,
+  // it opens the installer's own window instead
+  launch: (file) => new Promise((resolve, reject) => {
+    let child;
+    try { child = require('node:child_process').spawn(file, ['/S', '--updated', '--force-run'], { detached: true, stdio: 'ignore' }); } catch (e) { reject(e); return; }
+    child.once('error', () => { shell.openPath(file).then((problem) => (problem ? reject(new Error(problem)) : resolve()), reject); });
+    child.once('spawn', () => { child.unref(); resolve(); });
+  }),
+  quit: () => app.quit(),
+});
+const updateSender = (e) => win && !win.isDestroyed() && e.sender === win.webContents;
+ipcMain.handle('update:state', (e) => (updateSender(e) ? updater.state() : null));
+ipcMain.handle('update:check', (e) => (updateSender(e) ? updater.check(true) : null));
+ipcMain.handle('update:install', (e) => (updateSender(e) ? updater.install() : { ok: false, error: 'Not allowed.' }));
+
 const providers = require('./providers.cjs');
 const broadcastProviders = () => {
   require('./catalog.cjs').invalidate();
@@ -500,6 +539,7 @@ ipcMain.on('access:set', (_e, mode) => chat.setAccess(mode));
 let pluginsDisposed = false, pluginsDisposing = false;
 app.on('before-quit', (event) => {
   chat.cancelAll();
+  updater.stop();
   if (pluginsDisposed) return;
   event.preventDefault();
   if (pluginsDisposing) return;
@@ -701,9 +741,16 @@ if (!single) {
     } catch (error) {
       dialog.showErrorBox('Plugins could not start', error.message || String(error));
     }
-    // The lead's design tools list the library and save a design made here (its sample page becomes the preview).
-    require('./harness/index.cjs').setDesignHost({ list: () => designs.list(), save: (input) => designs.save(input) });
+    // The agents' design tools list the library, read a design in full, copy one into the workspace and save a design
+    // made here (its sample page becomes the preview).
+    require('./harness/index.cjs').setDesignHost({
+      list: () => designs.list(),
+      get: (name, section) => designs.get(name, section),
+      use: (name, root) => designs.use(name, root),
+      save: (input) => designs.save(input),
+    });
     createWindow();
+    updater.start();
   });
   app.on('window-all-closed', () => app.quit());
 }

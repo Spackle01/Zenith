@@ -374,7 +374,7 @@ app.whenReady().then(async () => {
     !names('manager').includes('plugin_list') && !names('main', { plan: true }).includes('plugin_list') &&
     ['team_message', 'team_wait', 'board_post', 'board_read', 'write', 'shell', 'page_check', 'page_audit', 'web_search'].every((n) => names('manager').includes(n)) && !names('manager').includes('subagent_spawn') && !names('manager').includes('blueprint_write') && !names('manager').includes('team_start') &&
     names('manager', { delegate: true }).includes('subagent_spawn') && names('manager', { architect: true }).includes('blueprint_write') && !names('worker', { delegate: true, architect: true }).some((n) => n === 'subagent_spawn' || n === 'blueprint_write') &&
-    names('main', { plan: true }).join(',') === 'read,list,glob,grep,todo_write', names('main', { plan: true }).join(','));
+    names('main', { plan: true }).join(',') === 'read,list,glob,grep,design_list,design_get,todo_write', names('main', { plan: true }).join(','));
 
   /* ---------- K. a CLI that hangs is ended and its agent moved to another model ---------- */
   console.log('\nK. a hung CLI');
@@ -434,9 +434,31 @@ app.whenReady().then(async () => {
   console.log('\nM. designs');
   const designs = require('../app/designs.cjs');
   const base = designs.list();
-  check('the design library loads, each entry with a picture that exists',
-    base.builtin.length >= 8 && base.builtin.every((d) => /^designs\//.test(d.image) && fs.existsSync(path.join(__dirname, '..', 'app', 'renderer', d.image))) && base.custom.length === 0,
-    JSON.stringify(base.builtin.map((d) => d.image)));
+  const shippedAll = [...base.systems, ...base.templates];
+  check('the design library loads: eleven design systems and the slide templates, each with a picture that exists and a brief',
+    base.systems.length === 11 && base.templates.length >= 30 && base.custom.length === 0 &&
+    shippedAll.every((d) => /^designs\/(systems|templates)\/.+\.jpg$/.test(d.image) && fs.existsSync(path.join(__dirname, '..', 'app', 'renderer', d.image)) && d.brief.length > 200 && d.brief.length <= 4000) &&
+    base.systems.every((d) => d.group === 'system' && d.source && d.license) && !('builtin' in base) && !('skills' in base),
+    JSON.stringify(shippedAll.filter((d) => !fs.existsSync(path.join(__dirname, '..', 'app', 'renderer', d.image))).map((d) => d.image)));
+  const gotSys = designs.get('Carbon');
+  const gotSec = designs.get('shadcn/ui', 'Typography');
+  const gotTpl = designs.get('8-Bit Orbit');
+  check('design_get: a design system comes back whole with its tokens and component CSS, a section on its own, a long template as its short version',
+    gotSys.ok && /--color-interactive: #0f62fe/i.test(gotSys.tokens) && /Component CSS/.test(gotSys.text) && /Do's and Don'ts/.test(gotSys.text) &&
+    gotSec.ok && gotSec.section === 'Typography' && gotSec.text.length > 100 && gotSec.text.length < 4000 &&
+    gotTpl.ok && gotTpl.sections.length > 3 && /short version/.test(gotTpl.note) && /:root/.test(gotTpl.text) &&
+    !designs.get('no such design').ok && !designs.get('Carbon', 'No Such Section').ok && /Sections:/.test(designs.get('Carbon', 'No Such Section').error),
+    JSON.stringify({ sys: gotSys.ok, sec: gotSec.ok, tpl: gotTpl.ok && gotTpl.sections }));
+  check('a name ends where a word does and a part of a name is found only when it is unique',
+    designs.find('carbon').entry.id === 'carbon' && designs.find('shadcn').entry.id === 'shadcn-ui' && designs.find('st').error && /More than one|No design/.test(designs.find('st').error),
+    JSON.stringify(designs.find('st')).slice(0, 200));
+  harness.setRoot(ws);
+  const usedSys = designs.use('Carbon', ws);
+  const usedTpl = designs.use('8-Bit Orbit', ws);
+  check('design_use copies a design into the workspace: DESIGN.md, and a template\'s template.html',
+    usedSys.ok && fs.existsSync(path.join(ws, 'design', 'carbon', 'DESIGN.md')) && /#0f62fe/i.test(file('design/carbon/DESIGN.md')) &&
+    usedTpl.ok && fs.existsSync(path.join(ws, 'design', '8-bit-orbit', 'template.html')) && usedTpl.files[0] === 'design/8-bit-orbit/DESIGN.md' && !designs.use('Carbon', path.join(ws, 'nope')).ok && !designs.use('Carbon', '').ok,
+    JSON.stringify([usedSys, usedTpl.files]));
   const saved = await designs.save({
     name: 'Test copper', description: 'Warm editorial test.', style: 'Editorial', colors: ['#2b1a12', '#e8dcc8'], fonts: ['Georgia'],
     guide: 'Use #2b1a12 for the page and #e8dcc8 for text. Headlines Georgia 48/1.1, body 16/1.6. Radius 0. One accent bar. Do keep it flat; avoid shadows.',
@@ -446,14 +468,29 @@ app.whenReady().then(async () => {
   check('a design made here is rendered into a preview and listed as custom',
     saved.ok && after.custom.length === 1 && after.custom[0].name === 'Test copper' && /^data:image\/png;base64,/.test(after.custom[0].image),
     JSON.stringify(saved).slice(0, 400));
+  check('a custom design reads as its style guide and copies in as a DESIGN.md',
+    /#2b1a12/.test(designs.get('Test copper').guide) && designs.use('Test copper', ws).ok && /Georgia/.test(file('design/' + saved.design.id + '/DESIGN.md')));
   check('and it can be removed again', designs.remove(saved.design.id).ok && designs.list().custom.length === 0);
-  harness.setDesignHost({ list: () => designs.list(), save: (i) => designs.save(i) });
+  harness.setDesignHost({ list: () => designs.list(), get: (n, s) => designs.get(n, s), use: (n, r) => designs.use(n, r), save: (i) => designs.save(i) });
   const designListed = json(await harness.call('main', 'design_list', {}));
   const designForManager = json(await harness.call('m1', 'design_list', {}));
-  check('the lead and its managers can use the design tools, a worker is not offered them',
-    designListed && designListed.designs.length >= 8 && /SOFTWAVE/.test(designListed.designs[0].name) &&
-    designForManager && designForManager.designs.length >= 8 && !harness.defsFor('worker').some((d) => d.name === 'design_save'),
-    JSON.stringify(designListed).slice(0, 200) + ' ' + JSON.stringify(designForManager).slice(0, 120));
+  check('the lead and its managers can list the library: systems, slide templates and custom',
+    designListed && designListed.systems.length === 11 && designListed.templates.length >= 30 && Array.isArray(designListed.custom) &&
+    designForManager && designForManager.systems.length === 11 && designListed.systems.some((d) => d.name === 'Carbon' && d.description),
+    JSON.stringify(designListed).slice(0, 200));
+  const viaGet = await harness.call('main', 'design_get', { name: 'daisyUI', section: 'Overview' });
+  const viaGetBad = await harness.call('main', 'design_get', { name: 'nothing like it' });
+  fs.rmSync(path.join(ws, 'design'), { recursive: true, force: true });
+  const viaUse = await harness.call('main', 'design_use', { name: 'Mantine' });
+  check('design_get and design_use run through the harness: a section, an error for an unknown name, a copy into the workspace',
+    viaGet && /daisyUI/i.test(viaGet.text) && viaGetBad && viaGetBad.error && viaUse && viaUse.copied && viaUse.read === 'design/mantine/DESIGN.md' && /design\/mantine\/DESIGN\.md/.test(viaUse.note) && fs.existsSync(path.join(ws, 'design', 'mantine', 'DESIGN.md')),
+    JSON.stringify([viaGet && viaGet.text && viaGet.text.slice(0, 80), viaGetBad, viaUse]));
+  const toolNames = (role, opts) => harness.defsFor(role, opts).map((d) => d.name);
+  check('every role that builds can read a design and copy it in, only the lead and its managers can save one, planning only reads',
+    ['design_list', 'design_get', 'design_use'].every((n) => toolNames('worker').includes(n) && toolNames('main').includes(n) && toolNames('manager').includes(n)) &&
+    !toolNames('worker').includes('design_save') && toolNames('main').includes('design_save') && toolNames('manager').includes('design_save') &&
+    toolNames('main', { plan: true }).includes('design_get') && !toolNames('main', { plan: true }).includes('design_use'),
+    toolNames('worker').join(','));
 
   /* ---------- N. AI work mode: one agent does the whole job ---------- */
   console.log('\nN. one-agent work mode');

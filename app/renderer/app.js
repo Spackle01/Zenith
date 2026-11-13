@@ -81,18 +81,39 @@ addEventListener('storage', e => {
 document.getElementById('btnSettings').addEventListener('click', () => { if (shell && shell.settings) shell.settings.open(); });
 
 /* ---------- update checker ---------- */
+// The main process (updater.cjs) looks for a newer release on its own; the button only shows what it found: dark when
+// Zenith is up to date, lit when there is an update, spinning with a ring while it checks, downloads and installs.
+// Pressing it installs the update, or checks right now when there is none.
 const updBtn = document.getElementById('btnUpdate');
-updBtn.addEventListener('click', () => {
-  if (!updBtn.hasAttribute('data-ready') || updBtn.hasAttribute('data-busy')) return;
-  updBtn.removeAttribute('data-ready');
-  updBtn.setAttribute('data-busy', '');
-  updBtn.setAttribute('aria-busy', 'true');
-  setTimeout(() => {
-    updBtn.removeAttribute('data-busy');
-    updBtn.removeAttribute('aria-busy');
-    setTimeout(() => updBtn.setAttribute('data-ready', ''), 45000);
-  }, 2400);
-});
+const updApi = shell && shell.update ? shell.update : null;
+const shownVersion = (v) => String(v || '').replace(/-(?=[a-z])/i, '');
+function paintUpdate(s) {
+  const st = s && typeof s === 'object' ? s : {};
+  const busy = Boolean(st.busy);
+  updBtn.toggleAttribute('data-ready', Boolean(st.available) && !busy);
+  updBtn.toggleAttribute('data-busy', busy);
+  updBtn.toggleAttribute('data-ring', busy && st.phase === 'downloading' && typeof st.progress === 'number');
+  if (busy) updBtn.setAttribute('aria-busy', 'true'); else updBtn.removeAttribute('aria-busy');
+  updBtn.style.setProperty('--upd', typeof st.progress === 'number' ? String(Math.max(0, Math.min(1, st.progress))) : '0');
+  const pct = typeof st.progress === 'number' ? ' ' + Math.round(st.progress * 100) + '%' : '';
+  const label = busy
+    ? (st.phase === 'checking' ? 'Checking for updates' : st.phase === 'downloading' ? 'Downloading the update' + pct : st.phase === 'confirming' ? 'Update' : 'Installing the update')
+    : st.available ? 'Update to ' + shownVersion(st.latest)
+    : st.error ? 'Could not check for updates'
+    : 'Zenith is up to date' + (st.current ? ' (' + shownVersion(st.current) + ')' : '');
+  updBtn.setAttribute('aria-label', label);
+  updBtn.title = label;
+}
+if (updApi) {
+  updApi.state().then(paintUpdate).catch(() => {});
+  updApi.onChange(paintUpdate);
+  updBtn.addEventListener('click', () => {
+    if (updBtn.hasAttribute('data-busy')) return;
+    (updBtn.hasAttribute('data-ready') ? updApi.install() : updApi.check()).catch(() => {});
+  });
+} else {
+  updBtn.hidden = true;
+}
 
 const rgba = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -803,7 +824,7 @@ async function designList() {
   try {
     const bridge = window.zenith && window.zenith.designs;
     const o = (bridge && bridge.list ? await bridge.list() : null) || {};
-    designCache = [...(o.builtin || []), ...(o.skills || []), ...(o.custom || [])].filter((d) => d && d.name);
+    designCache = [...(o.systems || []), ...(o.templates || []), ...(o.custom || [])].filter((d) => d && d.name);
   } catch (e) {
     designCache = [];
   } finally {
@@ -822,32 +843,54 @@ function resolveDesign(arg, list) {
   const raw = String(arg || '').trim();
   if (!raw) return null;
   const lower = raw.toLowerCase();
-  const starts = list.filter((d) => lower.startsWith(String(d.name).toLowerCase())).sort((a, b) => b.name.length - a.name.length);
+  // a name ends where a word does: "/design Material ..." is not the template called "Mat"
+  const named = (d) => { const n = String(d.name).toLowerCase(); return lower.startsWith(n) && !/[a-z0-9]/.test(lower.charAt(n.length)); };
+  const starts = list.filter(named).sort((a, b) => b.name.length - a.name.length);
   const hit = starts[0] || list.filter((d) => String(d.name).toLowerCase().includes(lower)).sort((a, b) => a.name.length - b.name.length)[0];
   if (!hit) return null;
-  const rest = lower.startsWith(String(hit.name).toLowerCase()) ? raw.slice(hit.name.length).replace(/^[\s—–:,\-]+/, '').trim() : '';
+  const rest = named(hit) ? raw.slice(hit.name.length).replace(/^[\s—–:,\-]+/, '').trim() : '';
   return { design: hit, rest };
 }
 
+// The small tag after a design's name: a system's family, "Slide template", a custom design's style.
+const designTag = (d) => (d.group === 'template' ? 'Slide template' : d.group === 'system' ? (d.family || 'Design system') : (d.style || ''));
+
+// What a picked design puts in front of the lead. A system or a template travels as its short brief (tokens, idea, do and
+// don't) and a pointer: design_use copies the whole DESIGN.md into the workspace, where every builder reads it.
 function designPrompt(d, rest) {
-  const body = d.group === 'skill' ? (d.body || '') : (d.guide || '');
+  const kind = d.group === 'template' ? 'slide template' : d.group === 'system' ? 'design system' : 'custom design';
   const lines = [
-    'Design: ' + d.name + (d.style ? ' (' + d.style + ')' : d.kind ? ' (' + d.kind + ')' : ''),
+    'Design: ' + d.name + ' (' + kind + (designTag(d) && d.group === 'system' ? ', ' + designTag(d) : '') + ')',
     d.description || '',
     '',
-    d.group === 'skill'
-      ? 'Work by these rules for everything you build in this turn; they are the brief, not a suggestion.'
-      : 'Build in this design: the colours, type, spacing, shapes and signature effect below are the brief, not a suggestion. Do not fall back to a default look.',
-    '',
-    body,
-    d.colors && d.colors.length ? '\nPalette: ' + d.colors.join(' ') : '',
-    d.fonts && d.fonts.length ? 'Type: ' + d.fonts.join(', ') : '',
-    d.source ? 'Reference: ' + d.source : '',
-    '',
-    'Give this to the team: put the palette and the rules that matter into the plan, and into the task of every manager that builds or designs.',
   ];
+  if (d.group === 'custom') {
+    lines.push(
+      'Build in this design: the colours, type, spacing, shapes and signature effect below are the brief, not a suggestion. Do not fall back to a default look.',
+      '',
+      d.guide || '',
+      d.colors && d.colors.length ? '\nPalette: ' + d.colors.join(' ') : '',
+      d.fonts && d.fonts.length ? 'Type: ' + d.fonts.join(', ') : '',
+      d.source ? 'Reference: ' + d.source : '',
+    );
+  } else {
+    const dir = 'design/' + d.id;
+    lines.push(
+      d.group === 'template'
+        ? 'Build the deck in this slide template. Call design_use "' + d.name + '" first: it copies ' + dir + '/ into the workspace (DESIGN.md and template.html). Build from template.html: keep its fonts, colours, grid, slide classes, decoration and navigation, and replace the placeholder content with the real content; do not restyle it.'
+        : 'Build in this design system. Call design_use "' + d.name + '" first: it copies ' + dir + '/DESIGN.md into the workspace (the tokens, the component CSS and markup, the do and don\'t). The tokens go in :root and every colour, size, radius and shadow comes from them; no values outside them.',
+      '',
+      d.brief || '',
+      d.use ? '\nFits: ' + d.use : '',
+      d.avoid ? 'Avoid for: ' + d.avoid : '',
+      d.source ? 'Reference: ' + d.source : '',
+    );
+  }
+  lines.push('', d.group === 'custom'
+    ? 'Give this to the team: put the palette and the rules that matter into the plan, and into the task of every manager that builds or designs.'
+    : 'Give this to the team: the plan names the design, and the task of every manager that builds or designs says to follow design/' + d.id + '/DESIGN.md (read it with the file tools) before it styles anything.');
   const want = rest || 'Apply it to what we build in this chat; if nothing has been asked yet, say in one line what you will make and in which form.';
-  return lines.filter(Boolean).join('\n') + '\n\n' + want;
+  return lines.filter((x) => x !== undefined && x !== null && x !== '').join('\n') + '\n\n' + want;
 }
 
 function designCreatorPrompt(idea) {
@@ -977,7 +1020,7 @@ const PB = (() => {  const host = document.getElementById('pb');
     const m = /^\/plugin(?:\s+([^\s]*))?\s*$/i.exec(input.value);
     return m ? { query: (m[1] || '').toLowerCase() } : null;
   };
-  // "/design <query>" lists the design library: styles, skills and the ones made here.
+  // "/design <query>" lists the design library: design systems, slide templates and the ones made here.
   const designToken = () => {
     if (st.dismissed) return null;
     const m = /^\/design(?:\s+([^\s]*))?\s*$/i.exec(input.value);
@@ -995,12 +1038,12 @@ const PB = (() => {  const host = document.getElementById('pb');
       const q = (designToken() || {}).query || '';
       if (!designCache) return [{ key: 'loading', name: 'Loading…', disabled: true }];
       const match = designCache.filter((d) => {
-        const hay = (d.name + ' ' + (d.style || d.kind || '')).toLowerCase();
+        const hay = (d.name + ' ' + designTag(d) + ' ' + (d.kind || '') + ' ' + (d.tags || []).join(' ')).toLowerCase();
         return !q || hay.includes(q);
       });
       const rows = match.map((d, i) => ({
         key: 'design:' + d.id + ':' + i,
-        name: String(d.name) + (d.style ? ' · ' + d.style : d.kind ? ' · ' + d.kind : ''),
+        name: String(d.name) + (designTag(d) ? ' · ' + designTag(d) : ''),
         value: String(d.name),
         image: d.image || '',
         disabled: false,

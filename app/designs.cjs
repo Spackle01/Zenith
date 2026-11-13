@@ -2,20 +2,24 @@
 
 // Designs: the look a result is built in.
 //
-// The library is two read-only catalogs shipped with the app — the design styles in
-// designs/library.json (each with a preview taken from its source) and the craft skills in
-// designs/skills.json — plus the designs made in the app itself, one JSON and one PNG per design
-// under userData/designs. Zenith only ever writes to that last folder.
+// The library is a read-only catalog shipped with the app (designs/library.json) of two kinds of entry:
+//   systems    real open-source design systems (Carbon, Primer, Mantine, shadcn/ui, daisyUI, ...), each a DESIGN.md
+//              (designs/systems/<id>/design.md): tokens in the front matter, then the idea, colours, type, layout,
+//              depth, motion, component CSS and markup, do's and don'ts
+//   templates  complete slide decks (designs/templates/<slug>/): a DESIGN.md plus the template.html to clone
+// plus the designs made in the app itself, one JSON and one PNG each under userData/designs. Zenith only ever
+// writes to that last folder (and to a workspace, when an agent asks for a design to be copied in).
 //
-// A design is more than a picture: it carries the `guide` an agent reads when the user picks it
-// (palette, type, radii, spacing, the signature effect) and the sample page its preview was made
-// from. A custom design is made the same way: the model writes the sample page, this module renders
-// it offscreen at 1200×630, and that picture becomes the preview in the Design pane.
+// A picked design reaches the model two ways: its `brief` (tokens, the idea, do and don't; short, in the prompt) and
+// the whole document on demand (design_get reads it, design_use copies it into the workspace). design-docs.cjs
+// is what reads a DESIGN.md. A custom design is made the way it always was: the model writes the sample page, this
+// module renders it offscreen at 1200×630, and that picture becomes the preview in the Design pane.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { app, BrowserWindow } = require('electron');
+const docs = require('./design-docs.cjs');
 
 const BUILT_IN = path.join(__dirname, 'designs');
 const MAX_HTML = 200000, MAX_GUIDE = 6000;
@@ -24,29 +28,28 @@ const PREVIEW_W = 1200, PREVIEW_H = 630;
 const listeners = new Set();
 
 const LIB_FILE = path.join(BUILT_IN, 'library.json');
-const SKILL_FILE = path.join(BUILT_IN, 'skills.json');
-const catalogCache = new Map();   // file -> { mtime, value }: the catalogs are read again when they change
+const catalogCache = new Map();   // file -> { mtime, value }: the catalog is read again when it changes
 
-function readJson(file, key) {
+function readLibrary(file) {
   try {
     const raw = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');   // a BOM written by another editor is not an error
     const j = JSON.parse(raw);
-    return Array.isArray(j[key]) ? j : null;
+    return { systems: Array.isArray(j.systems) ? j.systems : [], templates: Array.isArray(j.templates) ? j.templates : [] };
   } catch (e) {
     return null;
   }
 }
 // A catalog added to the app while it runs shows up at once: the file's mtime is the cache key.
-function catalog(file, key) {
+function library() {
   try {
-    const mtime = fs.statSync(file).mtimeMs;
-    const hit = catalogCache.get(file);
+    const mtime = fs.statSync(LIB_FILE).mtimeMs;
+    const hit = catalogCache.get(LIB_FILE);
     if (hit && hit.mtime === mtime) return hit.value;
-    const value = readJson(file, key) || { [key]: [] };
-    catalogCache.set(file, { mtime, value });
+    const value = readLibrary(LIB_FILE) || { systems: [], templates: [] };
+    catalogCache.set(LIB_FILE, { mtime, value });
     return value;
   } catch (e) {
-    return { [key]: [] };
+    return { systems: [], templates: [] };
   }
 }
 
@@ -99,23 +102,120 @@ function readCustom() {
   return out;
 }
 
-// What the pane and the model see: the shipped designs and skills, and the ones made here.
+const strs = (v, n, len) => (Array.isArray(v) ? v.map((x) => text(x, len)).filter(Boolean).slice(0, n) : []);
+const SAFE_DOC = /^(systems|templates)\/[a-z0-9-]+\/design\.md$/;   // the library is read from its own folder and nowhere else
+
+function shipped(e, group) {
+  if (!e || typeof e !== 'object' || !ID_RE.test(String(e.id || '')) || !text(e.name, 60)) return null;
+  return {
+    id: String(e.id), group, name: text(e.name, 60), family: text(e.family, 30), kind: text(e.kind, 50), scheme: text(e.scheme, 30),
+    description: text(e.description, 300), use: text(e.use, 240), avoid: text(e.avoid, 240),
+    tags: strs(e.tags, 6, 24), colors: strs(e.colors, 6, 40), fonts: strs(e.fonts, 4, 40),
+    mood: strs(e.mood, 6, 24), density: text(e.density, 20), slides: Number(e.slides) || 0,
+    image: String(e.image || ''), source: String(e.source || '').slice(0, 300), license: text(e.license, 80), credit: text(e.credit, 80),
+    brief: String(e.brief || '').slice(0, 4000),
+    doc: SAFE_DOC.test(String(e.doc || '')) ? String(e.doc) : '',
+  };
+}
+
+function everything() {
+  const lib = library();
+  return {
+    systems: lib.systems.map((e) => shipped(e, 'system')).filter(Boolean),
+    templates: lib.templates.map((e) => shipped(e, 'template')).filter(Boolean),
+    custom: readCustom(),
+  };
+}
+
+// What the pane and the model see: the design systems, the slide templates, and the designs made here.
 function list() {
-  const LIB = catalog(LIB_FILE, 'designs');
-  const SKILLS = catalog(SKILL_FILE, 'skills');
-  const builtin = (LIB.designs || []).filter((d) => d && d.id && d.name).map((d) => ({
-    id: String(d.id), group: 'builtin', name: text(d.name, 60), style: text(d.style, 40), era: text(d.era, 30),
-    description: text(d.description, 300), use: text(d.use, 200),
-    colors: Array.isArray(d.colors) ? d.colors.slice(0, 8) : [], fonts: Array.isArray(d.fonts) ? d.fonts.slice(0, 4) : [],
-    tags: Array.isArray(d.tags) ? d.tags.slice(0, 5) : [], guide: String(d.guide || '').slice(0, MAX_GUIDE),
-    image: String(d.image || ''), source: String(d.source || ''), credit: text(d.credit, 80),
-  }));
-  const skills = (SKILLS.skills || []).filter((s) => s && s.id && s.name).map((s) => ({
-    id: String(s.id), group: 'skill', name: text(s.name, 60), kind: text(s.kind, 30),
-    description: text(s.description, 300), body: String(s.body || '').slice(0, MAX_GUIDE),
-    image: String(s.image || ''), source: String(s.source || ''), credit: text(s.credit, 80),
-  }));
-  return { builtin, skills, custom: readCustom() };
+  const { systems, templates, custom } = everything();
+  const open = ({ doc, ...rest }) => rest;
+  return { systems: systems.map(open), templates: templates.map(open), custom };
+}
+
+const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+
+// A design by its name or id: the whole name first, then a part of it when that leaves only one.
+function find(name) {
+  const key = norm(name);
+  if (!key) return { error: 'Say which design: a name from design_list.' };
+  const { systems, templates, custom } = everything();
+  const pool = [...systems, ...templates, ...custom];
+  const exact = pool.filter((e) => norm(e.id) === key || norm(e.name) === key);
+  if (exact.length) return { entry: exact[0] };
+  const part = pool.filter((e) => norm(e.name).includes(key) || norm(e.id).includes(key));
+  if (part.length === 1) return { entry: part[0] };
+  if (part.length > 1) return { error: 'More than one design matches "' + text(name, 60) + '": ' + part.slice(0, 6).map((e) => e.name).join(', ') + '. Use the full name.' };
+  return { error: 'No design called "' + text(name, 60) + '". design_list has the names.' };
+}
+
+function readDoc(e) {
+  try { return fs.readFileSync(path.join(BUILT_IN, e.doc), 'utf8'); } catch (err) { return ''; }
+}
+
+const MAX_DOC = 24000, MAX_SECTION = 40000;
+
+// The document of a design for an agent: all of it when it is short (a design system is), else the brief and the list
+// of sections to ask for. With a section name: that section only.
+function get(name, section) {
+  const f = find(name);
+  if (!f.entry) return { ok: false, error: f.error };
+  const e = f.entry;
+  const base = { ok: true, name: e.name, group: e.group, source: e.source, license: e.license };
+  if (e.group === 'custom') return { ...base, description: e.description, colors: e.colors, fonts: e.fonts, guide: e.guide };
+  const md = e.doc ? readDoc(e) : '';
+  if (!md) return { ok: false, error: 'The document of ' + e.name + ' is missing from this install.' };
+  const { front, body } = docs.parse(md);
+  const sections = docs.outline(body).filter((h) => h.level === 2).map((h) => h.title);
+  const want = String(section == null ? '' : section).trim();
+  if (want) {
+    const t = docs.section(body, want);
+    if (!t) return { ok: false, error: 'No section "' + text(want, 40) + '" in ' + e.name + '. Sections: ' + sections.join(', ') + '.' };
+    return { ...base, section: want, text: t.length > MAX_SECTION ? t.slice(0, MAX_SECTION) + '\n[cut]' : t };
+  }
+  const tokens = docs.tokensCss(front);
+  if (md.length <= MAX_DOC) return { ...base, tokens, sections, text: body.trim() };
+  return {
+    ...base, tokens, sections, text: e.brief || docs.brief(e, md),
+    note: 'This document is long (' + md.length + ' characters), so this is the short version. Read one section by name (design_get with section), or design_use to copy all of it into the workspace.',
+  };
+}
+
+// Copies a design into the workspace, design/<id>/, so every agent can read it with the file tools: DESIGN.md, and
+// for a slide template the template.html (and whatever it needs) to build the deck from.
+function use(name, root) {
+  const f = find(name);
+  if (!f.entry) return { ok: false, error: f.error };
+  const e = f.entry;
+  const base = String(root || '');
+  let ok = false;
+  try { ok = Boolean(base) && fs.statSync(base).isDirectory(); } catch (err) { ok = false; }
+  if (!ok) return { ok: false, error: 'There is no workspace folder to copy into. Read the design with design_get instead.' };
+  const rel = 'design/' + e.id;
+  const dest = path.join(base, 'design', e.id);
+  const files = [];
+  try {
+    fs.mkdirSync(dest, { recursive: true });
+    if (e.group === 'custom') {
+      const md = '# ' + e.name + '\n\n' + (e.description ? e.description + '\n\n' : '') + (e.colors.length ? 'Colors: ' + e.colors.join(', ') + '\n' : '') + (e.fonts.length ? 'Fonts: ' + e.fonts.join(', ') + '\n' : '') + '\n' + e.guide + '\n';
+      fs.writeFileSync(path.join(dest, 'DESIGN.md'), md);
+      files.push(rel + '/DESIGN.md');
+    } else {
+      if (!e.doc) return { ok: false, error: 'The files of ' + e.name + ' are missing from this install.' };
+      const from = path.join(BUILT_IN, path.dirname(e.doc));
+      for (const n of fs.readdirSync(from).sort()) {
+        if (!fs.statSync(path.join(from, n)).isFile()) continue;
+        const to = n === 'design.md' ? 'DESIGN.md' : n;
+        fs.copyFileSync(path.join(from, n), path.join(dest, to));
+        files.push(rel + '/' + to);
+      }
+    }
+  } catch (err) {
+    return { ok: false, error: 'The design could not be copied: ' + ((err && err.message) || 'unknown error') };
+  }
+  files.sort((x, y) => (x.endsWith('/DESIGN.md') ? -1 : y.endsWith('/DESIGN.md') ? 1 : 0));
+  return { ok: true, name: e.name, group: e.group, dir: rel, files };
 }
 
 const slug = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[^\w]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'design';
@@ -215,4 +315,4 @@ function remove(id) {
   return { ok: true };
 }
 
-module.exports = { list, save, remove, shot, onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }, customDir };
+module.exports = { list, get, use, find, save, remove, shot, onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }, customDir };

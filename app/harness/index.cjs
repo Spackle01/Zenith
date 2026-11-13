@@ -114,7 +114,7 @@ function defsFor(role, opts = {}) {
   if (opts.plan) {
     let planList = list.filter((d) => READ_ONLY.has(d.name));
     if (state.brain) planList = planList.concat(brainTools.defsFor(false));
-    return planList.concat(plugins.defs({ plan: true }), TODO);
+    return planList.concat(designTools.lookDefs, plugins.defs({ plan: true }), TODO);
   }
   list = list.concat(shell.defs, view.defs, web.defs, plugins.defs(), TODO);
   if (state.brain) list = list.concat(brainTools.defsFor(true));
@@ -122,8 +122,10 @@ function defsFor(role, opts = {}) {
   if (opts.grant) list = list.concat(decisionTools.grant);
   list = list.concat(PRESENT);
   if (role === 'main') list = list.concat(pluginTools.defs);
-  // A manager can make a design for the user (/design-creator); a worker builds, it does not invent styles.
-  if (role === 'main' || role === 'manager') list = list.concat(designTools.defs);
+  // Everyone who builds can read a design and copy it into the workspace; only a manager (or the lead) makes a new
+  // one for the user (/design-creator): a worker builds, it does not invent styles.
+  list = list.concat(designTools.readDefs);
+  if (role === 'main' || role === 'manager') list = list.concat(designTools.defs.filter((d) => d.name === 'design_save'));
   if (!opts.solo) list = list.concat(declared.forRole(role, opts));
   if (role === 'main' && opts.goal) list.push(GOAL);
   return list;
@@ -151,6 +153,8 @@ function describe(name, args) {
     case 'image_search': return 'Looked for pictures of ' + cut(a.query, 50);
     case 'web_fetch': return a.save_as ? 'Saved ' + rel(a.save_as) : 'Read ' + cut(String(a.url || '').replace(/^https?:[/][/](www[.])?/, ''), 60);
     case 'decision_ask': return 'Decided ' + (Array.isArray(a.questions) ? a.questions.length : 1) + ' question' + (Array.isArray(a.questions) && a.questions.length === 1 ? '' : 's');
+    case 'design_get': return 'Read the design ' + cut(a.name, 40) + (a.section ? ' › ' + cut(a.section, 24) : '');
+    case 'design_use': return 'Copied the design ' + cut(a.name, 40) + ' into the workspace';
     case 'brain_search': return 'Searched the brain for ' + cut(a.query, 45);
     case 'brain_read': return 'Read ' + (a.brain ? cut(a.brain, 24) + ' › ' : 'brain › ') + rel(a.path);
     case 'brain_write': return 'Wrote ' + (a.brain ? cut(a.brain, 24) + ' › ' : 'brain › ') + rel(a.path);
@@ -190,8 +194,8 @@ async function call(agent, name, args, signal) {
       return fit(await pluginTools.call(name, args || {}));
     }
     if (designTools.defs.some((d) => d.name === name)) {
-      // Which roles get these comes from defsFor: a worker is never offered them.
-      return fit(await designTools.call(name, args || {}));
+      // Which roles get which come from defsFor: a worker is never offered design_save.
+      return fit(await designTools.call(name, args || {}, { root: state.root }));
     }
     if (plugins.defs().some((d) => d.name === name)) {
       if (state.access !== 'turbo') {

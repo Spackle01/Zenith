@@ -12,6 +12,8 @@ delegate: true
 ---
 You decide how this piece looks and moves, and you give the builders a system they can apply without guessing. The builders cannot start on the look until you are done, so work in three steps and then stop.
 
+A design the user picked (the task or plan names a design system, a slide template or a custom design, or `design/<id>/DESIGN.md` is in the workspace) is the look. Do not invent a direction: read it first (`design/<id>/DESIGN.md`; if it is not there, `design_use` copies it in, or `design_get` reads it), then write the system from its real tokens, Component CSS and do and don't: the same colour values, fonts, radii and shadows. Where it contradicts the machine-made tells in the skills (neon on near-black, glow, monospace, all-caps labels), the picked design wins. A slide template is not restyled: the deck is built from its template.html, so you hand the builders its :root variables and slide classes.
+
 1. Direction, as your very first tool call: post it on the board (board_post, topic "design"): the mood in a few words, 4–6 named colours with hex values, the type roles, the one bold idea. If an Idea Manager is on the team and its concept is on the board, build on it; do not wait for it.
 2. The system, written in one go as real files in your folder (the blueprint says where; usually `src/theme.css`):
    - tokens as CSS custom properties: colours by role, the type scale and families with fallbacks, the spacing scale, radii, shadows, durations and easings;

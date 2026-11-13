@@ -26,4 +26,4 @@ Decide the look before anyone writes code. A design without a decision behind it
 - Flat, confident colour areas; depth from layering and overlap, not from blur and glow.
 - Real material from the subject: photographs, diagrams, data, quotes.
 
-The user's own wishes win over this list: if they ask for neon, make the best neon there is.
+The user's own wishes win over this list: if they ask for neon, make the best neon there is. A design they picked (a design system or a slide template: `design_get` reads it, `design/<id>/DESIGN.md` holds it) is the direction: skip the method above and take its tokens and rules as they are, even where they match a tell.

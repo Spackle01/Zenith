@@ -45,11 +45,27 @@ The skill files in `app/harness/skills/` and the manager presets in `app/harness
 - OWASP API Security Top 10 (2023), https://owasp.org/API-Security/
 - The Twelve-Factor App, https://12factor.net/
 
-## Design library previews
+## Design library
 
-The Design pane ships preview images and style guides for eight design styles from the designmd.app library (https://designmd.app/library): SOFTWAVE — neumorphic player, Bold Portfolio Hero, Conceptual Sketch / Doodle Art, Neobrutalismo Crítico, Flat Design, Brutalist Web Design, De Stijl Abstrato, Grunge Rock dos Anos 90. Each entry keeps its `source` URL in `app/designs/library.json`; the previews are the pictures published with those pages.
+The Design pane ships eleven open-source design systems and thirty-four slide templates. Each is summarised as a `DESIGN.md` under `app/designs/` (tokens, the idea, colour, type, layout, depth, motion, component CSS and markup, do's and don'ts); `app/designs/library.json` lists them and keeps the `source`, `license` and `credit` of every entry. The tokens are the real values of each project's default theme. The covers in `app/renderer/designs/` are pictures Zenith rendered itself from those tokens, except the slide templates' covers, which are the screenshots published with that library.
 
-The six skills are credited in `app/designs/skills.json` (`source`, `credit`): Refactoring UI (Adam Wathan & Steve Schoger), Material Design 3 (Google), Apple Human Interface Guidelines (Apple), Jakob Nielsen's 10 usability heuristics (Nielsen Norman Group), WCAG 2.2 (W3C/WAI) and the W3C Design Tokens format. Their previews are the sites' own social images, except WCAG 2.2, whose card was drawn for Zenith.
+| Design system | Licence | Source |
+| --- | --- | --- |
+| Zag (Chakra UI) | MIT | https://github.com/chakra-ui/zag |
+| Arwes (Romel Perez) | MIT | https://github.com/arwes/arwes |
+| Mantine | MIT | https://github.com/mantinedev/mantine |
+| Carbon (IBM) | Apache-2.0 | https://github.com/carbon-design-system/carbon |
+| Primer (GitHub) | MIT | https://github.com/primer/react |
+| shadcn/ui | MIT | https://github.com/shadcn-ui/ui |
+| daisyUI (Pouya Saadeghi) | MIT | https://github.com/saadeghi/daisyui |
+| Wired Elements (Preet Shihn) | MIT | https://github.com/rough-stuff/wired-elements |
+| ascii/ui (Fede Kotek) | MIT | https://github.com/fedekotek/Ascii-ui |
+| clay.css (Adrian Bece) | no licence published | https://github.com/codeAdrian/clay.css |
+| Frontend Slides (Zara Zhang) | MIT | https://github.com/zarazhangrui/frontend-slides |
+
+The slide templates are from beautiful-html-templates by Zara Zhang (MIT), https://github.com/zarazhangrui/beautiful-html-templates; their `template.html` files and `DESIGN.md` documents are shipped unchanged under `app/designs/templates/`.
+
+clay.css publishes no licence, so no code of it is shipped: the claymorphism entry describes the technique (an outer shadow and two inner shadows on a very round shape) and its CSS and values are written for Zenith. The other systems' entries are summaries of their published tokens and conventions with CSS written for Zenith in their style; where a project's licence asks for its notice (MIT, Apache-2.0), the project, author and licence are named above.
 
 ## Fonts
 

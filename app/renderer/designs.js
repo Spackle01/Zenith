@@ -1,9 +1,10 @@
 (() => {
   'use strict';
 
-  // The Design pane: the library as a tree — built-in designs, skills, and the designs made here —
-  // each row with its own picture, so a style is recognised before its name is read. Hovering a row
-  // floats a large preview next to the pointer; picking one puts "/design <name> " into the chat.
+  // The Design pane: the library as a tree — the design systems, the slide templates and the designs made
+  // here — each row with its own picture, so a style is recognised before its name is read. Hovering a row
+  // floats a large preview next to the pointer, with its palette and fonts under it; picking one puts
+  // "/design <name> " into the chat.
 
   const bridge = window.zenith && window.zenith.designs ? window.zenith.designs : null;
   const btn = document.getElementById('btnDesign');
@@ -14,6 +15,7 @@
   const createBtn = document.getElementById('dsCreate');
   const peek = document.getElementById('dsPeek');
   const peekImg = peek ? peek.querySelector('img') : null;
+  const peekMeta = peek ? peek.querySelector('.ds-peek-meta') : null;
   if (!btn || !body || !pane || !listEl) return;
 
   const CHEV = '<svg width="9" height="9" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 4l2.5 2.5L7.5 4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -22,7 +24,7 @@
 
   let open = false;
   let loaded = false;
-  let data = { builtin: [], skills: [], custom: [] };
+  let data = { systems: [], templates: [], custom: [] };
   let hovered = null;
   let pointer = { x: 0, y: 0 };
   let peekRaf = 0;
@@ -42,14 +44,35 @@
     top = Math.max(10, Math.min(window.innerHeight - h - 10, top));
     peek.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
   }
+  const COLOR_OK = /^[#a-z0-9(),.% -]{3,40}$/i;
+  function paintMeta(d) {
+    if (!peekMeta) return;
+    peekMeta.textContent = '';
+    for (const c of (d.colors || []).slice(0, 6)) {
+      if (!COLOR_OK.test(String(c))) continue;
+      const dot = document.createElement('span');
+      dot.className = 'sw';
+      dot.style.background = c;
+      peekMeta.append(dot);
+    }
+    const fonts = (d.fonts || []).slice(0, 2).join(' · ');
+    if (fonts) {
+      const f = document.createElement('span');
+      f.className = 'fn';
+      f.textContent = fonts;
+      peekMeta.append(f);
+    }
+  }
   function showPeek(d) {
     if (!peek || !peekImg) return;
     const src = d && d.image;
     if (!src) { hidePeek(); return; }
     if (peekImg.getAttribute('src') !== src) peekImg.setAttribute('src', src);
+    paintMeta(d);
     peek.dataset.on = '1';
     place();
   }
+  if (peekImg) peekImg.addEventListener('load', () => { if (peek && peek.dataset.on) place(); });
   function hidePeek() {
     if (!peek) return;
     delete peek.dataset.on;
@@ -73,6 +96,13 @@
     return img;
   }
 
+  // the small line under a name: a system's family, a template's scheme and density, a custom design's style
+  function subline(d) {
+    if (d.group === 'system') return [d.family, d.scheme].filter(Boolean).join(' · ');
+    if (d.group === 'template') return [d.scheme, d.density ? d.density + ' density' : ''].filter(Boolean).join(' · ');
+    return [d.style || '', 'made here'].filter(Boolean).join(' · ');
+  }
+
   function makeRow(d) {
     const row = document.createElement('button');
     row.type = 'button';
@@ -88,7 +118,7 @@
     name.textContent = d.name;
     const sub = document.createElement('span');
     sub.className = 'ds-sub';
-    sub.textContent = [d.style || d.kind || '', d.group === 'custom' ? 'made here' : ''].filter(Boolean).join(' · ') || (d.description || '');
+    sub.textContent = subline(d);
     text.append(name, sub);
     row.append(thumb(d), text);
 
@@ -119,8 +149,8 @@
   }
 
   const SECTIONS = [
-    { key: 'builtin', title: 'Built-in designs', items: () => data.builtin },
-    { key: 'skills', title: 'Skills', items: () => data.skills },
+    { key: 'systems', title: 'Design systems', items: () => data.systems },
+    { key: 'templates', title: 'Slide templates', items: () => data.templates, closed: true },
     { key: 'custom', title: 'Custom designs', items: () => data.custom, hint: 'Nothing made here yet — press Create your own.' },
   ];
 
@@ -132,7 +162,7 @@
       if (!items.length && sec.key !== 'custom') continue;
       const wrap = document.createElement('div');
       wrap.className = 'ds-sec';
-      const isOpen = state[sec.key] !== false;
+      const isOpen = state[sec.key] === undefined ? !sec.closed : state[sec.key] !== false;
       wrap.dataset.open = String(isOpen);
       const head = document.createElement('button');
       head.type = 'button';
@@ -180,7 +210,7 @@
   function normalize(v) {
     const o = v && typeof v === 'object' ? v : {};
     const list = (x) => (Array.isArray(x) ? x.filter((d) => d && d.id && d.name) : []);
-    return { builtin: list(o.builtin), skills: list(o.skills), custom: list(o.custom) };
+    return { systems: list(o.systems), templates: list(o.templates), custom: list(o.custom) };
   }
 
   async function refresh() {

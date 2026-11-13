@@ -174,6 +174,16 @@ contextBridge.exposeInMainWorld('zenith', {
       return () => ipcRenderer.removeListener('designs:changed', listener);
     },
   },
+  update: {
+    state: () => ipcRenderer.invoke('update:state'),
+    check: () => ipcRenderer.invoke('update:check'),
+    install: () => ipcRenderer.invoke('update:install'),
+    onChange: (fn) => {
+      const listener = (_e, state) => fn(state);
+      ipcRenderer.on('update:changed', listener);
+      return () => ipcRenderer.removeListener('update:changed', listener);
+    },
+  },
   tools: {
     list: () => ipcRenderer.invoke('tools:list'),
   },
