@@ -1,0 +1,210 @@
+'use strict';
+
+// MCP servers as plugin-store records: one process per server, tools exposed through two meta tools
+// per server instead of dumping hundreds of schemas into every model request:
+//   mcp_<id>        call any tool on that server (tool + arguments)
+//   mcp_<id>_tools  search the server's tool list
+// The server process is started on enable and stopped on disable/remove/quit.
+
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { McpClient } = require('./mcp-client.cjs');
+
+const MAX_INSTRUCTIONS = 8000;
+
+function slugOf(id) {
+  let s = String(id).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'server';
+  if (s.length > 40) s = s.slice(0, 34) + '_' + crypto.createHash('sha1').update(String(id)).digest('hex').slice(0, 5);
+  return s;
+}
+
+function npxCli() {
+  const cands = [];
+  const execPath = process.env.npm_execpath;
+  if (execPath && /(?:npx|c?npm)-cli\.js$/i.test(execPath)) cands.push(path.resolve(execPath, '..', 'npx-cli.js'));
+  if (execPath && /\.(?:c?js|mjs)$/i.test(execPath)) cands.push(path.join(path.dirname(execPath), 'npx-cli.js'));
+  const dirs = [path.dirname(process.execPath)];
+  for (const dir of String(process.env.PATH || '').split(path.delimiter)) if (dir && path.isAbsolute(dir)) dirs.push(dir);
+  for (const dir of dirs) {
+    cands.push(path.join(dir, 'node_modules', 'npm', 'bin', 'npx-cli.js'));
+    cands.push(path.join(dir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npx-cli.js'));
+  }
+  for (const c of cands) { try { if (fs.statSync(c).isFile()) return c; } catch (e) { /* next */ } }
+  return null;
+}
+
+function nodeBinary(npxPath) {
+  const dirs = [];
+  if (npxPath) dirs.push(path.resolve(npxPath, '..', '..', '..', '..'));
+  dirs.push(path.dirname(process.execPath));
+  for (const dir of String(process.env.PATH || '').split(path.delimiter)) if (dir && path.isAbsolute(dir)) dirs.push(dir);
+  for (const dir of dirs) {
+    for (const name of ['node.exe', 'node']) {
+      const c = path.join(dir, name);
+      try { if (fs.statSync(c).isFile()) return c; } catch (e) { /* next */ }
+    }
+  }
+  return null;
+}
+
+// A record either names an npm package (installed on demand with npx) or an explicit command.
+function runnerFor(config) {
+  if (config.command) {
+    if (typeof config.command !== 'string' || !config.command.trim()) throw new Error('The MCP server command is empty.');
+    return { command: config.command, args: Array.isArray(config.args) ? config.args.map(String) : [], env: config.env || {} };
+  }
+  const npx = npxCli();
+  if (!npx) throw new Error('npm/npx was not found, so this MCP server cannot be started. Install Node.js and try again.');
+  const spec = String(config.package || '') + (config.version ? '@' + String(config.version) : '');
+  if (!/^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/.test(String(config.package || ''))) throw new Error('The MCP server package name is invalid.');
+  const args = [npx, '-y', spec, ...(Array.isArray(config.args) ? config.args.map(String) : [])];
+  const node = nodeBinary(npx);
+  if (node) return { command: node, args, env: {} };
+  // No system Node: npm can run under Electron's embedded Node.
+  return { command: process.execPath, args, env: { ELECTRON_RUN_AS_NODE: '1' } };
+}
+
+function flatten(result) {
+  if (!result || typeof result !== 'object') return result;
+  const content = Array.isArray(result.content) ? result.content : null;
+  if (!content) return result;
+  const text = content.filter((c) => c && c.type === 'text' && typeof c.text === 'string').map((c) => c.text).join('\n\n');
+  if (text) return result.isError ? { error: text } : text;
+  return result;
+}
+
+function createMcpManager(options = {}) {
+  const servers = new Map();     // record.id -> { id, title, config, client, tools, instructions, callName, listName }
+  const dataRoot = options.dataRoot ? path.resolve(String(options.dataRoot)) : null;
+  let rev = 0;
+
+  async function activate(record) {
+    if (!record || typeof record !== 'object' || !record.id) throw new Error('An MCP record needs an id.');
+    if (servers.has(record.id)) throw new Error('MCP server "' + record.id + '" is already running.');
+    const config = record.mcp && typeof record.mcp === 'object' ? record.mcp : null;
+    if (!config) throw new Error('MCP server "' + record.id + '" has no configuration.');
+    const runner = runnerFor(config);
+    // A server gets its own working folder, never the project the user has open.
+    let cwd;
+    if (dataRoot) { cwd = path.join(dataRoot, slugOf(record.id)); fs.mkdirSync(cwd, { recursive: true }); }
+    const client = new McpClient({ name: record.id, ...runner, cwd });
+    try {
+      await client.start();
+      const tools = await client.listTools();
+      const s = slugOf(record.id);
+      const entry = {
+        id: record.id,
+        title: record.name || (client.serverInfo && client.serverInfo.name) || record.id,
+        config, client, tools,
+        instructions: client.instructions || '',
+        callName: 'mcp_' + s.slice(0, 40),
+        listName: 'mcp_' + s.slice(0, 40) + '_tools',
+      };
+      // Two servers may never answer to the same tool name.
+      for (const other of servers.values()) {
+        if (other.callName === entry.callName || other.listName === entry.listName) throw new Error('Two MCP servers map to the same tool name: ' + entry.callName);
+      }
+      servers.set(record.id, entry);
+      rev++;
+      return entry.id;
+    } catch (e) {
+      client.close();
+      throw e;
+    }
+  }
+
+  async function deactivate(id) {
+    const entry = servers.get(id);
+    if (!entry) return false;
+    servers.delete(id);
+    entry.client.close();
+    rev++;
+    return true;
+  }
+
+  async function dispose() {
+    for (const id of [...servers.keys()]) await deactivate(id);
+  }
+
+  function defs({ plan = false } = {}) {
+    if (plan) return [];   // an MCP call can change things; plan mode stays read-only
+    const out = [];
+    for (const entry of servers.values()) {
+      out.push({
+        name: entry.callName,
+        description: 'Call a tool on the MCP server "' + entry.title + '". It offers ' + entry.tools.length + ' tools: use ' + entry.listName + ' to find the exact name, then pass it as "tool" with its arguments.',
+        parameters: {
+          type: 'object', additionalProperties: false,
+          properties: {
+            tool: { type: 'string', description: 'Exact MCP tool name, as listed by ' + entry.listName + '.' },
+            arguments: { type: 'object', description: 'Arguments for that tool.', additionalProperties: true },
+          },
+          required: ['tool'],
+        },
+        readOnly: false,
+      });
+      out.push({
+        name: entry.listName,
+        description: 'Search the ' + entry.tools.length + ' tools of the MCP server "' + entry.title + '" by name or description.',
+        parameters: {
+          type: 'object', additionalProperties: false,
+          properties: {
+            query: { type: 'string', description: 'Words to look for; empty lists the first tools.' },
+            limit: { type: 'number', description: 'How many to return (default 30, max 100).' },
+          },
+        },
+        readOnly: true,
+      });
+    }
+    return out;
+  }
+
+  async function call(name, args, signal) {
+    const tool = String(name || '');
+    for (const entry of servers.values()) {
+      if (tool !== entry.callName && tool !== entry.listName) continue;
+      if (signal && signal.aborted) return { error: 'The call was stopped.' };
+      if (tool === entry.listName) {
+        const query = String((args && args.query) || '').toLowerCase().trim();
+        const limit = Math.min(100, Math.max(1, Number(args && args.limit) || 30));
+        const normalize = (s) => String(s || '').toLowerCase().replace(/[_-]+/g, ' ');
+        const words = query.split(/\s+/).filter(Boolean);
+        const match = words.length
+          ? entry.tools.filter((t) => { const hay = normalize(t.name) + ' ' + normalize(t.description); return words.every((w) => hay.includes(w)); })
+          : entry.tools;
+        const lines = match.slice(0, limit).map((t) => '- ' + t.name + ' — ' + String(t.description || '').replace(/\s+/g, ' ').slice(0, 200));
+        const more = match.length > lines.length ? '\n… ' + (match.length - lines.length) + ' more; narrow the query.' : '';
+        return (lines.length ? lines.join('\n') : 'No tool matches "' + query + '".') + more;
+      }
+      const target = String((args && args.tool) || '').trim();
+      if (!target) return { error: 'Pass the exact MCP tool name as "tool"; use ' + entry.listName + ' to find it.' };
+      if (!entry.tools.some((t) => t.name === target)) return { error: 'The MCP server has no tool named "' + target + '". Use ' + entry.listName + '.' };
+      try {
+        return flatten(await entry.client.callTool(target, args && typeof args.arguments === 'object' ? args.arguments : {}));
+      } catch (e) {
+        return { error: (e && e.message) || 'The MCP tool failed.' };
+      }
+    }
+    return undefined;
+  }
+
+  function instructions() {
+    const blocks = [];
+    for (const entry of servers.values()) {
+      if (!entry.instructions) continue;
+      blocks.push('## MCP server: ' + entry.title + '\n' + entry.instructions);
+    }
+    const text = blocks.join('\n\n');
+    return text.length > MAX_INSTRUCTIONS ? text.slice(0, MAX_INSTRUCTIONS - 1) + '…' : text;
+  }
+
+  return {
+    activate, deactivate, dispose, defs, call, instructions,
+    has: (id) => servers.has(String(id)),
+    revision: () => rev,
+    list: () => [...servers.values()].map((e) => ({ id: e.id, title: e.title, tools: e.tools.length })),
+  };
+}
+
+module.exports = { createMcpManager };

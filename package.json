@@ -1,0 +1,25 @@
+{
+  "name": "zenith",
+  "productName": "Zenith",
+  "version": "0.0.2-a",
+  "private": true,
+  "description": "Zenith V2: an agent swarm desktop app. Zen is its main agent.",
+  "main": "app/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/markdown.test.cjs test/markdown-obsidian.test.cjs test/brain.test.cjs test/providers.test.cjs test/wires.test.cjs test/scheduler.test.cjs test/plugin-store.test.cjs test/plugin-runtime.test.cjs && electron test/plugin-integration.test.cjs && electron test/harness.test.cjs && electron test/wires-live.test.cjs",
+    "postinstall": "node node_modules/electron/install.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "electron": "45.2.3"
+  },
+  "dependencies": {
+    "ajv": "8.17.1",
+    "semver": "7.7.2",
+    "yaml": "2.8.1"
+  }
+}
+

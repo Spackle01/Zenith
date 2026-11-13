@@ -1,0 +1,1336 @@
+'use strict';
+
+// The swarm: the lead (the main agent), the managers it starts from presets, and their workers.
+//
+//   lead ── m1 “Seahorse facts”   Research Manager ── m1.w1, m1.w2          (a preset, or a manager the lead defines itself)
+//        ├─ m2 “Deck look”        Design Manager
+//        ├─ m3 “Build the deck”   Composition Manager ── m3.w1 … m3.w4     (starts when m1 and m2 are ready)
+//        └─ m4 “Final check”      Kritik Manager                            (starts when m3 has finished)
+//
+// The lead does not build. It decides which managers a job needs and starts them all with one call
+// (team_start); from then on the work runs without it:
+//
+// - A manager can come from a preset (harness/library.cjs): a role, a method and a set of skills. Where no preset
+//   fits, the lead defines the manager itself and gives it skills from the library. A manager does
+//   the small things itself and hands sizeable pieces to workers, passing on the skills each worker needs.
+// - "needs" orders the work without anyone waiting on the lead: an agent whose needs are not ready is
+//   queued, and Zenith starts it the moment they are, with their results as its hand-over.
+//     · ready normally means finished;
+//     · a manager that sets the structure (a Composition Manager) is ready for builders as soon as it has
+//       published that structure; it then waits for them and assembles their parts;
+//     · a manager that tests (the Kritik Manager) only ever starts on finished results.
+// - Everyone builds from the same blueprint: the lead's short plan plus the structure and contract a
+//   Composition Manager publishes. Zenith puts it word for word into every brief. Shared files named there
+//   can only be changed by whoever named them.
+// - Agents hear each other without anyone relaying:
+//     board_post      a fact others build on                      -> everyone working sees it at once
+//     team_message    a direct word to a teammate, the lead, all  -> a finished owner is brought back when
+//                                                                    the sender may reopen work (Kritik)
+//     blueprint_write an update                                   -> sent to everyone working
+//     file notices    someone changed a file you have read        -> you are told to read it again
+//   Notes reach an API agent between two steps and a CLI agent at the end of its next tool result.
+// - Files have owners: while an agent works, only it (and its workers) edits its files.
+// - Nobody waits blind: subagent_wait returns with every report as it comes in, a model that fails is
+//   replaced by another one of its level, and an agent past its time is told to wrap up.
+// - What the job costs and how far it is stays visible: every request is counted (tokens are estimated),
+//   the lead is told state and spend each time it is woken, and a report that ran no check is marked so.
+// - Requests go through one door (scheduler.cjs): a provider only ever has as many streams open as it
+//   takes, the rest queues, and when more is ready than fits the agent others wait on starts first.
+// - A repeated identical tool call is pointed out at the third time; a keyed board fact replaces the old
+//   value everywhere, so nobody builds on a number that has already changed.
+// - Ids are stable (m1, m1.w2) and every agent has a short job name; either addresses it.
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const engine = require('./engine.cjs');
+const harness = require('./harness/index.cjs');
+const catalog = require('./catalog.cjs');
+const decision = require('./decision.cjs');
+const library = require('./harness/library.cjs');
+const runlog = require('./harness/runlog.cjs');
+const { createScheduler } = require('./scheduler.cjs');
+
+const MAX_AGENTS = 60;          // per chat
+const MAX_PENDING = 10;         // running or queued children per caller
+const WAIT_DEFAULT = 600, WAIT_MAX = 1800;
+const SOFT_CALLS = 120, HARD_CALLS = 160;   // tool calls of one run: told to wrap up / cut off
+const WORKER_MINUTES = 5;       // what a worker's piece should take when nothing else is said
+const MAX_FAILOVERS = 2;        // times Zenith moves an agent to another model after a failure
+const MAX_REOPENS = 3;          // times finished work can be sent back to its owner
+const PLAN_MAX = 6000, STRUCTURE_MAX = 16000, POST_MAX = 2000, BOARD_MAX = 150, MAIL_MAX = 20000, HANDOVER_MAX = 6000;
+const BOARD_CHARS = 5000;       // the board in a brief is cut to this; the newest facts stay
+const SETTLE_MS = Number(process.env.ZENITH_SETTLE_MS) || 2500;   // see waitForSettled
+const LEAD_LINES = 60, LEAD_CHARS = 4000;   // a new file this large is building, and building is not the lead's job
+// Tools whose result is evidence that something was tried: a shell command, a page opened or audited.
+const CHECK_TOOLS = new Set(['shell', 'page_check', 'page_audit']);
+
+const agents = new Map();       // id -> agent
+const team = { plan: '', structure: '', structureBy: '', version: 0, shared: [], board: [], posts: 0 };
+let mSeq = 0;
+let mainModel = null;
+let mainSink = null;            // (text) => void, steps for the main chat's thought line
+let mainOpts = {};              // { plan, goal } for the main agent's tool set
+let mainSignal = null;
+let mainRequest = '';           // the user's message that started this turn, passed on word for word
+const mainInbox = [];           // [{ text, fyi }] for the lead
+const lead = { held: false };
+const waiters = new Set();
+const listeners = new Set();
+// Requests go through one door (app/scheduler.cjs), so that the swarm runs as fast as the providers
+// allow and no faster: what is over the limit queues instead of failing over to another model.
+const sched = createScheduler();
+engine.setScheduler(sched);
+
+/* ---------- state ---------- */
+const isWorking = (a) => a.status === 'working';
+const isPending = (a) => a.status === 'working' || a.status === 'queued';
+const label = (a) => '“' + a.name + '”';
+const roleOf = (caller) => (caller === 'main' ? 'main' : (agents.get(caller) || {}).role || null);
+const childrenOf = (caller) => [...agents.values()].filter((a) => a.parent === caller);
+const pendingChildren = (caller) => childrenOf(caller).filter(isPending);
+function isDescendant(a, caller) {
+  if (caller === 'main') return true;
+  for (let p = a.parent; p && p !== 'main'; p = (agents.get(p) || {}).parent) if (p === caller) return true;
+  return false;
+}
+const seconds = (a) => (a.runAt ? Math.round(((a.endedAt || Date.now()) - a.runAt) / 1000) : 0);
+const oneLine = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+const titleOf = (a) => (a.presetTitle ? a.presetTitle : a.role === 'worker' ? 'worker' : 'manager');
+const whoIs = (caller) => { if (caller === 'main') return 'the lead'; const a = agents.get(caller); return a ? a.id + ' ' + label(a) : String(caller); };
+const viaCli = (caller) => { const m = caller === 'main' ? mainModel : (agents.get(caller) || {}).model; return Boolean(m && m.group === 'subs'); };
+const toolsOf = (caller) => {
+  const a = agents.get(caller);
+  const role = roleOf(caller);
+  const base = caller === 'main' ? mainOpts : { delegate: Boolean(a && a.delegate), architect: Boolean(a && a.architect) };
+  // decision_ask is handed out, not global: the lead and managers decide who gets one (decision_grant).
+  return harness.defsFor(role, {
+    ...base,
+    decision: caller === 'main' ? Boolean(mainOpts.decision) : Boolean(a && a.decision),
+    grant: decision.available() && (role === 'main' || (role === 'manager' && Boolean(a && a.delegate))),
+  });
+};
+
+function snapshot() {
+  return [...agents.values()].map((a) => {
+    const list = harness.todosOf(a.id);
+    return {
+      id: a.id, name: a.name, role: a.role, parent: a.parent, status: a.status, activity: a.activity, preset: a.presetTitle || '',
+      model: a.model ? a.model.name || a.model.id : '', effort: a.effort || '', task: a.task.slice(0, 300), startedAt: a.runAt || a.createdAt, endedAt: a.endedAt,
+      decisions: a.decisions || 0,
+      files: a.files.slice(0, 40), todo: list.length ? list.filter((t) => t.status === 'completed').length + '/' + list.length : '',
+      tokens: (a.in || 0) + (a.out || 0), checks: checksOf(a),
+      report: isPending(a) ? '' : (a.status === 'failed' ? a.error : a.report || a.error || '').slice(0, 4000),
+    };
+  });
+}
+
+let emitT = 0;
+let lastSettleAt = 0;            // when an agent last finished (waitForSettled lets a burst collect)
+const usage = { main: { in: 0, out: 0, requests: 0 } };   // tokens, estimated per request
+const decisionCalls = { main: 0 };                        // decision_ask calls, by the lead and the helpers
+function changed() {
+  for (const w of [...waiters]) w();
+  if (emitT) return;
+  emitT = setTimeout(() => { emitT = 0; const s = snapshot(); for (const fn of listeners) fn(s); }, 50);
+}
+function setActivity(a, v) { if (a && a.activity !== v) { a.activity = v; changed(); } }
+function step(caller, text) {
+  if (caller === 'main') { if (mainSink) mainSink(text); }
+}
+
+/* ---------- how the work is going: tokens, priority, progress ---------- */
+// Who is waiting on an agent, directly or through others: the number that decides which of two queued
+// agents takes the next free model slot. The one three managers build on goes before a leaf.
+function dependentsOf(id) {
+  const seen = new Set([id]);
+  const stack = [id];
+  let n = 0;
+  while (stack.length) {
+    const cur = stack.pop();
+    for (const o of agents.values()) {
+      if (seen.has(o.id) || !o.needs.includes(cur)) continue;
+      seen.add(o.id); n++; stack.push(o.id);
+    }
+  }
+  return n;
+}
+// Tokens are counted per agent and for the lead, estimated by the engine (chars / 4). It is a budget
+// signal, not a bill: enough to see a job running away before the provider sends the invoice.
+function noteUsage(who, u) {
+  const t = who === 'main' ? usage.main : agents.get(who);
+  if (!t || !u) return;
+  t.in = (t.in || 0) + (Number(u.in) || 0);
+  t.out = (t.out || 0) + (Number(u.out) || 0);
+  t.requests = (t.requests || 0) + 1;
+}
+const tokensOf = (a) => (a.in || 0) + (a.out || 0);
+function usageOf() {
+  const all = [...agents.values()];
+  const inTok = usage.main.in + all.reduce((n, a) => n + (a.in || 0), 0);
+  const outTok = usage.main.out + all.reduce((n, a) => n + (a.out || 0), 0);
+  return {
+    in: inTok, out: outTok, tokens: inTok + outTok, requests: usage.main.requests + all.reduce((n, a) => n + (a.requests || 0), 0),
+    lead: { in: usage.main.in, out: usage.main.out, tokens: usage.main.in + usage.main.out },
+    agents: all.map((a) => ({ id: a.id, name: a.name, tokens: tokensOf(a), requests: a.requests || 0, decisions: a.decisions || 0 })),
+    decisions: { main: decisionCalls.main, agents: all.reduce((n, a) => n + (a.decisions || 0), 0), total: decisionCalls.main + all.reduce((n, a) => n + (a.decisions || 0), 0) },
+  };
+}
+const mins = (ms) => Math.max(0, Math.round(ms / 60000));
+// What the lead is told when it is woken: not a transcript, the state of the job in five lines.
+function progressNote() {
+  const all = [...agents.values()];
+  if (!all.length) return '';
+  const began = Math.min(...all.map((a) => a.createdAt));
+  const at = all.filter(isPending).map((a) => a.id + ' ' + label(a) + ' (' + (a.activity || a.status) + (a.runAt ? ', ' + mins(Date.now() - a.runAt) + 'm' : '') + ')');
+  const done = all.filter((a) => !isPending(a));
+  const u = usageOf();
+  const lines = ['# Progress',
+    done.length + ' of ' + all.length + ' agents finished' + (at.length ? '; at work: ' + at.join(', ') : '') + '.',
+    'Elapsed ' + mins(Date.now() - began) + ' min, about ' + Math.round(u.tokens / 1000) + 'k tokens so far (lead ' + Math.round(u.lead.tokens / 1000) + 'k).',
+  ];
+  const failed = all.filter((a) => a.status === 'failed');
+  if (failed.length) lines.push('Failed: ' + failed.map((a) => a.id + ' ' + label(a)).join(', ') + '.');
+  const open = all.filter((a) => !isPending(a) && a.status !== 'done' && a.status !== 'failed');
+  if (open.length) lines.push('Ended without a result: ' + open.map((a) => a.id + ' ' + a.status).join(', ') + '.');
+  return lines.join('\n');
+}
+// Wait until the work has settled: everyone in the list has ended, or a burst of finishes has gone quiet
+// (SETTLE_MS) and nobody else is about to add to it. Without this, five managers finishing within a
+// minute wake the lead five times, and every wake is a whole request over the same history.
+function waitForSettled(list, ms, quietMs, inbox, signal) {
+  return new Promise((done) => {
+    const began = Date.now();
+    let t = 0;
+    const end = (why) => { waiters.delete(check); clearTimeout(t); if (signal) signal.removeEventListener('abort', aborted); done(why); };
+    const aborted = () => end(false);
+    const check = () => {
+      if (!list.some(isPending)) return end(true);
+      if (urgent(inbox)) return end('message');
+      if (signal && signal.aborted) return end(false);
+      const q = Math.max(0, Number(quietMs) || 0);
+      // Only a finish after this wait began counts: reports from before it were already handed over.
+      if (lastSettleAt > began && Date.now() - lastSettleAt >= q) return end('settled');
+    };
+    t = setTimeout(() => end(false), ms);
+    waiters.add(check);
+    if (signal) signal.addEventListener('abort', aborted, { once: true });
+    check();
+  });
+}
+
+/* ---------- mail ---------- */
+// Every agent has an inbox. A direct message is urgent: it wakes an agent that is waiting and resumes one
+// whose turn just ended. A note for information (board post, blueprint update, file notice, "x finished")
+// is read at the next step but never wakes or resumes anyone, so chatter costs no extra model turns.
+const boxOf = (who) => (who === 'main' ? mainInbox : (agents.get(who) || {}).inbox || null);
+const urgent = (box) => Boolean(box && box.some((m) => !m.fyi));
+function mail(who, text, fyi) {
+  const box = boxOf(who);
+  if (!box) return;
+  box.push({ text: String(text).slice(0, MAIL_MAX), fyi: Boolean(fyi) });
+  if (box.length > 80) { const i = box.findIndex((m) => m.fyi); box.splice(i >= 0 ? i : 0, 1); }
+  changed();
+}
+const take = (who) => { const box = boxOf(who); return box ? box.splice(0).map((m) => m.text) : []; };
+
+/* ---------- files: owners, shared files, change notices ---------- */
+// Paths are normalised so that comparisons are exact.
+function norm(p) {
+  const root = harness.root();
+  if (!root || typeof p !== 'string') return null;
+  const s = p.split(/[\r\n]/)[0].trim();
+  if (!s) return null;
+  const abs = path.resolve(root, s);
+  return process.platform === 'win32' ? abs.toLowerCase() : abs;
+}
+const shown = (p) => String(p || '').split(/[\r\n]/)[0].replace(/\\/g, '/');
+const within = (x, dir) => x === dir || x.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+const depth = (a) => a.id.split('.').length;
+// The working agent that owns a path: the most specific claim wins (a file over the folder it is in, and
+// between equal claims a worker over its manager).
+function ownerOf(abs) {
+  let best = null, bestLen = -1;
+  for (const a of agents.values()) {
+    if (!isWorking(a)) continue;
+    for (const o of a.owns) {
+      if (!within(abs, o)) continue;
+      if (o.length > bestLen || (o.length === bestLen && depth(a) > depth(best))) { best = a; bestLen = o.length; }
+    }
+  }
+  return best;
+}
+const ownedText = (a) => a.id + ' ' + label(a) + ' (' + a.files.join(', ') + ')';
+const sharedEntry = (abs) => team.shared.find((s) => within(abs, s.abs)) || null;
+// Writes and edits of files a running agent owns are refused unless the caller is that owner or works inside its part.
+function ownershipCheck(caller, p) {
+  const abs = norm(p);
+  if (!abs) return null;
+  const owner = ownerOf(abs);
+  if (!owner || owner.id === caller) return null;
+  const me = agents.get(caller);
+  if (me && isDescendant(me, owner.id)) return null;
+  const mine = caller === 'main' || isDescendant(owner, caller);
+  return { error: 'Not written: ' + shown(p) + ' belongs to ' + owner.id + ' ' + label(owner) + ', which is still working on it. Do not change it yourself: ' +
+    (mine ? 'send the change to ' + owner.id + ' with subagent_message, or wait for its report.' : 'tell ' + owner.id + ' what you need with team_message, and keep working on your own files.') };
+}
+// A shared file is the one source of the values all parts read: only whoever named it changes it.
+function sharedCheck(caller, p) {
+  if (caller === 'main') return null;
+  const abs = norm(p);
+  const s = abs && sharedEntry(abs);
+  if (!s || s.owner === caller) return null;
+  return { error: 'Not written: ' + shown(p) + ' is a shared file of the blueprint, kept by ' + whoIs(s.owner) + ' so that every part reads the same values. Tell ' + (s.owner === 'main' ? 'the lead' : s.owner) +
+    ' what should change in it with team_message and keep building with the current values meanwhile.' };
+}
+// Who has read what: an agent that relies on a file is told when someone else changes it.
+function noteRead(caller, p) {
+  const a = agents.get(caller), abs = norm(p);
+  if (a && abs) { a.seen.add(abs); a.stale.delete(abs); }
+}
+function noteWrite(caller, p) {
+  const abs = norm(p);
+  if (!abs) return;
+  const s = sharedEntry(abs);
+  const shared = Boolean(s && s.owner === caller);
+  for (const o of agents.values()) {
+    if (!isWorking(o) || o.id === caller || o.stale.has(abs) || !(o.seen.has(abs) || shared)) continue;
+    o.stale.add(abs);
+    mail(o.id, 'Note from Zenith: ' + whoIs(caller) + ' changed ' + shown(p) + (o.seen.has(abs) ? ', which you have read' : ', a shared file of the blueprint') + '. Read it again before you rely on it.', true);
+  }
+}
+
+/* ---------- model load (for spreading work across models and providers) ---------- */
+function loadOf(m) {
+  let provider = 0, model = 0, total = 0;
+  for (const a of agents.values()) {
+    if (!a.model) continue;
+    const sameModel = a.model.provider === m.provider && a.model.id === m.id;
+    if (sameModel) total++;
+    if (!isWorking(a)) continue;
+    if (a.model.provider === m.provider) provider++;
+    if (sameModel) model++;
+  }
+  return { provider, model, total };
+}
+
+/* ---------- naming ---------- */
+function cleanName(raw, task, taken) {
+  let n = String(raw || '').replace(/[\r\n\t"“”„'`*_#]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (n.length < 2) n = String(task || '').replace(/\s+/g, ' ').trim().split(' ').slice(0, 3).join(' ');
+  if (n.length > 32) n = n.slice(0, 32).replace(/\s+\S*$/, '') || n.slice(0, 32);
+  n = (n.charAt(0).toUpperCase() + n.slice(1)) || 'Subagent';
+  const used = (x) => [...agents.values()].some((a) => a.name.toLowerCase() === x.toLowerCase()) || (taken && taken.has(x.toLowerCase()));
+  let name = n, k = 2;
+  while (used(name)) name = n + ' ' + k++;
+  return name;
+}
+
+// The role a lead gives a manager of its own making, as it is shown: "Sound Manager".
+const cleanRole = (raw) => { const r = String(raw || '').split(/[\r\n\t]/).join(' ').split(/["“”„`*_#]/).join(' ').split(' ').filter(Boolean).join(' ').slice(0, 40); return r ? r.charAt(0).toUpperCase() + r.slice(1) : ''; };
+
+const unquote = (ref) => String(ref || '').trim().replace(/^[“"']|[”"']$/g, '').toLowerCase();
+const findIn = (list, ref) => { const r = unquote(ref); return list.find((x) => x.id.toLowerCase() === r) || list.find((x) => x.name.toLowerCase() === r) || null; };
+// One of the caller's own subagents (or their workers), by id or name.
+function resolve(caller, ref) {
+  const mine = [...agents.values()].filter((a) => isDescendant(a, caller));
+  const a = findIn(mine, ref);
+  if (a) return a;
+  const list = mine.map((x) => x.id + ' ' + label(x)).join(', ');
+  return { error: 'No subagent "' + ref + '".' + (list ? ' Yours: ' + list + '.' : ' You have none.') };
+}
+
+/* ---------- what every agent is given: blueprint, team, board ---------- */
+function structureBlock() {
+  if (!team.structure) return '';
+  return '## Structure and contract (by ' + whoIs(team.structureBy) + ')\n' + team.structure;
+}
+function blueprintBlock() {
+  if (!team.version) return '';
+  const parts = ['# Blueprint v' + team.version + ' (the team\'s plan; binding for everyone)'];
+  if (team.plan) parts.push(team.plan);
+  const st = structureBlock();
+  if (st) parts.push(st);
+  if (team.shared.length) parts.push('Shared files (read them for the shared names and numbers; only whoever keeps a file changes it): ' + team.shared.map((s) => s.path + ' (' + (s.owner === 'main' ? 'lead' : s.owner) + ')').join(', '));
+  return parts.join('\n\n');
+}
+function teamLine(o) {
+  const state = o.status === 'queued' ? ' (starts when ' + o.needs.map((id) => id).join(', ') + ' ' + (o.needs.length > 1 ? 'are' : 'is') + ' ready)' : isWorking(o) ? '' : ' (finished)';
+  return '- ' + o.id + ' ' + label(o) + (o.presetTitle ? ', ' + o.presetTitle : '') + state + (o.files.length ? ' · owns ' + o.files.join(', ') : '') + ' · ' + oneLine(o.task, 160);
+}
+// The managers of the team; a worker also sees the other workers of its own manager.
+const teamLines = (me) => [...agents.values()].filter((o) => o !== me && (isPending(o) || o.status === 'done') && (o.role === 'manager' || (me && o.parent === me.parent) || (me && o.parent === me.id))).map(teamLine);
+const postLine = (p) => '#' + p.n + ' ' + p.who + (p.topic ? ' [' + p.topic + ']' : '') + (p.key ? ' {' + p.key + '}' : '') + ': ' + p.text +
+  (p.evidence && p.evidence.length ? ' — evidence: ' + p.evidence.join(', ') : '');
+// A post with a key is the current value of that slot: a later post under the same key replaces it, so
+// the team never builds on two versions of the same number. Posts are kept for the record.
+const boardCurrent = () => team.board.filter((p) => !p.supersededBy);
+const boardNorm = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+// The board as an agent gets it: newest facts kept whole, the oldest dropped once it is long.
+function boardBlock() {
+  const cur = boardCurrent();
+  if (!cur.length) return '';
+  const keep = [];
+  let chars = 0, dropped = 0;
+  for (let i = cur.length - 1; i >= 0; i--) {
+    const l = postLine(cur[i]);
+    if (keep.length && chars + l.length > BOARD_CHARS) { dropped = i + 1; break; }
+    keep.unshift(l); chars += l.length + 1;
+  }
+  return '# Board (facts the team has fixed so far' + (dropped ? '; ' + dropped + ' older post(s) left out' : '') + ')\n' + keep.join('\n');
+}
+
+// What an agent that waited is given of those it waited for.
+function handover(a) {
+  const out = [];
+  for (const id of a.needs) {
+    const n = agents.get(id);
+    if (!n) continue;
+    const head = '## ' + n.id + ' ' + label(n) + (n.presetTitle ? ' (' + n.presetTitle + ')' : '');
+    if (isPending(n)) out.push(head + '\nHas published the structure you build into; it is in the blueprint above. It is still working and will fit your part in when you are done, so keep to its contract exactly and tell it (team_message) the moment something in it does not work.');
+    else if (n.status === 'done' || n.status === 'blocked') out.push(head + ', ' + n.status + '\n' + (oneOrCut(n.report, HANDOVER_MAX) || '(no report)') + (n.files.length ? '\nIts files: ' + n.files.join(', ') : ''));
+    else out.push(head + ' did not finish (' + n.status + (n.error ? ': ' + oneLine(n.error, 200) : '') + '). Work with what is in the workspace and say in your report what was missing.');
+  }
+  return out.length ? '# Hand-over from those you waited for\n' + out.join('\n\n') : '';
+}
+const oneOrCut = (s, n) => { s = String(s || '').trim(); return s.length > n ? s.slice(0, n) + '\n[…cut]' : s; };
+
+// The first message an agent gets. Zenith writes the frame, so the hand-over is the same every time and
+// nothing the team has agreed on depends on somebody remembering to pass it on.
+function briefFor(a) {
+  const parent = a.parent === 'main' ? null : agents.get(a.parent);
+  const out = ['# Your task', 'From ' + (parent ? parent.id + ' ' + label(parent) : 'the lead') + ':', '', a.task];
+  if (a.done.length) out.push('', '# Done when', ...a.done.map((d, i) => (i + 1) + '. ' + d));
+  if (a.files.length) out.push('', '# Files you own', 'Only you ' + (a.role === 'manager' ? '(and your workers) ' : '') + 'change these while you work: ' + a.files.join(', '));
+  out.push('', '# Time', 'This should take about ' + a.minutes + ' minute' + (a.minutes === 1 ? '' : 's') + '. Others are waiting for your result.');
+  const bp = blueprintBlock();
+  if (bp) out.push('', bp);
+  const ho = handover(a);
+  if (ho) out.push('', ho);
+  const waiting = [...agents.values()].filter((o) => o.status === 'queued' && o.needs.includes(a.id));
+  if (waiting.length) out.push('', '# Waiting for you', waiting.map((o) => o.id + ' ' + label(o) + (o.presetTitle ? ' (' + o.presetTitle + ')' : '')).join(', ') +
+    (a.architect ? ' start the moment you publish the structure with blueprint_write. Do that first.' : ' start when you have finished, and get your report as their hand-over. Put into it what they need.'));
+  const mates = teamLines(a);
+  if (mates.length) out.push('', '# The team right now (you are ' + a.id + ')', ...mates);
+  const bb = boardBlock();
+  if (bb) out.push('', bb);
+  if (parent) out.push('', '# The work your piece belongs to (context)', label(parent) + ': ' + parent.task.slice(0, 6000));
+  if (mainRequest) out.push('', '# The user\'s request, word for word (context; your task above is your share of it)', mainRequest);
+  a.bpSeen = team.version; a.boardSeen = team.posts;
+  a.known = new Set(agents.keys());
+  return out.join('\n');
+}
+// What changed for an agent that finished earlier and is picked up again.
+function catchUp(a) {
+  const parts = [];
+  if (team.version > a.bpSeen) parts.push('The blueprint changed since you finished. It replaces the one in your brief:\n\n' + blueprintBlock());
+  const posts = team.board.filter((p) => p.n > a.boardSeen && p.from !== a.id);
+  if (posts.length) parts.push('New on the board since you finished:\n' + posts.map(postLine).join('\n'));
+  a.bpSeen = team.version; a.boardSeen = team.posts;
+  return parts.join('\n\n');
+}
+// Agents that started before a teammate learn about it shortly after (one note for all starts of a step).
+let announceT = 0;
+function announce() {
+  if (announceT) return;
+  announceT = setTimeout(() => {
+    announceT = 0;
+    for (const x of agents.values()) {
+      if (!isWorking(x)) continue;
+      const fresh = [...agents.values()].filter((o) => o !== x && isPending(o) && !x.known.has(o.id) && (o.role === 'manager' || o.parent === x.parent || o.parent === x.id));
+      for (const id of agents.keys()) x.known.add(id);
+      if (fresh.length) mail(x.id, 'Note from Zenith: new on the team:\n' + fresh.map(teamLine).join('\n'), true);
+    }
+  }, 300);
+}
+
+/* ---------- prompts ---------- */
+const REPORT = 'Finish with a short report, no preamble and at most 400 words: (1) each Done-when item: done and how you checked it, or not done and why; (2) what others need from you, exactly as you built it: file paths, names, signatures, positions, sizes, and anything that differs from the blueprint; (3) the files you changed. ' +
+  'The reader has the files; it does not need your reasoning. ' +
+  'If you could not finish, start the report with "BLOCKED:" and name the kind in one word — ambiguous (the brief could be read two ways), missing (a file, value or result is not there), conflict (two facts disagree), failing (a check keeps failing). Then say exactly what is missing, so whoever reads it can answer without asking again.';
+const QUICK = 'Be quick: read only what you need, put independent tool calls into the same step, write a file in one go (a very long one in two or three pieces with write and append: true), and do not polish beyond your Done-when items.';
+const CHECK = 'Check your work with the cheapest thing that proves it: a syntax check (for JavaScript: node --check file.js), a short run, page_check for a page, one page_audit for how all its views look. To try your part on its own in a browser, give page_check the few lines of html directly (html) instead of writing a test page. Check once, not over and over; thorough testing of the whole is the Kritik Manager\'s job. Leave no temporary files behind. ' +
+  'Do not review your own work in the abstract ("is this good?"): run the check. If a check fails twice on the same thing, stop repairing it, say so in your report and let its owner decide.';
+const TEAM_RULES = [
+  '- The blueprint in your brief is binding. Use its names, numbers, coordinate system and meeting points exactly, and read the shared files for values instead of inventing your own: your part must fit the others without anyone adjusting it afterwards.',
+  '- When you fix something others build on (a position, a size, a name, a signature, a data shape, a file that is ready), post it at once with board_post, so that the whole team builds on the same fact. Never change such a thing silently.',
+  '- When the fact you post is one value the team may revise later (a size, a colour, a signature), give it a key: a later post under the same key replaces it and everyone is told, so nobody builds on a stale version.',
+  '- Notes from Zenith, the board, teammates and the lead arrive between your steps (sometimes at the end of a tool result). Read them and adapt your work to them.',
+  '- You need something in a file you do not own: team_message its owner (your brief lists who owns what) or the lead. Do not edit it and do not work around it.',
+  '- You need a teammate\'s result that is not there yet: first do everything that does not depend on it, then team_wait for that teammate; it returns with their report the moment they finish. Never wait with a shell command or by reading a file again and again.',
+];
+function promptFor(a, roster) {
+  const boss = a.parent === 'main' ? 'the lead' : whoIs(a.parent);
+  const lines = [];
+  if (a.role === 'manager') {
+    lines.push('You are ' + label(a) + ' (' + a.id + '), ' + (a.presetTitle ? 'the ' + a.presetTitle : 'a manager') + ' on a team in Zenith. The other managers work on their parts of the same job at the same time, in the same workspace. The first message is your brief from the lead.');
+    lines.push(a.presetBody || 'You answer for your part of the job being done completely and well: plan it, build the small things yourself, hand sizeable pieces to workers, check what comes back, and report.');
+    lines.push('Act first, plan as you go: your first step is a tool call made within seconds (the direction, the numbers, the split or the first file that others are waiting for), not a complete plan worked out in your head. Whatever others build on goes onto the board before you start on your own part.');
+  } else {
+    lines.push('You are ' + label(a) + ' (' + a.id + '), a worker of ' + boss + ' on a team in Zenith. Other workers and managers build other pieces of the same job at the same time, in the same workspace. The first message is your brief.',
+      'Build your piece yourself and completely, inside your own files, until every Done-when item holds.');
+  }
+  const skills = library.skillText(a.skills);
+  if (skills) lines.push('# Your skills\nWork by these; they are what makes your result better than a first attempt.\n\n' + skills);
+  lines.push('# Working in the team', ...TEAM_RULES, '- ' + QUICK, '- ' + CHECK);
+  if (a.decision && decision.available()) {
+    lines.push('# Decision model',
+      'You have decision_ask: typed questions (noul = probability, choice from a list, score on a rubric) answered in a fraction of a second, with no generation step. Use it for the bounded judgements inside your piece (which item is which, does this pass, sort and label these, yes/no gates) instead of reasoning each one out: one judgement per question, several questions in one call, and the rule in your own code. Read a noul above 0.7 as yes, below 0.3 as no, and send the band between somewhere explicit. It writes no text, so it cannot build or explain.');
+  }
+  if (a.delegate) {
+    lines.push('# Your workers',
+      'Do the small things yourself. Hand every sizeable piece that can be built on its own to a worker with subagent_spawn, all pieces in the same step, each with its own files, an exact task and 2 to 4 checks; two to five workers is normal. They get the blueprint and the board automatically.',
+      'Pass each worker the skills its piece needs with skills: [...]. ' + (a.passSkills.length ? 'Left out, a worker gets your standard set: ' + a.passSkills.join(', ') + '. ' : '') + 'You can pass any of these:\n' + library.skillList(null, { brain: harness.brainOn() }),
+      'A worker that must have someone else\'s finished result first gets needs: [...] and starts by itself when that result is in. While workers build, do your own share; then subagent_wait, check each report against its checks as it comes in, and send corrections to the same worker with subagent_message (it keeps what it knows). You answer for what your workers deliver.' +
+      (decision.available() ? ' Workers start with the decision model (decision_ask); pass decision: false for a piece that is pure building, writing or exploration. You can change it later with decision_grant.' : '') +
+      (roster ? '\n' + roster : ''));
+  }
+  if (a.reopen) lines.push('You may send work back: a team_message to someone who has finished brings them back to fix what you name. Zenith tells you when they are done; check their fix then.');
+  if (a.delegate && decision.available()) {
+    lines.push('# Decision model',
+      'You have decision_ask: typed questions to a fast decision model (noul = probability, choice from a list, score on a rubric), answered in a fraction of a second without a generation step. Use it for your own bounded, repeated judgements (triage, routing, checking a list against rules) instead of reasoning them out.',
+      'Hand it to a worker with decision_grant when its piece is many small judgements; take it back with use:false. A grant can be given at any step and changes its next step. Do not give it to every worker: building, writing and exploring need no decision model, and a worker that would call it once does not need it either. When in doubt, give it.');
+  }
+  const brainText = harness.brainPrompt({ full: a.role === 'manager' });
+  if (brainText) lines.push(brainText);
+  lines.push(REPORT, harness.environment());
+  const notes = harness.projectNotes();
+  if (notes) lines.push(notes);
+  return lines.join('\n');
+}
+// Reports of the finished subagents in the list that the caller has not seen yet.
+function reportsMessage(list) {
+  const fresh = list.filter((a) => !isPending(a) && !a.reported);
+  if (!fresh.length) return '';
+  for (const a of fresh) a.reported = true;
+  return 'Reports from your subagents:\n\n' + fresh.map((a) => {
+    const checks = checksOf(a);
+    return '### ' + a.id + ' ' + label(a) + (a.presetTitle ? ', ' + a.presetTitle : '') + ' (' + a.status + ', ' + seconds(a) + ' s, ' +
+      (checks ? checks + ' check' + (checks === 1 ? '' : 's') + ' run' : 'no check run') + ')\n' + (a.status === 'failed' ? 'Failed: ' + a.error : (a.report || '(no report)'));
+  }).join('\n\n');
+}
+// A list that still has open items sends the agent back to them once, unless it reported BLOCKED.
+function openItemsNote(a) {
+  if (a.blocked || a.nags >= 1) return '';
+  const open = harness.todosOf(a.id).filter((t) => t.status !== 'completed');
+  if (!open.length) return '';
+  a.nags++;
+  return 'Your list still has open items:\n' + open.map((t) => '- ' + t.content).join('\n') +
+    '\nFinish them and mark them completed. If one cannot be done, say so in a report that starts with "BLOCKED:".';
+}
+
+/* ---------- the queue: who starts when ---------- */
+// Is `need` ready for `a`? Finished always counts. A manager that sets the structure is ready for builders
+// once it has published; an agent that tests waits for the finished result.
+function readyFor(a, need) {
+  if (!need || !isPending(need)) return true;
+  return Boolean(need.architect && need.published && !a.tests);
+}
+// The builders working into an architect's structure: it waits for them and fits their parts in.
+const buildersOf = (a) => (a.architect ? [...agents.values()].filter((o) => isPending(o) && !o.tests && o.needs.includes(a.id)) : []);
+// Everyone an agent should not finish before: its workers, the builders in its structure, and those it sent work back to.
+const waitingOn = (a) => [...pendingChildren(a.id), ...buildersOf(a), ...[...a.awaiting].map((id) => agents.get(id)).filter((o) => o && isWorking(o))];
+
+async function assignModel(a) {
+  const list = await catalog.roster();
+  let entry = a.want.ref ? catalog.find(list, a.want.ref) : null;
+  let swapped = '';
+  if (a.want.ref && !entry) swapped = a.want.ref;
+  if (!entry && list.length) entry = catalog.pick(list, a.want.level, loadOf);
+  if (entry) { a.model = { group: entry.group, provider: entry.provider, id: entry.id, name: entry.name }; a.level = entry.level; }
+  else { const p = a.parent === 'main' ? null : agents.get(a.parent); a.model = (p && p.model) || mainModel; }
+  a.effort = catalog.effortFor(entry || { efforts: a.model ? await catalog.effortsOf(a.model.provider, a.model.id) : null }, a.want.effort);
+  return swapped;
+}
+
+async function start(a) {
+  if (a.status !== 'queued') return;
+  a.status = 'working';                      // taken; nothing else starts it a second time
+  const swapped = await assignModel(a);
+  if (a.status !== 'working') return;        // stopped meanwhile
+  if (!a.model) { finish(a, 'failed', 'No model is available.'); return; }
+  a.messages = [{ role: 'user', content: briefFor(a) }];
+  step('main', 'Started ' + label(a) + (a.presetTitle ? ' · ' + a.presetTitle : '') + ' · ' + (a.model.name || a.model.id) + ' · ' + a.effort);
+  runlog.log('agent.start', { id: a.id, name: a.name, by: a.parent, preset: a.preset || undefined, model: a.model.provider + '/' + a.model.id, effort: a.effort, level: a.level, files: a.files, skills: a.skills, needs: a.needs.length ? a.needs : undefined, blueprint: team.version, swapped: swapped || undefined });
+  announce();
+  run(a);
+}
+// Start every queued agent whose needs are ready.
+let releasing = Promise.resolve();
+function release() {
+  releasing = releasing.then(async () => {
+    const ready = [...agents.values()].filter((a) => a.status === 'queued' && a.needs.every((id) => readyFor(a, agents.get(id))));
+    // When more agents are ready than fit at once, the one others are waiting on starts first.
+    for (const a of ready) a.priority = dependentsOf(a.id);
+    ready.sort((x, y) => y.priority - x.priority || x.createdAt - y.createdAt);
+    // One after the other, so that each pick of a model sees the ones just taken and the work spreads.
+    for (const a of ready) await start(a).catch(() => {});
+  }).catch(() => {});
+  return releasing;
+}
+
+/* ---------- running ---------- */
+function finish(a, status, error) {
+  a.status = status; a.activity = ''; a.endedAt = Date.now();
+  lastSettleAt = Date.now();          // a burst of finishes that follow closely is handed over together
+  if (error !== undefined) a.error = error;
+  runlog.log('agent.' + status, { id: a.id, name: a.name, model: a.model ? a.model.provider + '/' + a.model.id : '', secs: seconds(a), calls: a.calls, error: a.error || undefined });
+  const result = status === 'failed' ? 'It failed: ' + oneLine(a.error, 300) : oneOrCut(a.report, HANDOVER_MAX) || '(no report)';
+  for (const o of agents.values()) {
+    if (!isWorking(o) || o.id === a.id) continue;
+    if (o.waitingFor === a.id) continue;            // it is in team_wait for this very agent and gets the report there
+    if (o.awaiting.has(a.id)) {
+      o.awaiting.delete(a.id);
+      mail(o.id, 'Message from Zenith: ' + a.id + ' ' + label(a) + ' has finished what you sent back (' + status + '). Check it again.\n\n' + result);
+    } else if (o.architect && a.needs.includes(o.id) && !a.tests) {
+      mail(o.id, 'Message from Zenith: ' + a.id + ' ' + label(a) + (a.presetTitle ? ', ' + a.presetTitle + ',' : '') + ' has finished the part it built into your structure (' + status + '). Fit it in and check it against the contract.\n\n' + result);
+    } else if (status === 'done' && o.id !== a.parent && (a.role === 'manager' ? o.role === 'manager' : o.parent === a.parent)) {
+      mail(o.id, 'Note from Zenith: ' + a.id + ' ' + label(a) + ' has finished' + (a.files.length ? '; its files are final: ' + a.files.join(', ') : '') + '.', true);
+    }
+  }
+  a.reopenedBy = '';
+  changed();
+  release();
+}
+
+// A model that fails (limit reached, unreachable, broken stream, a CLI that will not start) should not cost
+// anyone a round trip: Zenith moves the agent to the least busy other model of its level, on another
+// provider when there is one, and lets it go on from the files that are already there.
+async function failover(a, message) {
+  if (a.failovers >= MAX_FAILOVERS) return false;
+  const list = await catalog.roster();
+  const others = list.filter((m) => m.provider !== a.model.provider);
+  const pool = others.length ? others : list.filter((m) => m.id !== a.model.id);
+  const entry = catalog.pick(pool, a.level, loadOf);
+  if (!entry || !isWorking(a)) return false;
+  const from = a.model.provider + '/' + a.model.id;
+  a.failovers++;
+  a.model = { group: entry.group, provider: entry.provider, id: entry.id, name: entry.name };
+  a.effort = catalog.effortFor(entry, a.effort);
+  a.cli = {};
+  a.calls = 0; a.runAt = Date.now(); a.timeNoted = false;
+  harness.forget(a.id);                    // the new model has read nothing yet
+  a.seen.clear(); a.stale.clear();
+  a.messages = [{ role: 'user', content: briefFor(a) + '\n\n# Note from Zenith\nAn earlier attempt at this task on another model was cut off (' + oneLine(message, 160) + '). What it already wrote is in the workspace: look at your files first and go on from there instead of starting over.' }];
+  runlog.log('agent.failover', { id: a.id, from, to: entry.key, why: oneLine(message, 200) });
+  step('main', label(a) + ' moved to ' + entry.name);
+  setActivity(a, 'switching model');
+  return true;
+}
+
+async function run(a) {
+  a.status = 'working'; a.endedAt = 0; a.activity = 'thinking'; a.reported = false;
+  a.calls = 0; a.runAt = Date.now(); a.timeNoted = false;
+  changed();
+  for (;;) {
+    const fresh = a.inbox.splice(0).map((m) => m.text);
+    for (const c of fresh) a.messages.push({ role: 'user', content: c });
+    a.abort = new AbortController();
+    let text, history = null;
+    try {
+      const roster = a.delegate ? catalog.rosterText(await catalog.roster(), a.model, null) : '';
+      if (a.status !== 'working') return;
+      a.priority = dependentsOf(a.id);
+      text = await engine.turn({
+        model: a.model, effort: a.effort, sys: promptFor(a, roster), messages: a.messages, caller: a.id, session: a.uid,
+        cli: a.cli, resumeInput: fresh.join('\n\n'), replay: true, priority: a.priority,
+        tools: toolsOf(a.id), signal: a.abort.signal,
+        onUsage: (u) => noteUsage(a.id, u),
+        onText: () => setActivity(a, 'writing'),
+        onThink: () => setActivity(a, 'thinking'),
+        inbox: () => { const m = a.inbox.splice(0).map((x) => x.text); for (const c of m) a.messages.push({ role: 'user', content: c }); return m; },
+        callTool: (name, args, signal) => call(a.id, name, args, signal),
+        onRetry: () => setActivity(a, 'retrying'),
+        onHistory: (h) => { history = h; },
+      });
+    } catch (e) {
+      if (a.status !== 'working') return;           // stopped meanwhile
+      const message = (e && e.message) || 'Failed.';
+      const limited = catalog.noteFailure(a.model.provider, message);
+      if (await failover(a, message)) continue;
+      if (a.status !== 'working') return;
+      finish(a, 'failed', message + (limited ? ' This provider is at its usage limit: start the work again on a model of another provider.' : ''));
+      return;
+    }
+    if (a.status !== 'working') return;
+    // API models hand back the whole turn (tool calls included), so a resumed agent remembers what it did.
+    if (history) a.messages = history; else a.messages.push({ role: 'assistant', content: text || '(no report)' });
+    a.report = text || '';
+    a.blocked = /^\s*BLOCKED:/i.test(a.report);
+    // A manager that sets the structure and ends its turn without publishing would leave its builders queued for ever.
+    if (a.architect && !a.published) publish(a, team.structureBy === a.id ? '' : a.report);
+    // Nobody hands in a report while their workers, the builders in their structure, or the people they sent
+    // work back to are still at it; a message wakes them early.
+    let open = waitingOn(a);
+    if (open.length && !urgent(a.inbox)) {
+      setActivity(a, 'waiting');
+      await waitFor(open, WAIT_MAX * 1000, a.inbox);
+      if (a.status !== 'working') return;
+    }
+    const reports = reportsMessage(childrenOf(a.id));
+    if (reports) mail(a.id, reports);
+    open = waitingOn(a);
+    if (open.length && !urgent(a.inbox)) {
+      mail(a.id, 'Still running after ' + Math.round(WAIT_MAX / 60) + ' minutes: ' + open.map((x) => x.id + ' ' + label(x) + ' (' + (x.activity || x.status) + ')').join(', ') +
+        '. Check on them, steer them, or finish without them and say so in your report.');
+    }
+    if (!urgent(a.inbox)) { const note = openItemsNote(a); if (note) mail(a.id, note); }
+    if (urgent(a.inbox)) { setActivity(a, 'thinking'); continue; }
+    a.inbox.length = 0;                             // notes that came after the last step; catchUp() covers them on a resume
+    finish(a, a.blocked ? 'blocked' : 'done');
+    return;
+  }
+}
+
+// Bring a finished agent back with what is in its inbox.
+function resume(a) {
+  const news = catchUp(a);
+  if (news) a.inbox.unshift({ text: news, fyi: true });
+  a.error = ''; a.nags = 0;
+  run(a);
+}
+
+// Resolves true when every agent in the list has ended, 'message' when the inbox gets urgent mail, false on timeout.
+function waitFor(list, ms, inbox, signal) {
+  return new Promise((done) => {
+    let t = 0;
+    const check = () => { if (list.every((a) => !isPending(a))) end(true); else if (urgent(inbox)) end('message'); else if (signal && signal.aborted) end(false); };
+    const end = (all) => { waiters.delete(check); clearTimeout(t); if (signal) signal.removeEventListener('abort', check); done(all); };
+    t = setTimeout(() => end(false), ms);
+    waiters.add(check);
+    if (signal) signal.addEventListener('abort', check, { once: true });
+    check();
+  });
+}
+// Resolves as soon as one agent in the list has ended, urgent mail came in, or the time is up.
+function waitAny(list, ms, inbox, signal) {
+  return new Promise((done) => {
+    let t = 0;
+    const check = () => { if (!list.length || list.some((a) => !isPending(a)) || urgent(inbox) || (signal && signal.aborted)) end(); };
+    const end = () => { waiters.delete(check); clearTimeout(t); if (signal) signal.removeEventListener('abort', check); done(); };
+    t = setTimeout(end, ms);
+    waiters.add(check);
+    if (signal) signal.addEventListener('abort', check, { once: true });
+    check();
+  });
+}
+
+function stopAgent(a, why) {
+  for (const c of childrenOf(a.id)) if (isPending(c)) stopAgent(c, 'parent stopped');
+  if (!isPending(a)) return;
+  a.status = 'stopped'; a.activity = ''; a.endedAt = Date.now(); a.error = why || '';
+  try { a.abort && a.abort.abort(); } catch (e) {}
+  runlog.log('agent.stopped', { id: a.id, name: a.name, secs: seconds(a), why: a.error || undefined });
+  changed();
+  release();
+}
+
+/* ---------- creating agents ---------- */
+const lines = (v) => (Array.isArray(v) ? v : typeof v === 'string' ? v.split('\n') : []).map((x) => String(x).replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim()).filter(Boolean);
+
+// Check one description of an agent and turn it into the fields of one. Nothing is created yet.
+async function draft(caller, args, taken) {
+  const parent = caller === 'main' ? null : agents.get(caller);
+  const task = typeof args.task === 'string' ? args.task.trim() : '';
+  if (!task) return { error: 'Give ' + (parent ? 'the worker' : 'the manager') + ' a task.' };
+  let preset = null;
+  if (!parent && typeof args.preset === 'string' && args.preset.trim()) {
+    preset = library.preset(args.preset);
+    if (!preset) return { error: 'Unknown preset "' + args.preset + '". The presets: ' + library.presets().map((p) => p.id).join(', ') + '.' };
+  }
+  const asked = lines(args.skills).map((x) => x.toLowerCase());
+  const bad = library.unknown(asked);
+  if (bad.length) return { error: 'Unknown skill' + (bad.length > 1 ? 's' : '') + ' ' + bad.join(', ') + '. The skills: ' + library.skills().map((k) => k.id).join(', ') + '.' };
+  // A manager works by its preset's skills plus what the lead adds; a worker by what its manager passes on.
+  const skills = parent ? library.known(asked.length ? asked : parent.passSkills) : library.known([...(preset ? preset.skills : []), ...asked]);
+  const list = await catalog.roster();
+  const ref = typeof args.model === 'string' ? args.model.trim() : '';
+  if (ref && !catalog.find(list, ref) && !catalog.isLimited(ref.split('/')[0])) return { error: 'Unknown model "' + ref + '". Leave model out, or take a key from this list: ' + list.map((x) => x.key).join(', ') + '.' };
+  const files = lines(args.files).slice(0, 60).map((x) => shown(x).slice(0, 300));
+  const owns = files.map(norm).filter(Boolean);
+  const kept = files.filter((f) => { const abs = norm(f); const s = abs && sharedEntry(abs); return s && s.owner !== caller; });
+  if (kept.length) return { error: kept.join(', ') + ' is a shared file of the blueprint and stays with whoever keeps it. Give ' + (parent ? 'the worker' : 'the manager') + ' files of its own.' };
+  // One owner per path: the same file or folder cannot be given to two agents that are at work.
+  for (const o of agents.values()) {
+    if (!isPending(o) || o.id === caller || !o.owns.some((x) => owns.includes(x))) continue;
+    return { error: ownedText(o) + ' already has ' + (isWorking(o) ? 'these files and is working on them' : 'these files') + '. Send ' + o.id + ' what should change with a message instead of starting a second agent on the same files.' };
+  }
+  const name = cleanName(args.name, task, taken);
+  if (taken) taken.add(name.toLowerCase());
+  const done = lines(args.done_when).slice(0, 40).map((x) => x.slice(0, 600));
+  // A brief without a check is the commonest way a piece of work looks finished and is not: a manager
+  // of one's own making (and every worker) has to say how the result will be judged.
+  if (!done.length && (parent || !preset)) {
+    return { error: 'Give ' + (parent ? 'the worker' : 'the manager') + ' 1 to 4 done_when checks: something that can be run or looked at, not a wish (e.g. "src/app.js loads without console errors").' };
+  }
+  return {
+    spec: {
+      role: parent ? 'worker' : 'manager', parent: caller, name, task: task.slice(0, 20000),
+      preset: preset ? preset.id : '', presetTitle: preset ? preset.title : parent ? '' : cleanRole(args.role), presetBody: preset ? preset.body : '',
+      delegate: !parent && (preset ? preset.delegate : true), architect: Boolean(preset && preset.architect), reopen: Boolean(preset && preset.reopen), tests: Boolean(preset && preset.tests),
+      skills, passSkills: preset ? preset.workerSkills : [], after: preset ? preset.after : [],
+      minutes: preset ? preset.minutes : parent ? WORKER_MINUTES : 6,
+      want: { ref, level: catalog.LEVELS.includes(args.level) ? args.level : preset ? preset.level : 'medium', effort: catalog.EFFORTS.includes(args.effort) ? args.effort : preset ? preset.effort : 'medium' },
+      files, owns, done,
+      // Managers come with the decision model; a worker starts with it too, unless its manager says otherwise.
+      decision: parent ? args.decision !== false : true,
+    },
+    rawNeeds: lines(args.needs), rawName: String(args.name || '').trim().toLowerCase(),
+  };
+}
+
+function create(spec, needs) {
+  const parent = spec.parent === 'main' ? null : agents.get(spec.parent);
+  const id = parent ? parent.id + '.w' + (parent.wSeq = (parent.wSeq || 0) + 1) : 'm' + (++mSeq);
+  const a = {
+    id, uid: crypto.randomUUID(), ...spec, needs, model: null, effort: spec.want.effort, level: spec.want.level,
+    status: 'queued', activity: '', messages: [], inbox: [], report: '', error: '',
+    createdAt: Date.now(), runAt: 0, endedAt: 0, abort: null, wSeq: 0, nags: 0, reported: false, blocked: false, published: false,
+    calls: 0, looks: 0, timeNoted: false, failovers: 0, reopens: 0, waitingFor: '', cli: {}, seen: new Set(), stale: new Set(), known: new Set(), awaiting: new Set(), reopenedBy: '', bpSeen: 0, boardSeen: 0,
+    in: 0, out: 0, requests: 0, checks: 0, sigs: new Map(), loops: 0, priority: 0,
+  };
+  agents.set(id, a);
+  return a;
+}
+const describe = (a) => {
+  const o = { id: a.id, name: a.name };
+  if (a.presetTitle) o.preset = a.presetTitle;
+  if (a.status === 'queued') o.status = 'starts when ' + a.needs.map((id) => whoIs(id)).join(' and ') + (a.needs.length > 1 ? ' are' : ' is') + ' ready';
+  else { o.status = a.status; if (a.model) o.model = a.model.provider + '/' + a.model.id + ' · ' + a.effort; }
+  if (a.role === 'worker' && a.skills.length) o.skills = a.skills.join(', ');
+  return o;
+};
+
+/* ---------- tools: subagents ---------- */
+// The checks a result rests on: the agent's own, plus those of its workers.
+const checksOf = (a) => (a.checks || 0) + childrenOf(a.id).reduce((n, c) => n + checksOf(c), 0);
+const brief = (a, withReport) => {
+  const o = { id: a.id, name: a.name };
+  if (a.presetTitle) o.preset = a.presetTitle;
+  if (a.model) o.model = (a.model.name || a.model.id) + ' · ' + a.effort;
+  o.status = a.status;
+  if (a.status === 'queued') o.waiting_for = a.needs.filter((id) => !readyFor(a, agents.get(id))).join(', ');
+  else if (isWorking(a)) { o.step = a.activity || 'working'; o.seconds = seconds(a); }
+  else o.took_seconds = seconds(a);
+  const ws = childrenOf(a.id);
+  if (ws.length) o.workers = ws.filter(isPending).length + ' at work / ' + ws.length;
+  const list = harness.todosOf(a.id);
+  if (list.length) o.list = list.filter((t) => t.status === 'completed').length + '/' + list.length + ' done';
+  if (a.files.length) o.files = a.files.join(', ');
+  const tok = tokensOf(a);
+  if (tok) o.tokens = tok;
+  if (a.decisions) o.decisions = a.decisions;
+  if (!isPending(a)) {
+    const c = checksOf(a);
+    o.checks = c;
+    // A report that says "done" without a single check having run is worth knowing about before it is built on.
+    if (!c && a.files.length) o.unchecked = true;
+  }
+  if (withReport && !isPending(a)) {
+    a.reported = true;
+    if (a.status === 'failed') o.error = a.error;
+    else if (a.report) o.report = a.report.length > 12000 ? a.report.slice(0, 12000) + '\n[…cut; subagent_result has the full report]' : a.report;
+    else if (a.error) o.note = a.error;
+  }
+  return o;
+};
+
+const TOOLS = {
+  async spawn(caller, args) {
+    if (agents.size >= MAX_AGENTS) return { error: 'The team is full (' + MAX_AGENTS + ' agents in this chat). Reuse a finished one with subagent_message.' };
+    if (pendingChildren(caller).length >= MAX_PENDING) return { error: 'You already have ' + MAX_PENDING + ' at work or queued. Wait for some to finish first.' };
+    const d = await draft(caller, args, null);
+    if (d.error) return { error: 'Not started: ' + d.error };
+    const needs = [];
+    for (const r of d.rawNeeds) {
+      const n = findIn([...agents.values()], r);
+      if (!n) return { error: 'Not started: nobody on the team is called "' + r + '" (needs). On the team: ' + ([...agents.values()].map((x) => x.id + ' ' + label(x)).join(', ') || 'nobody yet') + '.' };
+      if (n.id !== caller && !needs.includes(n.id)) needs.push(n.id);
+    }
+    const a = create(d.spec, needs);
+    runlog.log('agent.create', { id: a.id, name: a.name, by: caller, preset: a.preset || undefined, needs: needs.length ? needs : undefined });
+    await release();
+    return describe(a);
+  },
+
+  message(caller, args) {
+    const a = resolve(caller, args.agent);
+    if (a.error) return a;
+    const text = typeof args.text === 'string' ? args.text.trim() : '';
+    if (!text) return { error: 'The message is empty.' };
+    const from = 'Message from ' + whoIs(caller) + ':\n' + text;
+    step(caller, 'Message to ' + label(a));
+    runlog.log('message', { from: caller, to: a.id, chars: text.length, resumed: !isPending(a) || undefined });
+    mail(a.id, from);
+    if (isWorking(a)) return { id: a.id, name: a.name, status: 'working', delivered: 'it reads this at its next step' };
+    if (a.status === 'queued') return { id: a.id, name: a.name, status: 'queued', delivered: 'it reads this when it starts' };
+    resume(a);
+    return { id: a.id, name: a.name, status: 'working', delivered: 'it picked the work up again with your message' };
+  },
+
+  status(caller, args) {
+    if (args.agent) { const a = resolve(caller, args.agent); return a.error ? a : brief(a, false); }
+    const mine = [...agents.values()].filter((a) => isDescendant(a, caller));
+    return { agents: mine.map((a) => brief(a, false)) };
+  },
+
+  // Returns as soon as there is something to act on: a report, a message, or the timeout.
+  async wait(caller, args, signal) {
+    let list;
+    if (Array.isArray(args.agents) && args.agents.length) {
+      list = [];
+      for (const r of args.agents) { const a = resolve(caller, r); if (a.error) return a; list.push(a); }
+    } else list = childrenOf(caller);
+    const box = boxOf(caller);
+    const unread = () => list.filter((a) => !isPending(a) && !a.reported);
+    const open = () => list.filter(isPending);
+    if (!open().length && !unread().length && !(box && box.length)) return { all_finished: true, finished: [], note: 'Nobody is at work and there is no unread report.' };
+    const self = agents.get(caller);
+    if (open().length) step(caller, 'Waiting for ' + open().map(label).join(', '));
+    if (self) setActivity(self, 'waiting');
+    const secs = Math.min(WAIT_MAX, Math.max(5, Number(args.timeout) || WAIT_DEFAULT));
+    if (!unread().length && !urgent(box)) await waitAny(open(), secs * 1000, box, signal);
+    if (self && isWorking(self)) setActivity(self, 'thinking');
+    const done = unread();
+    const out = { finished: done.map((a) => brief(a, true)), at_work: open().map((a) => brief(a, false)), all_finished: !open().length };
+    const got = take(caller);
+    if (got.length) out.messages = got;
+    if (!out.all_finished) {
+      out.note = (done.length ? 'Look at what came in' : got.length ? 'Deal with the messages' : 'Nobody has finished yet') +
+        ', then call subagent_wait again for the ' + out.at_work.length + ' still to come.';
+    }
+    return out;
+  },
+
+  result(caller, args) {
+    const a = resolve(caller, args.agent);
+    if (a.error) return a;
+    if (isPending(a)) return { id: a.id, name: a.name, status: a.status, note: 'Not finished yet; use subagent_wait.' };
+    step(caller, 'Read the report of ' + label(a));
+    a.reported = true;
+    const o = { id: a.id, name: a.name, status: a.status };
+    if (a.status === 'failed') o.error = a.error;
+    o.report = (a.report || '').slice(0, 60000);
+    return o;
+  },
+
+  stop(caller, args) {
+    const a = resolve(caller, args.agent);
+    if (a.error) return a;
+    if (!isPending(a)) return { id: a.id, name: a.name, status: a.status, note: 'It was not running.' };
+    stopAgent(a, typeof args.reason === 'string' ? args.reason.slice(0, 200) : '');
+    a.reported = true;
+    step(caller, 'Stopped ' + label(a));
+    return { id: a.id, name: a.name, status: 'stopped' };
+  },
+};
+
+/* ---------- tools: the kick-off ---------- */
+// The plan and all managers of a job in one call. Those without needs start now; the others when their needs are ready.
+async function teamStart(caller, args) {
+  if (caller !== 'main') return { error: 'Only the lead kicks off the team.' };
+  const plan = typeof args.plan === 'string' ? args.plan.trim() : '';
+  if (!plan) return { error: 'Not started: give the plan (ten lines at most).' };
+  const specs = Array.isArray(args.managers) ? args.managers.filter((m) => m && typeof m === 'object') : [];
+  if (!specs.length) return { error: 'Not started: name the managers this job needs.' };
+  if (specs.length > MAX_PENDING || agents.size + specs.length > MAX_AGENTS) return { error: 'Not started: at most ' + MAX_PENDING + ' managers at once. Start the ones that have real work.' };
+  const taken = new Set(), drafts = [];
+  for (const m of specs) {
+    const d = await draft('main', m, taken);
+    if (d.error) return { error: 'Not started (manager "' + oneLine(m.name || m.preset, 40) + '"): ' + d.error + ' Nothing was started; send the whole call again.' };
+    drafts.push(d);
+  }
+  // needs: by the name given in this call, or by id or name of someone already on the team.
+  const existing = [...agents.values()];
+  const links = drafts.map((d, i) => {
+    const mine = [], old = [];
+    for (const r of d.rawNeeds) {
+      const key = unquote(r);
+      const j = drafts.findIndex((x, k) => k !== i && (x.rawName === key || x.spec.name.toLowerCase() === key || (x.spec.preset === key && drafts.filter((y) => y.spec.preset === key).length === 1)));
+      if (j >= 0) { if (!mine.includes(j)) mine.push(j); continue; }
+      const n = findIn(existing, r);
+      if (n) { if (!old.includes(n.id)) old.push(n.id); continue; }
+      return { error: 'manager "' + d.spec.name + '" needs "' + r + '", but no manager in this call or on the team has that name.' };
+    }
+    return { mine, old };
+  });
+  const broken = links.find((l) => l.error);
+  if (broken) return { error: 'Not started: ' + broken.error + ' Nothing was started; send the whole call again.' };
+  // A manager that tests comes last: without needs of its own it waits for everyone else in the call.
+  drafts.forEach((d, i) => { if (d.spec.tests && !links[i].mine.length && !links[i].old.length) links[i].mine = drafts.map((x, k) => k).filter((k) => k !== i && !drafts[k].spec.tests); });
+  // A preset can say what it normally builds on (after: ...). Where the lead named no needs, those managers of
+  // this call are waited for, unless one of them is itself waiting for this manager.
+  const reaches = (from, to, seen = new Set()) => from === to || (!seen.has(from) && Boolean(seen.add(from)) && links[from].mine.some((k) => reaches(k, to, seen)));
+  drafts.forEach((d, i) => {
+    if (links[i].mine.length || links[i].old.length || d.spec.tests || !d.spec.after.length) return;
+    for (let k = 0; k < drafts.length; k++) if (k !== i && d.spec.after.includes(drafts[k].spec.preset) && !reaches(k, i)) links[i].mine.push(k);
+  });
+  // No circles.
+  const state = new Array(drafts.length).fill(0);
+  const circle = (i) => { if (state[i] === 1) return true; if (state[i] === 2) return false; state[i] = 1; const hit = links[i].mine.some(circle); state[i] = 2; return hit; };
+  if (drafts.some((_, i) => circle(i))) return { error: 'Not started: the needs form a circle (two managers each wait for the other). Decide who goes first; nothing was started.' };
+
+  team.plan = plan.slice(0, PLAN_MAX);
+  team.version++;
+  const made = drafts.map((d) => create(d.spec, []));
+  made.forEach((a, i) => { a.needs = [...links[i].mine.map((k) => made[k].id), ...links[i].old]; });
+  for (const o of agents.values()) {
+    if (!isWorking(o) || made.includes(o)) continue;
+    mail(o.id, 'Note from Zenith: the lead wrote a new plan (blueprint v' + team.version + ').\n\n' + team.plan, true);
+    o.bpSeen = team.version;
+  }
+  step('main', 'Team of ' + made.length + ' · ' + made.map((a) => (a.presetTitle || a.name).replace(/ Manager$/, '')).join(', '));
+  runlog.log('team.start', { blueprint: team.version, plan_chars: team.plan.length, managers: made.map((a) => ({ id: a.id, name: a.name, preset: a.preset, needs: a.needs })) });
+  await release();
+  return {
+    blueprint: 'v' + team.version, managers: made.map(describe),
+    note: 'The team is at work. Call subagent_wait now; it returns with each report and message as it comes in. Those still queued start by themselves.',
+  };
+}
+
+/* ---------- tools: blueprint, board, messages ---------- */
+function setShared(owner, list) {
+  team.shared = team.shared.filter((s) => s.owner !== owner);
+  for (const p of lines(list).slice(0, 40)) {
+    const abs = norm(p);
+    if (abs && !team.shared.some((s) => s.abs === abs)) team.shared.push({ path: shown(p).slice(0, 300), abs, owner });
+  }
+}
+function tell(text) {
+  let told = 0;
+  for (const o of agents.values()) {
+    if (!isWorking(o)) continue;
+    mail(o.id, text, true);
+    o.bpSeen = team.version; told++;
+  }
+  return told;
+}
+// A manager that sets the structure makes it part of the blueprint; the builders waiting for it start.
+function publish(a, text, shared, note) {
+  if (text) { team.structure = text.slice(0, STRUCTURE_MAX); team.structureBy = a.id; team.version++; }
+  if (shared !== undefined) setShared(a.id, shared);
+  const first = !a.published;
+  a.published = true;
+  if (text) {
+    const told = [...agents.values()].filter((o) => isWorking(o) && o.id !== a.id);
+    for (const o of told) { mail(o.id, 'Note from Zenith: ' + a.id + ' ' + label(a) + ' ' + (first ? 'published' : 'updated') + ' the structure (blueprint v' + team.version + (note ? '; ' + note : '') + '). It is binding from now on.\n\n' + structureBlock(), true); o.bpSeen = team.version; }
+    mail('main', 'Note from Zenith: ' + a.id + ' ' + label(a) + ' ' + (first ? 'published' : 'updated') + ' the structure (blueprint v' + team.version + ').', true);
+    step('main', 'Structure · ' + label(a) + ' · blueprint v' + team.version);
+  }
+  runlog.log('structure', { by: a.id, version: team.version, chars: text ? text.length : 0, shared: team.shared.filter((s) => s.owner === a.id).map((s) => s.path), auto: !text || undefined });
+  return release();
+}
+async function blueprintWrite(caller, args) {
+  const text = typeof args.text === 'string' ? args.text.trim() : '';
+  if (!text) return { error: 'The text is empty.' };
+  const a = agents.get(caller);
+  const root = harness.root();
+  const missingOf = (owner) => (root ? team.shared.filter((s) => s.owner === owner && !fs.existsSync(path.resolve(root, s.path))).map((s) => s.path) : []);
+  if (a) {
+    if (!a.architect) return { error: 'Only the lead and a manager that sets the structure write the blueprint. Post what you fixed with board_post.' };
+    const queued = [...agents.values()].filter((o) => o.status === 'queued' && o.needs.includes(a.id) && !o.tests);
+    await publish(a, text, Array.isArray(args.shared) ? args.shared : undefined, oneLine(args.note, 300));
+    const missing = missingOf(a.id);
+    return 'Published as part of blueprint v' + team.version + '. ' + (queued.length ? 'Started: ' + queued.map((o) => o.id + ' ' + label(o)).join(', ') + '. Zenith brings you each one\'s report when it has finished.' : 'Everyone working was sent it.') +
+      (missing.length ? ' These shared files do not exist yet: ' + missing.join(', ') + '. Write them now; the builders read them.' : '');
+  }
+  team.plan = text.slice(0, PLAN_MAX);
+  team.version++;
+  if (Array.isArray(args.shared)) setShared('main', args.shared);
+  const note = oneLine(args.note, 300);
+  const told = tell('Note from Zenith: the lead updated the plan (blueprint v' + team.version + (note ? '; ' + note : '') + '). It replaces the earlier one.\n\n' + team.plan);
+  step('main', 'Blueprint v' + team.version);
+  runlog.log('blueprint', { version: team.version, chars: team.plan.length, told });
+  const missing = missingOf('main');
+  return 'Blueprint v' + team.version + ' saved. ' + (told ? told + ' working agent(s) were sent the update.' : 'Every agent you start gets it word for word.') +
+    (missing.length ? ' These shared files do not exist yet: ' + missing.join(', ') + '.' : '');
+}
+
+function boardPost(caller, args) {
+  const text = typeof args.text === 'string' ? args.text.trim() : '';
+  if (!text) return { error: 'The post is empty.' };
+  // The same fact posted twice (a retry, or two agents finding the same thing) is one post.
+  const same = boardCurrent().find((p) => boardNorm(p.text) === boardNorm(text));
+  if (same) return { n: same.n, duplicate: true, note: 'Already on the board as #' + same.n + '; everyone working has it. Nothing new was posted.' };
+  const key = oneLine(args.key, 60).toLowerCase();
+  const evidence = lines(args.evidence).slice(0, 6).map((x) => shown(x).slice(0, 200));
+  const n = ++team.posts;
+  const replaces = [];
+  // A key names one slot (a position, a size, a signature, a data shape): a new value replaces the old.
+  if (key) for (const p of boardCurrent()) if (p.key === key) replaces.push(p);
+  const explicit = Number(args.supersedes);
+  if (Number.isInteger(explicit) && explicit > 0) {
+    const p = team.board.find((x) => x.n === explicit);
+    if (p && !p.supersededBy && !replaces.includes(p)) replaces.push(p);
+  }
+  const p = { n, from: caller, who: whoIs(caller), topic: oneLine(args.topic, 40), key, evidence, text: text.slice(0, POST_MAX), at: Date.now(), supersededBy: 0 };
+  for (const old of replaces) old.supersededBy = n;
+  team.board.push(p);
+  if (team.board.length > BOARD_MAX) team.board.shift();
+  const tail = replaces.length ? '\nThis replaces #' + replaces.map((x) => x.n).join(', #') + ': build on this value from now on.' : '';
+  const line = 'Board ' + postLine(p) + tail;
+  for (const o of agents.values()) {
+    if (!isWorking(o) || o.id === caller) continue;
+    mail(o.id, line, true);
+    o.boardSeen = p.n;
+  }
+  // Whoever posted the value that was just replaced has to know it is no longer current.
+  for (const old of replaces) {
+    if (old.from === caller || old.from === 'main') continue;
+    if (isWorking(agents.get(old.from))) mail(old.from, 'Message from Zenith: ' + whoIs(caller) + ' replaced the fact you posted as #' + old.n + ' with #' + p.n + '. Do not build on the old value any more; read the new one.\n' + postLine(p));
+  }
+  const a = agents.get(caller);
+  if (a) { a.boardSeen = p.n; mail('main', line, true); setActivity(a, 'Posted to the board'); }
+  step('main', 'Board · ' + (a ? label(a) + ': ' : '') + oneLine(p.text, 90));
+  runlog.log('board', { n: p.n, from: caller, key: key || undefined, topic: p.topic || undefined, replaces: replaces.length ? replaces.map((x) => x.n) : undefined, text: oneLine(p.text, 400) });
+  return 'Posted as #' + p.n + '.' + (replaces.length ? ' It replaces #' + replaces.map((x) => x.n).join(', #') + '; everyone working was told.' : ' Everyone working sees it at their next step; those who start later find it in their brief.');
+}
+
+function boardRead() {
+  const mates = [...agents.values()].filter((o) => isPending(o) || o.status === 'done').map(teamLine);
+  const history = team.board.length
+    ? '# Board\n' + team.board.map((p) => postLine(p) + (p.supersededBy ? ' (replaced by #' + p.supersededBy + ')' : '')).join('\n')
+    : '# Board\n(nothing posted yet)';
+  return [
+    blueprintBlock() || 'There is no blueprint yet.',
+    mates.length ? '# The team\n' + mates.join('\n') : '',
+    history,
+  ].filter(Boolean).join('\n\n');
+}
+
+// An agent writes to its teammates or upward without stopping its work.
+function teamMessage(caller, args) {
+  const a = agents.get(caller);
+  if (!a) return { error: 'The lead writes to its managers with subagent_message.' };
+  const text = typeof args.text === 'string' ? args.text.trim() : '';
+  if (!text) return { error: 'The message is empty.' };
+  const to = unquote(args.to);
+  const head = 'Message from ' + a.id + ' ' + label(a) + (a.presetTitle ? ' (' + a.presetTitle + ')' : '');
+  const others = [...agents.values()].filter((x) => x.id !== a.id);
+  let targets, toAll = false, back = null;
+  if (!to || to === 'boss' || to === 'parent' || to === 'manager') targets = [a.parent];
+  else if (/^(the )?(lead|main)$/.test(to)) targets = ['main'];
+  else if (/^(all|team|everyone)$/.test(to)) { toAll = true; targets = ['main', ...others.filter(isWorking).map((o) => o.id)]; }
+  else {
+    const o = findIn(others, to);
+    if (!o) return { error: 'No teammate "' + args.to + '". On the team: ' + (others.map((x) => x.id + ' ' + label(x)).join(', ') || 'nobody else') + '; or "lead".' };
+    if (!isPending(o)) {
+      if (!a.reopen) return { error: o.id + ' ' + label(o) + ' has finished and no longer reads messages. Its files are final; if something in them has to change, tell the lead (to: "lead").' };
+      if (o.reopens >= MAX_REOPENS) return { error: o.id + ' ' + label(o) + ' has been sent back ' + MAX_REOPENS + ' times already. Do not send it back again: fix what is small yourself and report what is still open.' };
+      o.reopens++;
+      back = o;
+    }
+    targets = [o.id];
+  }
+  for (const t of targets) mail(t, head + (toAll ? ' to everyone' : '') + ':\n' + text);
+  if (back) {
+    a.awaiting.add(back.id);
+    back.reopenedBy = a.id;
+    step('main', label(a) + ' sent work back to ' + label(back));
+    resume(back);
+  } else if (a.reopen && targets.length === 1 && targets[0] !== 'main' && isWorking(agents.get(targets[0])) && agents.get(targets[0]).parent !== a.id && a.tests) {
+    a.awaiting.add(targets[0]);              // a tester waits for the answer of whoever it wrote to
+    agents.get(targets[0]).reopenedBy = a.id;
+  }
+  if (targets.includes('main')) step('main', 'Message from ' + label(a));
+  setActivity(a, 'Message to ' + (toAll ? 'the team' : targets[0] === 'main' ? 'the lead' : label(agents.get(targets[0]))));
+  runlog.log('message', { from: a.id, to: toAll ? 'all' : targets[0], chars: text.length, reopened: back ? true : undefined });
+  return { delivered: true, to: toAll ? 'everyone working, and the lead' : whoIs(targets[0]),
+    note: back ? 'It had finished and is back at work on this. Zenith tells you when it is done; check its fix then.' : 'Keep working on what you can; an answer arrives as a message.' };
+}
+
+// An agent waits for a teammate whose result it cannot go on without. Costs nothing while it waits, and is
+// what agents otherwise imitate badly with sleep loops in the shell.
+async function teamWait(caller, args, signal) {
+  const a = agents.get(caller);
+  if (!a) return { error: 'The lead waits for its managers with subagent_wait.' };
+  const others = [...agents.values()].filter((x) => x.id !== a.id);
+  const o = findIn(others, args.for);
+  if (!o) return { error: 'No teammate "' + args.for + '". On the team: ' + (others.map((x) => x.id + ' ' + label(x)).join(', ') || 'nobody else') + '.' };
+  if (o.parent === a.id) return { error: o.id + ' is your own worker: use subagent_wait.' };
+  if (o.waitingFor === a.id || (isPending(o) && o.needs.includes(a.id) && !readyFor(o, a))) return { error: o.id + ' ' + label(o) + ' is itself waiting for you. Finish what it needs first, or settle it with team_message.' };
+  if (isPending(o)) {
+    const secs = Math.min(900, Math.max(5, Number(args.timeout) || 300));
+    const was = a.activity;
+    setActivity(a, 'Waiting for ' + label(o));
+    a.waitingFor = o.id;
+    await waitFor([o], secs * 1000, a.inbox, signal);
+    a.waitingFor = '';
+    if (isWorking(a)) setActivity(a, was || 'thinking');
+  }
+  if (isPending(o)) return { id: o.id, name: o.name, status: o.status, note: urgent(a.inbox) ? 'A message for you came in; read it, then wait again if you still need to.' : 'Not finished yet. Go on with what you can, or wait again.' };
+  const out = { id: o.id, name: o.name, status: o.status };
+  if (o.presetTitle) out.preset = o.presetTitle;
+  if (o.status === 'failed') out.error = o.error;
+  else out.report = oneOrCut(o.report, HANDOVER_MAX) || '(no report)';
+  if (o.files.length) out.files = o.files.join(', ');
+  out.checks = checksOf(o);
+  return out;
+}
+
+const TEAM_TOOLS = { team_start: teamStart, blueprint_write: blueprintWrite, board_post: boardPost, board_read: boardRead, team_message: teamMessage, team_wait: teamWait, decision_grant: decisionGrant };
+
+// The lead and managers decide who gets the decision model: work that is many small bounded judgements
+// wants one; building and writing do not. A grant changes the agent's tool list from its next step.
+function decisionGrant(caller, args) {
+  if (!decision.available()) return { error: 'No decision model is connected (Settings > Model Providers).' };
+  if (roleOf(caller) === 'worker') return { error: 'Only the lead and managers hand out the decision model.' };
+  if (typeof args.use !== 'boolean') return { error: 'Say use: true or false.' };
+  const a = resolve(caller, args.agent);
+  if (a && a.error) return a;
+  a.decision = args.use;
+  return args.use
+    ? 'decision_ask is on for ' + a.id + ' ' + label(a) + ' from its next step.'
+    : 'decision_ask is off for ' + a.id + ' ' + label(a) + '.';
+}
+
+// Building is not the lead's job: when it starts writing a sizeable new file before any manager exists, the
+// write is held back once with a reminder. Sent again, it goes through (a job that small needs no team).
+async function leadWriteCheck(args) {
+  if (mainOpts.solo || lead.held || mainOpts.plan || childrenOf('main').length) return null;
+  const root = harness.root();
+  if (!root || typeof args.path !== 'string' || args.append === true) return null;
+  let exists = false;
+  try { exists = fs.existsSync(path.resolve(root, args.path)); } catch (e) {}
+  if (exists) return null;
+  const text = typeof args.content === 'string' ? args.content : '';
+  const n = text.split('\n').length;
+  if (n <= LEAD_LINES && text.length <= LEAD_CHARS) return null;
+  if (!(await catalog.roster()).length) return null;
+  lead.held = true;
+  return { error: 'Not written: this is building, and you are the lead. Kick off the team instead: one team_start with the plan and the managers this job needs; they build it side by side while you coordinate. If the whole job really is this one small file, send the write again and it goes through.' };
+}
+
+// What Zenith adds to a tool result: the notes of a long run, and for a CLI agent (which cannot be given a
+// message between two steps) the mail that came in meanwhile.
+function withNotes(caller, a, name, result, extra) {
+  const notes = Array.isArray(extra) ? extra.slice() : [];
+  if (a) {
+    if (a.calls === SOFT_CALLS) notes.push('Note from Zenith: you have made ' + SOFT_CALLS + ' tool calls. Wrap up now: finish what is essential for your Done-when items, then write your report and say what is left.');
+    if (!a.timeNoted && name !== 'subagent_wait' && name !== 'team_wait' && Date.now() - a.runAt > Math.max(3, a.minutes * 1.5) * 60000 && !waitingOn(a).length && !a.waitingFor) {
+      a.timeNoted = true;
+      notes.push('Note from Zenith: this has taken ' + Math.round((Date.now() - a.runAt) / 60000) + ' minutes; it was meant to take about ' + a.minutes + '. Others are waiting. Finish the essential now and report; say plainly what is left.');
+    }
+  }
+  // Opening the page again and again is the commonest way to lose minutes.
+  if (a && (name === 'page_check' || name === 'page_audit') && ++a.looks % 10 === 0) {
+    notes.push('Note from Zenith: you have opened the page ' + a.looks + ' times. Others are waiting. Decide with what you know: fix what is certain, report what is open, and finish. One page_audit shows all views at once.');
+  }
+  if (viaCli(caller) && name !== 'subagent_wait') notes.push(...take(caller));
+  if (!notes.length) return result;
+  if (typeof result === 'string') return result + '\n\n[Read before you continue]\n' + notes.join('\n\n');
+  return { ...(result && typeof result === 'object' ? result : { result }), read_before_you_continue: notes };
+}
+
+// Every tool call of every agent lands here: the team tools run in the swarm, the rest in the harness.
+async function call(caller, name, args, signal) {
+  const role = roleOf(caller);
+  if (!role) return { error: 'Unknown agent.' };
+  name = String(name || '');
+  args = args && typeof args === 'object' ? args : {};
+  if (!toolsOf(caller).some((d) => d.name === name)) return { error: 'The tool ' + name + ' is not available here.' };
+  const a = agents.get(caller);
+  if (name === 'decision_ask') {
+    if (a) a.decisions = (a.decisions || 0) + 1; else decisionCalls.main++;
+  }
+  if (a && ++a.calls > HARD_CALLS) return { error: 'Your step budget is used up. Do not call more tools: write your final report now (what is done, what is left, the files you changed).' };
+  if (!signal) signal = caller === 'main' ? mainSignal : a && a.abort && a.abort.signal;
+  let result;
+  const began = Date.now();
+  const m = /^subagent_(\w+)$/.exec(name);
+  if (m) {
+    const fn = Object.prototype.hasOwnProperty.call(TOOLS, m[1]) ? TOOLS[m[1]] : null;
+    if (!fn) return { error: 'Unknown subagent tool.' };
+    try { result = await fn(caller, args, signal); } catch (e) { result = { error: (e && e.message) || 'The tool failed.' }; }
+  } else if (Object.prototype.hasOwnProperty.call(TEAM_TOOLS, name)) {
+    try { result = await TEAM_TOOLS[name](caller, args, signal); } catch (e) { result = { error: (e && e.message) || 'The tool failed.' }; }
+  } else {
+    // What this call writes, if anything: the file tools, and a download into the workspace.
+    const target = name === 'write' || name === 'edit' ? args.path : name === 'web_fetch' && typeof args.save_as === 'string' ? args.save_as : null;
+    if (target) {
+      // One agent doing the whole job owns every file: no teammate holds it, and building is its job.
+      const held = mainOpts.solo ? null : (sharedCheck(caller, target) || ownershipCheck(caller, target) || (caller === 'main' && name === 'write' ? await leadWriteCheck(args) : null));
+      if (held) return held;
+    }
+    const what = harness.describe(name, args);
+    if (what) { if (caller === 'main') step('main', what); else setActivity(a, what); }
+    result = await harness.call(caller, name, args, signal);
+    const ok = !(result && typeof result === 'object' && result.error);
+    if (ok && name === 'read') noteRead(caller, args.path);
+    if (ok && target) noteWrite(caller, target);
+  }
+  // One line per tool call in the run log: who spent how long on what.
+  runlog.log('tool', { by: caller, name, ms: Date.now() - began, path: typeof args.path === 'string' ? shown(args.path).slice(0, 200) : undefined, failed: result && typeof result === 'object' && result.error ? oneLine(result.error, 160) : undefined });
+  const extra = [];
+  const ok = !(result && typeof result === 'object' && result.error);
+  if (ok && a && CHECK_TOOLS.has(name)) a.checks++;
+  // Repeating the identical call is the commonest way an agent burns its minutes: the same file, the
+  // same command, the same answer. Zenith says it plainly instead of watching it for ten more steps.
+  if (a) {
+    const sig = name + ' ' + JSON.stringify(args).slice(0, 500);
+    const n = (a.sigs.get(sig) || 0) + 1;
+    a.sigs.set(sig, n);
+    if (a.sigs.size > 40) a.sigs.delete(a.sigs.keys().next().value);
+    if (n === 3 || n === 5) {
+      a.loops++;
+      extra.push('Note from Zenith: this is the ' + (n === 3 ? 'third' : 'fifth') + ' time you have made exactly this call (' + name + '). It will not answer differently. Do something else, or finish and say in your report what you could not get.');
+    }
+  }
+  return withNotes(caller, a, name, result, extra);
+}
+
+engine.setTools((caller) => (roleOf(caller) ? toolsOf(caller) : []), call);
+
+// For the lead at the start of a turn that does not remember the earlier ones.
+function stateNote() {
+  const list = childrenOf('main');
+  if (!list.length && !team.version) return '';
+  const parts = [];
+  if (team.version) parts.push('blueprint v' + team.version);
+  if (list.length) parts.push('managers ' + list.map((a) => a.id + ' ' + label(a) + (a.presetTitle ? ', ' + a.presetTitle : '') + ' (' + a.status + (a.files.length ? '; ' + a.files.join(', ') : '') + ')').join('; '));
+  if (team.board.length) parts.push(team.board.length + ' board post(s)');
+  return 'Team state from earlier in this chat: ' + parts.join('; ') + '. board_read shows the blueprint and the board. A change to something a manager built goes to that manager with subagent_message: it picks its part up again and still knows what it did.';
+}
+
+module.exports = {
+  call,
+  loadOf,
+  toolsOf,
+  stateNote,
+  begin(model, sink, opts, signal, request) {
+    mainModel = model; mainSink = sink || null; mainOpts = opts || {}; mainSignal = signal || null;
+    mainRequest = typeof request === 'string' ? request.trim().slice(0, 8000) : '';
+    lead.held = false;
+    runlog.log('turn.begin', { model: model ? model.provider + '/' + model.id : '', request: oneLine(mainRequest, 300) });
+  },
+  end() { mainSink = null; mainSignal = null; runlog.log('turn.end', { agents: agents.size, at_work: [...agents.values()].filter(isPending).length }); },
+  // The lead's managers that are at work or still to start.
+  runningChildren: pendingChildren,
+  childrenOf,
+  // Until every manager of the lead has ended, or a message for the lead came in, or a burst of finishes
+  // has gone quiet (so five reports arriving together cost one wake-up instead of five).
+  waitForTeam: (ms, signal, quiet) => waitForSettled(pendingChildren('main'), ms, quiet === undefined ? SETTLE_MS : quiet, mainInbox, signal),
+  reportsMessage,
+  hasMail: () => urgent(mainInbox),
+  takeInbox: () => take('main'),
+  progressNote,
+  usage: usageOf,
+  noteUsage,
+  scheduler: sched.stats,
+  stopAll() { for (const a of agents.values()) if (a.parent === 'main') stopAgent(a, 'stopped by the user'); },
+  reset() {
+    module.exports.stopAll();
+    for (const id of agents.keys()) harness.forget(id);
+    harness.forget('main');
+    agents.clear(); mSeq = 0; mainInbox.length = 0;
+    team.plan = ''; team.structure = ''; team.structureBy = ''; team.version = 0; team.shared = []; team.board = []; team.posts = 0;
+    lead.held = false;
+    usage.main.in = 0; usage.main.out = 0; usage.main.requests = 0;
+    decisionCalls.main = 0;
+    lastSettleAt = 0;
+    sched.reset();
+    changed();
+  },
+  list: snapshot,
+  onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+};

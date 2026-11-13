@@ -1,0 +1,80 @@
+# The swarm: how the team runs, and why it is built this way
+
+Zenith's swarm is a lead agent, managers from presets, and their workers — all in one workspace, all
+talking through a blueprint, a fact board and direct messages. This note records the coordination
+mechanisms and the evidence behind them, so a later change can be judged against the reason the current
+shape exists.
+
+## What the research says
+
+- Multi-agent systems fail mostly by design, not by model skill: specification 41.8%, inter-agent
+  misalignment 36.9%, task verification 21.3% of 1,642 annotated traces across seven frameworks
+  ([MAST](https://arxiv.org/abs/2503.13657)). The fixes are records, versions, budgets and terminal
+  states — not more chatter.
+- Orchestrator-worker pays for research-like work (+90.2% over single-agent, Anthropic) but costs ~15×
+  the tokens of chat, and token use alone explains 80% of the score variance
+  ([Anthropic](https://www.anthropic.com/engineering/multi-agent-research-system)). Parallel writers on
+  tightly-coupled work lose; parallel readers and independent checks win.
+- At equal token cost, self-critique and reflection do not beat sampling (18/18 comparisons negative,
+  [Mirzaei](https://arxiv.org/abs/2607.28576)); executable checks and a *fresh-context* critic do
+  ([Agentless](https://arxiv.org/abs/2407.01489), [CriticGPT](https://arxiv.org/abs/2407.00215)).
+- Repair past one or two rounds damages already-valid work (β≈0.94) — stop after the second failure on
+  the same check and say so.
+- Prefix caching is the big latency lever but every compaction throws it away: compact rarely, in one go
+  (engine keeps history whole until it is large, then compacts once).
+- Parallel tool calls cut wall-clock sharply; the lead should never wake per report when it can wake per
+  burst.
+
+## What Zenith does about it
+
+| Mechanism | Where | What it prevents |
+|---|---|---|
+| Request scheduler: per-provider and global caps, priority by dependents, AIMD halving on 429 | `app/scheduler.cjs`, hooks in `engine.cjs` | 429 storms, failover cascades, agents that "work" but never start |
+| Critical-path priority when several agents are ready | `swarm.cjs` `release()` | the agent everyone waits on starts last |
+| Burst wake-ups for the lead (quiet window) | `swarm.cjs` `waitForSettled` | one full lead request per finished manager |
+| Token/time telemetry, progress note on every wake | `swarm.cjs` `progressNote`, `usage()` | runaway jobs; the lead deciding blind |
+| Board with keys: same fact is one post, a keyed value replaces the old one, evidence field | `swarm.cjs` `boardPost` | two agents building on two versions of a number |
+| Board digest capped by characters, newest kept | `swarm.cjs` `boardBlock` | context rot from an unbounded board |
+| Checks counted; reports marked "no check run" | `swarm.cjs` `call`, `brief` | self-certified "done" |
+| Repeated identical tool call called out at 3 and 5 | `swarm.cjs` `call` | silent loops that burn minutes |
+| `done_when` required for workers and custom managers | `swarm.cjs` `draft` | vague briefs (the largest failure bucket) |
+| Typed `BLOCKED:` reasons (ambiguous / missing / conflict / failing) | `swarm.cjs` `REPORT` | fix-twice-then-guess instead of asking |
+| Team-size rules and budget awareness in the lead prompt | `chat.cjs` `TEAM` | 50-subagent over-decomposition |
+
+## Deliberately not done
+
+- No self-review loop inside one agent: a fresh-context Kritik manager does that job, and only once.
+- No debate or majority voting: no reliable gain over sampling at the same cost.
+- No unbounded repair: a second failure on the same check is reported, not retried.
+- No work-stealing mesh: the `needs` DAG plus the scheduler already keeps idle capacity low for the
+  shapes Zenith builds (research → compose, structure → builders), and a mesh is where most swarms lose.
+
+## Tests
+
+`npm test` covers the scheduler in isolation (`test/scheduler.test.cjs`) and the swarm end to end against
+a scripted provider (`test/harness.test.cjs`, section L): board de-duplication and replacement, loop
+notes, check accounting, token accounting and the scheduler's limit.
+
+## Two ways of working: Subagents or one Agent
+
+The button next to New chat and History in the chat header switches the AI work mode. The choice is
+remembered per window and travels with each message, so a job already running keeps the mode it started
+with; the next message uses the new one.
+
+- **Subagents** (default) is everything described above: the lead plans, starts managers from presets, and
+  coordinates them while they build side by side. It is the right shape for jobs with separable parts.
+- **Agent** is one agent doing the whole job itself, modelled on DeepSeek Harness: a solo prompt
+  (identity, look-before-you-change, `todo_write`, smallest change, verify, report), and a harness with no
+  `team_start`, `subagent_*`, `blueprint_*` or `board_*` tools. The lead's write guard does not apply, no
+  waiting loop runs after the turn, and the model picked in the prompt bar is the only model used. It is
+  the right shape for a focused change, a single file, a bug, or work where coordination would cost more
+  than it returns.
+
+Where the mode lives: the UI button dispatches `work: "subagents" | "agent"` with `chat:send`; `chat.cjs`
+turns that into `opts.solo`; `harness.defsFor('main', opts)` drops the team tools; `swarm.cjs` skips
+ownership checks, the lead write guard and the wait loop in that mode. The solo prompt is in
+`app/chat.cjs` (`SOLO`); the team prompt next to it (`TEAM`) is untouched.
+
+Tests: `test/harness.test.cjs` section N checks that the team tools appear in subagent mode and disappear in
+one-agent mode, that the solo system prompt carries no lead instructions, that the agent writes the file
+itself, and that the next message without the mode runs the team harness again.

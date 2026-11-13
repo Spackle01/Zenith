@@ -1,0 +1,322 @@
+'use strict';
+
+// The wire protocols Zenith can speak. The rest of the app keeps one history shape —
+// OpenAI chat messages with tool_calls and tool results — and each wire translates that
+// history into its own request, then translates the answer back into
+// { text, reasoning, calls, finish }.
+//
+//   openai     POST {base}/chat/completions                SSE: choices[].delta
+//   anthropic  POST {base}/v1/messages                     SSE: content_block_* events
+//   google     POST {base}/models/{model}:streamGenerateContent?alt=sse
+//
+// A wire is: build(ctx) -> {url, headers, body}, read(res, o, alive, hadText), and the
+// hooks the retry loop needs to re-shape a body (setEffort, effortOn, remap).
+
+const json = (s, fallback) => {
+  try { const v = JSON.parse(s); return v && typeof v === 'object' ? v : fallback; } catch (e) { return fallback; }
+};
+
+// Read SSE `data:` payloads one line at a time.
+async function sse(res, alive, onData) {
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    alive();
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (!line.startsWith('data:')) continue;
+      const data = line.slice(5).trim();
+      if (!data) continue;
+      if (data === '[DONE]') return 'done';
+      let parsed;
+      try { parsed = JSON.parse(data); } catch (e) { continue; }
+      const stop = onData(parsed);
+      if (stop) return stop;
+    }
+  }
+  return 'eof';
+}
+
+// Merge one message's blocks into the list, because Anthropic and Gemini want
+// alternating turns: two user messages in a row would be rejected.
+function pushTurn(list, role, blocks) {
+  if (!blocks.length) return;
+  const last = list[list.length - 1];
+  if (last && last.role === role) last.content.push(...blocks);
+  else list.push({ role, content: blocks });
+}
+
+function idNames(messages) {
+  const names = new Map();
+  for (const m of messages) {
+    for (const c of m.tool_calls || []) if (c && c.id) names.set(c.id, c.function && c.function.name);
+  }
+  return names;
+}
+
+/* ---------- OpenAI ---------- */
+const openai = {
+  id: 'openai',
+  build({ target, model, system, messages, tools, maxTokens }) {
+    const body = { model, stream: true, messages: [{ role: 'system', content: system }, ...messages] };
+    if (tools && tools.length) body.tools = tools;
+    if (maxTokens) body.max_tokens = maxTokens;
+    return {
+      url: target.url,
+      headers: {
+        Authorization: 'Bearer ' + target.key,
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body,
+    };
+  },
+  setEffort(body, level) { if (level) body.reasoning_effort = level; else delete body.reasoning_effort; },
+  effortOn: (body) => Boolean(body.reasoning_effort),
+  remap(body, msgs, system) { body.messages = [{ role: 'system', content: system }, ...msgs.slice(1)]; },
+  async read(res, o, alive, hadText) {
+    let text = '', reasoning = '', finish = '';
+    const calls = [];
+    await sse(res, alive, (j) => {
+      if (j.error) throw new Error(String(j.error.message || j.error));
+      const ch = j.choices && j.choices[0];
+      if (ch && ch.finish_reason) finish = ch.finish_reason;
+      const d = ch && ch.delta;
+      if (!d) return false;
+      if (typeof d.content === 'string' && d.content) {
+        if (!text && hadText) o.onText('\n\n');
+        text += d.content;
+        o.onText(d.content);
+      }
+      const r = d.reasoning_content || d.reasoning;
+      if (typeof r === 'string' && r) { reasoning += r; o.onThink(); }
+      for (const tc of d.tool_calls || []) {
+        const k = typeof tc.index === 'number' ? tc.index : calls.length;
+        const c = calls[k] || (calls[k] = { id: '', name: '', args: '' });
+        if (tc.id) c.id = tc.id;
+        if (tc.function && tc.function.name) c.name += tc.function.name;
+        if (tc.function && typeof tc.function.arguments === 'string') c.args += tc.function.arguments;
+      }
+      return false;
+    });
+    return { text, reasoning, calls: calls.filter((c) => c && c.name), finish };
+  },
+};
+
+/* ---------- Anthropic (Claude) ---------- */
+const STOP_ANTHROPIC = { end_turn: 'stop', stop_sequence: 'stop', tool_use: 'tool_calls', max_tokens: 'length', refusal: 'stop' };
+
+function anthropicTurns(messages) {
+  const out = [];
+  for (const m of messages) {
+    if (!m || m.role === 'system') continue;
+    if (m.role === 'user') { pushTurn(out, 'user', [{ type: 'text', text: String(m.content == null ? '' : m.content) }]); continue; }
+    if (m.role === 'assistant') {
+      const blocks = [];
+      if (typeof m.content === 'string' && m.content) blocks.push({ type: 'text', text: m.content });
+      for (const c of m.tool_calls || []) {
+        if (!c || !c.function) continue;
+        blocks.push({ type: 'tool_use', id: c.id || 'call_' + blocks.length, name: c.function.name, input: json(c.function.arguments, {}) });
+      }
+      pushTurn(out, 'assistant', blocks);
+      continue;
+    }
+    if (m.role === 'tool') {
+      pushTurn(out, 'user', [{ type: 'tool_result', tool_use_id: String(m.tool_call_id || ''), content: String(m.content == null ? '' : m.content) }]);
+    }
+  }
+  return out;
+}
+
+const anthropic = {
+  id: 'anthropic',
+  build({ target, model, system, messages, tools, maxTokens }) {
+    const body = {
+      model,
+      max_tokens: maxTokens || 8192,
+      stream: true,
+      messages: anthropicTurns(messages),
+    };
+    if (system) body.system = system;
+    if (tools && tools.length) {
+      body.tools = tools.map((t) => ({
+        name: t.function.name,
+        description: t.function.description,
+        input_schema: t.function.parameters || { type: 'object', properties: {} },
+      }));
+    }
+    return {
+      url: target.url,
+      headers: {
+        'x-api-key': target.key,
+        'anthropic-version': '2023-06-01',
+        'content-type': 'application/json',
+        accept: 'text/event-stream',
+      },
+      body,
+    };
+  },
+  // Extended thinking is left out on purpose: a tool round sends the assistant turn
+  // back, and Anthropic wants the signed thinking blocks that a reconstructed history
+  // no longer has. Effort therefore does not reach Claude.
+  setEffort() {},
+  effortOn: () => false,
+  remap(body, msgs, system) {
+    body.messages = anthropicTurns(msgs.slice(1));
+    if (system) body.system = system;
+  },
+  async read(res, o, alive, hadText) {
+    let text = '', reasoning = '', finish = '';
+    const calls = [];
+    const blocks = new Map();             // stream index -> { kind, call }
+    await sse(res, alive, (ev) => {
+      const type = ev.type;
+      if (type === 'error') throw new Error(String((ev.error && ev.error.message) || 'The provider reported an error.'));
+      if (type === 'content_block_start') {
+        const b = ev.content_block || {};
+        if (b.type === 'tool_use') {
+          const call = { id: String(b.id || ''), name: String(b.name || ''), args: '' };
+          calls.push(call);
+          blocks.set(ev.index, { kind: 'tool', call });
+        } else blocks.set(ev.index, { kind: b.type === 'thinking' ? 'thinking' : 'text' });
+        return false;
+      }
+      if (type === 'content_block_delta') {
+        const d = ev.delta || {};
+        if (d.type === 'text_delta' && d.text) {
+          if (!text && hadText) o.onText('\n\n');
+          text += d.text;
+          o.onText(d.text);
+        } else if (d.type === 'thinking_delta' && d.thinking) {
+          reasoning += d.thinking;
+          o.onThink();
+        } else if (d.type === 'input_json_delta' && typeof d.partial_json === 'string') {
+          const slot = blocks.get(ev.index);
+          if (slot && slot.call) slot.call.args += d.partial_json;
+        }
+        return false;
+      }
+      if (type === 'message_delta') {
+        const d = ev.delta || {};
+        if (d.stop_reason) finish = STOP_ANTHROPIC[d.stop_reason] || String(d.stop_reason);
+        return false;
+      }
+      return type === 'message_stop' ? 'stop' : false;
+    });
+    return { text, reasoning, calls: calls.filter((c) => c.name), finish };
+  },
+};
+
+/* ---------- Google (Gemini) ---------- */
+function geminiSchema(schema) {
+  // Gemini takes an OpenAPI subset: additionalProperties and empty required are rejected.
+  if (!schema || typeof schema !== 'object') return { type: 'object', properties: {} };
+  const out = {};
+  for (const k of ['type', 'description', 'enum', 'items', 'properties', 'required', 'nullable', 'format']) {
+    if (schema[k] === undefined) continue;
+    if (k === 'required' && (!Array.isArray(schema[k]) || !schema[k].length)) continue;
+    if (k === 'properties' && schema[k] && typeof schema[k] === 'object') {
+      const props = {};
+      for (const [name, value] of Object.entries(schema[k])) props[name] = geminiSchema(value);
+      out.properties = props;
+      continue;
+    }
+    if (k === 'items') { out.items = geminiSchema(schema.items); continue; }
+    out[k] = schema[k];
+  }
+  if (!out.type) out.type = 'object';
+  return out;
+}
+
+function geminiContents(messages) {
+  const names = idNames(messages);
+  const out = [];
+  for (const m of messages) {
+    if (!m || m.role === 'system') continue;
+    if (m.role === 'user') { pushTurn(out, 'user', [{ text: String(m.content == null ? '' : m.content) }]); continue; }
+    if (m.role === 'assistant') {
+      const parts = [];
+      if (typeof m.content === 'string' && m.content) parts.push({ text: m.content });
+      for (const c of m.tool_calls || []) {
+        if (!c || !c.function) continue;
+        parts.push({ functionCall: { name: c.function.name, args: json(c.function.arguments, {}) } });
+      }
+      pushTurn(out, 'model', parts);
+      continue;
+    }
+    if (m.role === 'tool') {
+      const name = names.get(m.tool_call_id) || 'tool';
+      pushTurn(out, 'user', [{ functionResponse: { name, response: { content: String(m.content == null ? '' : m.content) } } }]);
+    }
+  }
+  return out;
+}
+
+const google = {
+  id: 'google',
+  build({ target, model, system, messages, tools, maxTokens }) {
+    const body = { contents: geminiContents(messages) };
+    if (system) body.systemInstruction = { parts: [{ text: system }] };
+    if (tools && tools.length) {
+      body.tools = [{
+        functionDeclarations: tools.map((t) => ({
+          name: t.function.name,
+          description: t.function.description,
+          parameters: geminiSchema(t.function.parameters),
+        })),
+      }];
+    }
+    const config = {};
+    if (maxTokens) config.maxOutputTokens = maxTokens;
+    if (Object.keys(config).length) body.generationConfig = config;
+    const base = String(target.base || '').replace(/\/+$/, '');
+    return {
+      url: base + '/models/' + encodeURIComponent(model) + ':streamGenerateContent?alt=sse',
+      headers: { 'x-goog-api-key': target.key, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body,
+    };
+  },
+  setEffort() {},
+  effortOn: () => false,
+  remap(body, msgs, system) {
+    body.contents = geminiContents(msgs.slice(1));
+    if (system) body.systemInstruction = { parts: [{ text: system }] };
+  },
+  async read(res, o, alive, hadText) {
+    let text = '', reasoning = '', finish = '';
+    const calls = [];
+    await sse(res, alive, (j) => {
+      if (j.error) throw new Error(String(j.error.message || j.error));
+      if (j.promptFeedback && j.promptFeedback.blockReason) {
+        throw new Error('The prompt was blocked (' + j.promptFeedback.blockReason + ').');
+      }
+      const cand = (j.candidates || [])[0];
+      if (!cand) return false;
+      if (cand.finishReason) finish = cand.finishReason === 'MAX_TOKENS' ? 'length' : 'stop';
+      for (const part of (cand.content && cand.content.parts) || []) {
+        if (typeof part.text === 'string' && part.text) {
+          if (part.thought) { reasoning += part.text; o.onThink(); continue; }
+          if (!text && hadText) o.onText('\n\n');
+          text += part.text;
+          o.onText(part.text);
+        }
+        if (part.functionCall && part.functionCall.name) {
+          calls.push({ id: 'call_' + calls.length, name: String(part.functionCall.name), args: JSON.stringify(part.functionCall.args || {}) });
+        }
+      }
+      return false;
+    });
+    return { text, reasoning, calls: calls.filter((c) => c.name), finish };
+  },
+};
+
+const WIRES = { openai, anthropic, google };
+const of = (id) => WIRES[id] || openai;
+
+module.exports = { of, WIRES, sse, anthropicTurns, geminiContents, geminiSchema };

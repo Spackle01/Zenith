@@ -1,0 +1,675 @@
+'use strict';
+
+// End-to-end tests of the harness, run under Electron:  npm test
+// The real chat pipeline, engine, swarm and tools run against a scripted model (mock-provider.cjs) in a
+// temporary workspace and a temporary userData folder, so nothing here touches the user's data, a model
+// or the network.
+
+const { app } = require('electron');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zenith-test-'));
+app.setPath('userData', path.join(tmp, 'userData'));
+process.env.ZENITH_IDLE_MS = '2500';
+process.env.ZENITH_RETRIES = '100,200,300';
+process.env.ZENITH_CLI_IDLE_MS = '1500';
+app.on('window-all-closed', () => {});
+
+let passed = 0, failed = 0;
+const check = (name, ok, detail) => {
+  if (ok) { passed++; console.log('  ok    ' + name); }
+  else { failed++; console.log('  FAIL  ' + name + (detail ? '\n        ' + String(detail).replace(/\s+/g, ' ').slice(0, 800) : '')); }
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const c = (name, args) => ({ name, args });
+const json = (s) => { try { return JSON.parse(s); } catch (e) { return null; } };
+
+app.whenReady().then(async () => {
+  const { start, heard, first } = require('./mock-provider.cjs');
+  const mock = await start();
+  const providers = require('../app/providers.cjs');
+  const catalog = require('../app/catalog.cjs');
+  providers.chatTarget = () => ({ url: mock.url, key: 'test' });
+  const model = (provider, id, level) => ({ key: provider + '/' + id, group: 'api', provider, providerName: provider, id, name: id, level, note: 'mock', billing: 'test', efforts: null });
+  const roster = [model('mockA', 'good-h', 'high'), model('mockB', 'good-h2', 'high'), model('mockA', 'good-1', 'medium'), model('mockB', 'good-2', 'medium'), model('mockB', 'bad-1', 'low'), model('mockA', 'good-3', 'low')];
+  catalog.roster = async () => roster;
+  catalog.effortsOf = async () => null;
+  const chat = require('../app/chat.cjs');
+  const swarm = require('../app/swarm.cjs');
+  const engine = require('../app/engine.cjs');
+  const harness = require('../app/harness/index.cjs');
+  const library = require('../app/harness/library.cjs');
+  const ws = path.join(tmp, 'ws');
+  fs.mkdirSync(ws, { recursive: true });
+  chat.configure({ root: () => ws });
+  const LEAD = { group: 'api', provider: 'mockA', id: 'lead-1', name: 'Lead' };
+  const file = (rel) => { try { return fs.readFileSync(path.join(ws, rel), 'utf8'); } catch (e) { return null; } };
+  const toolTexts = (who) => [...new Set(mock.log.filter((e) => e.who === who).flatMap((e) => e.messages.filter((m) => m.role === 'tool').map((m) => m.content)))];
+  const sysOf = (who) => { const e = mock.log.find((x) => x.who === who); return e ? e.sys : ''; };
+  const firstAt = (who) => { const e = mock.log.find((x) => x.who === who); return e ? e.t : 0; };
+  const idOf = (name) => { const a = swarm.list().find((x) => x.name === name); return a ? a.id : ''; };
+  const statuses = () => JSON.stringify(swarm.list().map((a) => [a.id, a.name, a.status]));
+
+  // One user turn through the real chat pipeline; resolves with its events when it is over.
+  const turn = (messages, session, extra) => new Promise((resolve) => {
+    const events = [];
+    const contents = { isDestroyed: () => false, send: (_ch, ev) => { events.push(ev); if (ev.type === 'done' || ev.type === 'error') resolve(events); } };
+    chat.send(contents, { model: LEAD, messages, session, access: 'turbo', effort: 'medium', ...(extra || {}) });
+  });
+  const errorOf = (events) => { const e = events.find((x) => x.type === 'error'); return e ? e.text : ''; };
+  const waitLoop = (r, done) => { const w = json(r.last); return w && w.all_finished === true ? { text: done } : { calls: [c('subagent_wait', { timeout: 30 })] }; };
+
+  /* ---------- 0. the library ---------- */
+  console.log('\n0. presets and skills');
+  const presets = library.presets(), skills = library.skills();
+  check('the presets load (' + presets.map((p) => p.id).join(', ') + ')', ['idea', 'research', 'design', 'build3d', 'backend', 'composition', 'kritik'].every((id) => library.preset(id)) && presets.length >= 9);
+  const raw = (f) => fs.readFileSync(path.join(__dirname, '..', 'app', 'harness', 'presets', f), 'utf8');
+  const missing = fs.readdirSync(path.join(__dirname, '..', 'app', 'harness', 'presets')).flatMap((f) => (/^skills:\s*(.*)$/m.exec(raw(f)) || ['', ''])[1].split(',').map((x) => x.trim()).filter((x) => x && !library.skill(x)).map((x) => f + ':' + x));
+  check('every skill a preset names exists (' + skills.length + ' skills)', skills.length >= 25 && !missing.length, missing.join(', '));
+  check('each preset says when to use it and what it does', presets.every((p) => p.use.length > 40 && p.body.length > 200 && p.skills.length > 0), presets.filter((p) => !(p.use.length > 40 && p.body.length > 200 && p.skills.length)).map((p) => p.id).join(','));
+  const extDir = path.join(tmp, 'userData', 'extensions', 'skills');
+  fs.mkdirSync(extDir, { recursive: true });
+  fs.writeFileSync(path.join(extDir, 'house-style.md'), '---\nid: house-style\ntitle: House style\nuse: The colours of this house.\n---\nAlways use teal.\n');
+  library.reload();
+  check('a skill file of the user is picked up and marked as an extension', (library.skill('house-style') || {}).source === 'extension' && /house-style \[extension\]/.test(library.skillList()));
+
+  /* ---------- A. kick-off, material first: idea + research + design -> composition -> kritik ---------- */
+  console.log('\nA. kick-off: material first, then composition, then kritik');
+  const REQUEST = 'make me a 10 slide presentation of seahorses';
+  const PLAN = 'A ten-slide deck about seahorses, index.html opened from disk. content/ research, src/theme.css design, index.html and src/ composition.';
+  mock.brain = (r) => {
+    if (r.who === 'lead') {
+      if (r.step === 0) return { calls: [c('team_start', { plan: PLAN, managers: [
+        { preset: 'idea', name: 'Idea', task: 'Find the concept.', done_when: ['the concept is on the board'] },
+        { preset: 'research', name: 'Facts', task: 'Collect the facts.', done_when: ['content/research.md exists'], files: ['content/'], model: 'mockB/bad-1' },
+        { preset: 'design', name: 'Look', task: 'Design the deck.', done_when: ['src/theme.css exists'], files: ['src/theme.css'] },
+        { preset: 'composition', name: 'Deck', task: 'Build the deck.', done_when: ['index.html opens'], files: ['index.html', 'src/'], needs: ['Idea', 'research', 'look'], skills: ['motion'] },
+        { preset: 'kritik', name: 'Check', task: 'Test the deck.', done_when: ['a verdict is given'] },
+      ] })] };
+      return waitLoop(r, 'The deck is ready.');
+    }
+    switch (r.name) {
+      case 'Idea': return r.step === 0 ? { delay: 150, calls: [c('board_post', { topic: 'concept', text: 'CONCEPT: a dive log in ten entries.' })] } : { text: 'Concept posted: a dive log.' };
+      case 'Facts':
+        if (r.model === 'bad-1') return { status: 402, message: 'Insufficient Balance' };
+        return r.step === 0 ? { delay: 500, calls: [c('write', { path: 'content/research.md', content: '1. Males carry the young.\n' })] } : { text: 'Facts are in content/research.md. FACT-A: males carry the young.' };
+      case 'Look': return r.step === 0 ? { delay: 800, calls: [c('write', { path: 'src/theme.css', content: ':root { --ink: #123; }\n' })] } : { text: 'Theme is in src/theme.css. TOKEN-A: --ink.' };
+      case 'Deck':
+        if (r.step === 0) return { calls: [
+          c('write', { path: 'index.html', content: '<!doctype html><title>Deck</title>\n' }),
+          c('subagent_spawn', { name: 'Slides A', task: 'Build slides 1 to 5.', done_when: ['src/slides-a.js exists'], files: ['src/slides-a.js'], skills: ['slide-decks', 'motion'] }),
+          c('subagent_spawn', { name: 'Slides B', task: 'Build slides 6 to 10.', done_when: ['src/slides-b.js exists'], files: ['src/slides-b.js'] }),
+        ] };
+        if (/slide 3 overflows/.test(r.last)) return { calls: [c('write', { path: 'src/fix.js', content: '// fixed\n' })] };
+        if (/^Created src\/fix\.js/.test(r.last)) return { text: 'Fixed slide 3.' };
+        return waitLoop(r, 'Deck done: index.html with ten slides.');
+      case 'Slides A': return r.step === 0 ? { delay: 300, calls: [c('write', { path: 'src/slides-a.js', content: '// 1-5\n' })] } : { text: 'Slides 1 to 5 are in src/slides-a.js.' };
+      case 'Slides B': return r.step === 0 ? { delay: 500, calls: [c('write', { path: 'src/slides-b.js', content: '// 6-10\n' })] } : { text: 'Slides 6 to 10 are in src/slides-b.js.' };
+      case 'Check':
+        if (/has finished what you sent back/.test(r.last)) return { text: 'Verdict: fit to hand over. Slide 3 fixed and checked again.' };
+        if (r.step === 0) return { calls: [c('team_message', { to: 'Deck', text: 'Rank 2: slide 3 overflows its stage by 40 px.' })] };
+        return { text: 'Sent one defect back; waiting for the fix.' };
+      default: return { text: 'unexpected agent ' + r.who + ' ' + r.name };
+    }
+  };
+  let t0 = Date.now();
+  const evA = await turn([{ role: 'user', content: REQUEST }], 'session-a');
+  const tookA = Date.now() - t0;
+  const [idea, facts, look, deck, chk] = ['Idea', 'Facts', 'Look', 'Deck', 'Check'].map(idOf);
+  const leadReqs = mock.log.filter((e) => e.who === 'lead');
+  const kick = json(toolTexts('lead')[0]);
+  check('the turn ends without an error', !errorOf(evA), errorOf(evA));
+  check('one call starts the team: three at work at once, two queued behind what they need', kick && kick.managers.length === 5 && kick.managers.slice(0, 3).every((m) => m.status === 'working') && /starts when/.test(kick.managers[3].status) && /starts when/.test(kick.managers[4].status), JSON.stringify(kick));
+  check('the lead builds nothing itself: kick-off, then only waiting', leadReqs.length >= 3 && leadReqs.every((e) => (e.reply.calls || []).every((x) => x.name === 'team_start' || x.name === 'subagent_wait')), JSON.stringify(leadReqs.map((e) => (e.reply.calls || []).map((x) => x.name))));
+  check('idea, research and design started together', Math.max(firstAt(idea), firstAt(facts), firstAt(look)) - Math.min(firstAt(idea), firstAt(facts), firstAt(look)) < 250, [firstAt(idea), firstAt(facts), firstAt(look)].join(','));
+  const deckBrief = first(mock.log, deck);
+  check('composition starts by itself when all three are ready, with their results as hand-over', /# Hand-over from those you waited for/.test(deckBrief) && /Concept posted/.test(deckBrief) && /FACT-A/.test(deckBrief) && /TOKEN-A/.test(deckBrief), deckBrief.slice(0, 900));
+  check('its brief carries the plan, the board and the request', deckBrief.includes(PLAN) && /CONCEPT: a dive log/.test(deckBrief) && deckBrief.includes(REQUEST), deckBrief.slice(-600));
+  const deckSys = sysOf(deck);
+  check('a manager works by its preset and skills, plus the one the lead added', /the Composition Manager/.test(deckSys) && /You answer for the whole fitting together/.test(deckSys) && /## Skill: Structure and contract/.test(deckSys) && /## Skill: Slide decks/.test(deckSys) && /## Skill: Motion/.test(deckSys), deckSys.slice(0, 500));
+  check('and is told which skills it can pass on', /You can pass any of these/.test(deckSys) && /- visual-qa:/.test(deckSys) && /your standard set: clean-code/.test(deckSys), deckSys.slice(deckSys.indexOf('# Your workers'), deckSys.indexOf('# Your workers') + 500));
+  const wa = sysOf(deck + '.w1'), wb = sysOf(deck + '.w2');
+  check('a worker gets the skills its manager passed on', /a worker of/.test(wa) && /## Skill: Slide decks/.test(wa) && /## Skill: Motion/.test(wa) && !/## Skill: Structure and contract/.test(wa), wa.slice(0, 400));
+  check('without a choice a worker gets the manager\'s standard set', /## Skill: Clean code/.test(wb) && !/## Skill: Slide decks/.test(wb), wb.slice(0, 400));
+  check('a worker\'s brief carries the plan and the board too', first(mock.log, deck + '.w1').includes(PLAN) && /CONCEPT: a dive log/.test(first(mock.log, deck + '.w1')));
+  check('a board post reaches those at work by itself', /Board #1 m1 “Idea” \[concept\]/.test(heard(mock.log, look)) && /Board #1/.test(heard(mock.log, 'lead')), heard(mock.log, look).slice(-400));
+  const factModels = [...new Set(mock.log.filter((e) => e.who === facts).map((e) => e.model))];
+  check('a failing model is replaced by Zenith itself', factModels[0] === 'bad-1' && factModels.length === 2, factModels.join(','));
+  const chkBrief = first(mock.log, chk);
+  check('kritik comes last by itself and starts on the finished result', firstAt(chk) > firstAt(deck) && /Deck done: index\.html with ten slides/.test(chkBrief) && /## Skill: Test and verify/.test(sysOf(chk)), chkBrief.slice(0, 600));
+  check('kritik sends a defect back: the finished owner is brought back and fixes it', /Message from m5 “Check” \(Kritik Manager\):\s*Rank 2: slide 3 overflows/.test(heard(mock.log, deck)) && file('src/fix.js') === '// fixed\n', heard(mock.log, deck).slice(-500));
+  check('and is told when the fix is in, then gives its verdict', /has finished what you sent back \(done\)/.test(heard(mock.log, chk)) && /Fixed slide 3/.test(heard(mock.log, chk)) && (swarm.list().find((a) => a.id === chk) || {}).report.startsWith('Verdict: fit'), heard(mock.log, chk).slice(-400));
+  check('everyone ended done', swarm.list().length === 7 && swarm.list().every((a) => a.status === 'done'), statuses());
+  check('the work ran side by side (' + mock.maxInFlight + ' requests at once, ' + tookA + ' ms)', mock.maxInFlight >= 3 && tookA < 6000, tookA);
+  check('the final answer reaches the chat', evA.filter((e) => e.type === 'delta').map((e) => e.text).join('').includes('The deck is ready.'));
+
+  /* ---------- B. structure first: composition publishes, builders start, composition assembles ---------- */
+  console.log('\nB. structure first, then builders, then assembly');
+  swarm.reset(); mock.reset();
+  const CONTRACT = 'CONTRACT: App.World.init(scene) in src/world.js; App.Rules.update(dt) in src/rules.js. Ground at y = 0; sizes in src/shared.js.';
+  mock.brain = (r) => {
+    if (r.who === 'lead') {
+      if (r.step === 0) return { calls: [c('team_start', { plan: 'A small 3D game, index.html from disk.', managers: [
+        { preset: 'composition', name: 'Structure', task: 'Lay out the game and assemble it.', files: ['index.html', 'src/shared.js', 'src/main.js'] },
+        { preset: 'build3d', name: 'World', task: 'Build the world.', files: ['src/world.js'], needs: ['Structure'] },
+        { preset: 'logic', name: 'Rules', task: 'Build the rules.', files: ['src/rules.js'], needs: ['composition'] },
+        { preset: 'kritik', name: 'Check', task: 'Test the game.', needs: ['Structure'] },
+      ] })] };
+      return waitLoop(r, 'The game is ready.');
+    }
+    switch (r.name) {
+      case 'Structure':
+        if (r.step === 0) return { delay: 300, calls: [c('write', { path: 'src/shared.js', content: 'window.App = { SIZE: 10 };\n' }), c('blueprint_write', { text: CONTRACT, shared: ['src/shared.js'] })] };
+        if (/m2 “World”.*has finished the part it built into your structure/.test(r.last)) return { calls: [c('edit', { path: 'src/shared.js', old_string: 'SIZE: 10', new_string: 'SIZE: 20' })] };
+        if (/^Edited src\/shared\.js/.test(r.last)) return { text: 'Fitted the world in.' };
+        if (/m3 “Rules”.*has finished the part it built into your structure/.test(r.last)) return { text: 'Assembled all: index.html starts.' };
+        return { text: 'Structure published; wiring written.' };
+      case 'World':
+        if (r.step === 0) return { calls: [c('read', { path: 'src/shared.js' })] };
+        if (r.step === 1) return { calls: [c('write', { path: 'src/shared.js', content: 'hijacked' }), c('write', { path: 'src/rules.js', content: 'mine now' }), c('write', { path: 'src/world.js', content: '// world\n' })] };
+        return { text: 'World built: App.World.init(scene).' };
+      case 'Rules':
+        if (r.step === 0) return { calls: [c('read', { path: 'src/shared.js' })] };
+        if (r.step === 1) return { delay: 1100, calls: [c('write', { path: 'src/rules.js', content: '// rules\n' })] };
+        return { text: 'Rules built: App.Rules.update(dt).' };
+      case 'Check': return { text: 'Verdict: fit to hand over.' };
+      default: return { text: 'unexpected agent ' + r.who + ' ' + r.name };
+    }
+  };
+  const evB = await turn([{ role: 'user', content: 'build me a small 3d game' }], 'session-b');
+  const [st, world, rules, chk2] = ['Structure', 'World', 'Rules', 'Check'].map(idOf);
+  const published = (mock.log.find((e) => e.who === st && e.step === 1) || {}).t || 0;
+  check('the turn ends without an error and everyone is done', !errorOf(evB) && swarm.list().length === 4 && swarm.list().every((a) => a.status === 'done'), errorOf(evB) + ' ' + statuses());
+  check('the builders start the moment the structure is published, not before', firstAt(world) >= published - 60 && firstAt(rules) >= published - 60 && firstAt(world) - firstAt(st) >= 250, [firstAt(st), published, firstAt(world), firstAt(rules)].join(','));
+  const worldBrief = first(mock.log, world);
+  check('their brief carries the published contract and names the shared file', worldBrief.includes(CONTRACT) && /Structure and contract \(by m1 “Structure”\)/.test(worldBrief) && /src\/shared\.js \(m1\)/.test(worldBrief) && /Has published the structure you build into/.test(worldBrief), worldBrief.slice(0, 900));
+  check('a builder cannot change the shared file', toolTexts(world).some((t) => /shared file of the blueprint, kept by m1 “Structure”/.test(t)) && !/hijacked/.test(file('src/shared.js')), file('src/shared.js'));
+  check('nor a file another agent owns', toolTexts(world).some((t) => /belongs to m3 “Rules”/.test(t)) && file('src/rules.js') === '// rules\n', file('src/rules.js'));
+  check('the composition manager is given each builder\'s report as it finishes and assembles', /m2 “World”, 3D Build Manager, has finished the part/.test(heard(mock.log, st)) && /World built: App\.World\.init/.test(heard(mock.log, st)) && /m3 “Rules”/.test(heard(mock.log, st)) && /Assembled all/.test((swarm.list().find((a) => a.id === st) || {}).report), heard(mock.log, st).slice(-600));
+  check('a builder that read the shared file is told when it changes', /m1 “Structure” changed src\/shared\.js, which you have read/.test(heard(mock.log, rules)) && /SIZE: 20/.test(file('src/shared.js')), heard(mock.log, rules).slice(-400));
+  check('kritik waits for the assembled result, not for the structure', firstAt(chk2) > (mock.log.filter((e) => e.who === st).pop() || {}).t - 1 && /Assembled all/.test(first(mock.log, chk2)), first(mock.log, chk2).slice(0, 500));
+
+  /* ---------- C. the kick-off refuses what cannot work, and nothing half starts ---------- */
+  console.log('\nC. kick-off checks');
+  swarm.reset(); mock.reset();
+  harness.setRoot(ws);
+  const ctlC = new AbortController();
+  swarm.begin(LEAD, null, {}, ctlC.signal, 'checks');
+  const circle = await swarm.call('main', 'team_start', { plan: 'p', managers: [{ preset: 'design', name: 'One', task: 't', needs: ['Two'] }, { preset: 'logic', name: 'Two', task: 't', needs: ['One'] }] });
+  const noPreset = await swarm.call('main', 'team_start', { plan: 'p', managers: [{ preset: 'wizard', name: 'One', task: 't' }] });
+  const noSkill = await swarm.call('main', 'team_start', { plan: 'p', managers: [{ preset: 'design', name: 'One', task: 't', skills: ['telepathy'] }] });
+  const noNeed = await swarm.call('main', 'team_start', { plan: 'p', managers: [{ preset: 'design', name: 'One', task: 't', needs: ['Nobody'] }] });
+  check('a circle of needs, an unknown preset, skill or need are refused and nothing starts',
+    /circle/.test(circle.error || '') && /Unknown preset "wizard"/.test(noPreset.error || '') && /Unknown skill telepathy/.test(noSkill.error || '') && /needs "Nobody"/.test(noNeed.error || '') && swarm.list().length === 0,
+    JSON.stringify([circle, noPreset, noSkill, noNeed]).slice(0, 600) + ' ' + statuses());
+  // A structure-setting manager that never publishes must not leave its builders queued for ever.
+  mock.brain = (r) => (r.name === 'Quiet' ? (/has finished the part/.test(r.last) ? { text: 'Assembled.' } : { delay: 200, text: 'The structure: everything goes into src/x.js.' }) : { text: 'Built into src/x.js.' });
+  await swarm.call('main', 'team_start', { plan: 'p2', managers: [{ preset: 'composition', name: 'Quiet', task: 'Lay it out.' }, { preset: 'logic', name: 'Builder', task: 'Build it.', needs: ['Quiet'] }] });
+  for (let i = 0; i < 60 && swarm.list().some((a) => a.status === 'working' || a.status === 'queued'); i++) await sleep(100);
+  check('a structure that was never published is released when its author\'s turn ends', swarm.list().length === 2 && swarm.list().every((a) => a.status === 'done') && /The structure: everything goes into src\/x\.js/.test(first(mock.log, idOf('Builder'))), statuses());
+  swarm.end();
+
+  /* ---------- C2. presets are an offer: own managers, sensible order without needs, waiting for a teammate ---------- */
+  console.log('\nC2. own managers, default order, waiting for a teammate');
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (r.who === 'lead') {
+      if (r.step === 0) return { calls: [c('team_start', { plan: 'A page with sound.', managers: [
+        { preset: 'idea', name: 'Idea', task: 'Find the concept.' },
+        { preset: 'research', name: 'Facts', task: 'Collect the facts.' },
+        { preset: 'design', name: 'Look', task: 'Design it.' },
+        { preset: 'composition', name: 'Page', task: 'Compose the page.' },                                   // no needs given
+        { name: 'Sounds', role: 'sound manager', task: 'Make three short sounds with the Web Audio API: generate tones, no files.', done_when: ['three tones play without a sound file'], skills: ['web-games'] },   // no preset
+        { preset: 'kritik', name: 'Check', task: 'Test it.' },
+      ] })] };
+      return waitLoop(r, 'Page ready.');
+    }
+    switch (r.name) {
+      case 'Idea': return { delay: 200, text: 'CONCEPT-X.' };
+      case 'Look': return { delay: 400, text: 'LOOK-X.' };
+      case 'Facts': return { delay: 1300, text: 'FACTS-X: 47 species.' };
+      case 'Page': return r.step === 0 ? { calls: [c('team_wait', { for: 'Facts' })] } : { text: 'Page composed with ' + (r.messages.some((m) => m.role === 'tool' && /47 species/.test(m.content)) ? 'the facts' : 'NO FACTS: ' + r.last.slice(0, 80)) + '.' };
+      case 'Sounds': return { text: 'Three sounds made.' };
+      case 'Check': return { text: 'Verdict: fit.' };
+      default: return { text: 'unexpected agent ' + r.who + ' ' + r.name };
+    }
+  };
+  const evC2 = await turn([{ role: 'user', content: 'make a page with sound' }], 'session-c2');
+  const kick2 = json(toolTexts('lead')[0]);
+  const [pg, snd, fx] = ['Page', 'Sounds', 'Facts'].map(idOf);
+  const factsDone = firstAt(fx) + 1300;        // the facts take 1.3 s from their start
+  check('the turn ends without an error and everyone is done', !errorOf(evC2) && swarm.list().length === 6 && swarm.list().every((a) => a.status === 'done'), errorOf(evC2) + ' ' + statuses());
+  check('a manager without a preset works: its own role, the skills the lead gave it, started at once', kick2 && kick2.managers[4].status === 'working' && kick2.managers[4].preset === 'Sound manager' && /the Sound manager on a team/.test(sysOf(snd)) && /## Skill: Browser games/.test(sysOf(snd)) && /# Your workers/.test(sysOf(snd)), JSON.stringify(kick2 && kick2.managers[4]) + sysOf(snd).slice(0, 200));
+  check('without needs from the lead, composition waits for concept and design, not for the facts', kick2 && /starts when m1 “Idea” and m3 “Look” are ready/.test(kick2.managers[3].status) && firstAt(pg) < factsDone && /CONCEPT-X/.test(first(mock.log, pg)) && /LOOK-X/.test(first(mock.log, pg)) && !/FACTS-X/.test(first(mock.log, pg)), JSON.stringify(kick2 && kick2.managers[3]) + ' ' + firstAt(pg) + ' ' + factsDone);
+  check('team_wait hands an agent a teammate\'s result the moment it is in', /Page composed with the facts/.test((swarm.list().find((a) => a.id === pg) || {}).report), (swarm.list().find((a) => a.id === pg) || {}).report);
+
+  /* ---------- D. building is not the lead's job ---------- */
+  console.log('\nD. the lead is held back from building');
+  swarm.reset(); mock.reset();
+  const bigFile = Array.from({ length: 90 }, (_, i) => 'line ' + i).join('\n');
+  mock.brain = (r) => (r.step === 0 ? { calls: [c('write', { path: 'big.html', content: bigFile })] } : { text: 'Understood.' });
+  await turn([{ role: 'user', content: 'make a page' }], 'session-d');
+  check('a sizeable new file written by the lead before any team is held back once', toolTexts('lead').some((t) => /this is building, and you are the lead/.test(t)) && file('big.html') === null, toolTexts('lead').join(' | ').slice(0, 300));
+
+  /* ---------- E. resilience: a silent request, a broken stream, a cut-off tool call ---------- */
+  console.log('\nE. resilience');
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (r.step === 0) return r.attempt === 1 ? { hang: true } : { calls: [c('write', { path: 'notes/a.txt', content: 'one\n' })] };
+    if (r.step === 1) return r.attempt === 1 ? { breakStream: true } : { finish: 'length', calls: [{ name: 'write', raw: '{"path": "notes/long.txt", "content": "this was cut o' }] };
+    if (r.step === 2) return /cut off/.test(r.last) ? { calls: [c('write', { path: 'notes/long.txt', content: 'part 1\n' }), c('write', { path: 'notes/long.txt', content: 'part 2\n', append: true })] } : { text: 'UNEXPECTED ' + r.last };
+    return { text: 'Resilience ok.' };
+  };
+  t0 = Date.now();
+  const evE = await turn([{ role: 'user', content: 'write the notes' }], 'session-e');
+  check('the turn survives a silent request and a broken stream', !errorOf(evE) && file('notes/a.txt') === 'one\n', errorOf(evE) || file('notes/a.txt'));
+  check('the silent request was cut off after the idle limit, not waited out', Date.now() - t0 < 9000 && evE.some((e) => e.type === 'step' && /Retrying/.test(e.text)), Date.now() - t0);
+  check('a tool call cut off at the length limit is explained and redone in pieces', file('notes/long.txt') === 'part 1\npart 2\n', file('notes/long.txt'));
+
+  /* ---------- F. the lead remembers its own work across turns ---------- */
+  console.log('\nF. memory across turns');
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    const users = r.messages.filter((m) => m.role === 'user').length;
+    if (users === 1) return r.step === 0 ? { calls: [c('read', { path: 'notes/a.txt' })] } : { text: 'It says one.' };
+    return { text: 'Still one.' };
+  };
+  const h1 = [{ role: 'user', content: 'what is in notes/a.txt?' }];
+  await turn(h1, 'session-f');
+  const h2 = [...h1, { role: 'assistant', content: 'It says one.' }, { role: 'user', content: 'and now?' }];
+  await turn(h2, 'session-f');
+  const second = mock.log[mock.log.length - 1];
+  check('the next turn carries the earlier tool calls and results', second.messages.some((m) => m.role === 'tool' && /one/.test(m.content)) && second.messages.filter((m) => m.role === 'user').length === 2, JSON.stringify(second.messages.map((m) => m.role)));
+  await turn(h2, 'session-f-other');
+  const other = mock.log[mock.log.length - 1];
+  check('a chat without that memory starts from the plain conversation', !other.messages.some((m) => m.role === 'tool') && other.messages.length === 3, JSON.stringify(other.messages.map((m) => m.role)));
+
+  /* ---------- G. a finished manager is picked up again and catches up ---------- */
+  console.log('\nG. resume with catch-up');
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (r.who === 'lead') {
+      if (r.step === 0) return { calls: [c('team_start', { plan: 'One part: d/part.js defines COLOR.', managers: [{ preset: 'logic', name: 'Part', task: 'Write d/part.js.', done_when: ['d/part.js exists'], files: ['d/part.js'] }] })] };
+      if (r.step === 1) return { calls: [c('subagent_wait', {})] };
+      if (r.step === 2) return { calls: [c('blueprint_write', { text: 'One part: d/part.js defines COLOR. COLOR must be RED.', note: 'colour fixed' }), c('board_post', { text: 'COLOR is RED everywhere.' }), c('subagent_message', { agent: 'm1', text: 'Switch to the new colour.' })] };
+      if (r.step === 3) return { calls: [c('subagent_wait', {})] };
+      return { text: 'Updated.' };
+    }
+    if (r.step === 0) return { calls: [c('write', { path: 'd/part.js', content: 'const COLOR = "BLUE";\n' })] };
+    if (r.step === 1) return { text: 'Done v1.' };
+    if (r.step === 2) return { calls: [c('edit', { path: 'd/part.js', old_string: 'BLUE', new_string: 'RED' })] };
+    return { text: 'Done v2.' };
+  };
+  const evG = await turn([{ role: 'user', content: 'make the part' }], 'session-g');
+  const m1last = mock.log.filter((e) => e.who === 'm1').pop();
+  check('the resumed manager finishes the correction', !errorOf(evG) && /RED/.test(file('d/part.js') || ''), errorOf(evG) || file('d/part.js'));
+  check('it still has its own earlier steps (history kept)', m1last.messages.some((m) => m.role === 'assistant' && Array.isArray(m.tool_calls)) && m1last.messages.some((m) => m.role === 'tool'), JSON.stringify(m1last.messages.map((m) => m.role)));
+  check('it is given what changed while it was away, then the message', /The blueprint changed since you finished/.test(heard(mock.log, 'm1')) && /COLOR must be RED/.test(heard(mock.log, 'm1')) && /New on the board since you finished/.test(heard(mock.log, 'm1')) && /Message from the lead:\s*Switch to the new colour/.test(heard(mock.log, 'm1')), heard(mock.log, 'm1').slice(-900));
+
+  /* ---------- H. history compaction keeps the prompt cache warm ---------- */
+  console.log('\nH. history compaction');
+  const big = 'x'.repeat(30000);
+  const build = (n) => {
+    const msgs = [{ role: 'system', content: 's' }, { role: 'user', content: 'u' }];
+    for (let i = 0; i < n; i++) {
+      msgs.push({ role: 'assistant', content: null, tool_calls: [{ id: 'c' + i, type: 'function', function: { name: 'write', arguments: JSON.stringify({ path: 'f' + i, content: big }) } }] });
+      msgs.push({ role: 'tool', tool_call_id: 'c' + i, content: big });
+    }
+    return msgs;
+  };
+  const small = build(4), smallBefore = JSON.stringify(small);
+  check('a history that fits is left untouched', engine.compact(small, false) === false && JSON.stringify(small) === smallBefore);
+  const large = build(20);
+  const changed = engine.compact(large, false);
+  const tools = large.filter((m) => m.role === 'tool');
+  const argsOk = large.filter((m) => m.tool_calls).every((m) => { try { JSON.parse(m.tool_calls[0].function.arguments); return true; } catch (e) { return false; } });
+  check('a large history is compacted in one go, newest results kept whole', changed === true && tools.slice(-8).every((m) => m.content.length === 30000) && tools.slice(0, 12).every((m) => m.content.length < 2000) && argsOk && engine.sizeOf(large) < 700000, engine.sizeOf(large));
+  const again = JSON.stringify(large);
+  check('and then stays stable (no change every round)', engine.compact(large, false) === false && JSON.stringify(large) === again);
+
+  /* ---------- I. a CLI-run agent gets its mail at the end of a tool result ---------- */
+  console.log('\nI. mail for CLI agents');
+  swarm.reset(); mock.reset();
+  harness.setRoot(ws);
+  mock.brain = (r) => (r.step === 0 ? { calls: [c('board_post', { text: 'FACT-F is 42.' })] } : { delay: 900, text: 'Done.' });
+  const ctl = new AbortController();
+  swarm.begin({ group: 'subs', provider: 'claude-code', id: 'sonnet', name: 'Sonnet' }, null, {}, ctl.signal, 'cli lead test');
+  const sp = await swarm.call('main', 'subagent_spawn', { name: 'Poster', task: 'Post a fact.', done_when: ['posted'], model: 'mockA/good-1' });
+  await sleep(350);
+  const listed = await swarm.call('main', 'list', {});
+  check('the note is attached to the next tool result', sp && sp.id === 'm1' && typeof listed === 'string' && /Read before you continue/.test(listed) && /Board #1 m1 “Poster”: FACT-F is 42\./.test(listed), typeof listed === 'string' ? listed.slice(-300) : JSON.stringify(listed) + JSON.stringify(sp));
+  const w = await swarm.call('main', 'subagent_wait', { timeout: 20 });
+  check('and the wait still returns the report', w && w.all_finished === true && w.finished.length === 1 && /Done\./.test(w.finished[0].report || ''), JSON.stringify(w).slice(0, 300));
+  swarm.end();
+
+  /* ---------- J. tools ---------- */
+  console.log('\nJ. tools');
+  fs.writeFileSync(path.join(ws, 'page.html'), '<!doctype html><title>T</title><body style="background:#123"><canvas id="c" width="200" height="100"></canvas><script>const x=document.getElementById("c").getContext("2d");x.fillStyle="#fff";x.fillRect(10,10,50,50);window.parts={stem:[0,0.55,0]};</script><script src="gone.js"></script></body>');
+  const pc = await harness.call('main', 'page_check', { path: 'page.html', wait_ms: 300, expression: 'parts.stem[1] * 2' });
+  const pj = json(pc);
+  check('page_check loads a page, measures an expression and reports a missing script', pj && pj.loaded === true && pj.value === 1.1 && pj.canvases && pj.canvases[0].drawn === true && pj.errors.some((e) => /gone\.js/.test(e)), typeof pc === 'string' ? pc.slice(0, 500) : JSON.stringify(pc));
+  fs.writeFileSync(path.join(ws, 'vals.js'), 'const SHARED = { STEM_TOP: [0, 0.55, 0] };\n');
+  const ph = await harness.call('main', 'page_check', { html: '<script src="vals.js"></script><script>window.v = SHARED.STEM_TOP[1];</script>', expression: 'v', wait_ms: 200 });
+  const phj = json(ph);
+  check('page_check tries a page given as text, with the workspace files in reach, and leaves nothing behind', phj && phj.loaded === true && phj.value === 0.55 && !phj.errors.length && !fs.readdirSync(ws).some((n) => /zenith-check/.test(n)), typeof ph === 'string' ? ph.slice(0, 400) : JSON.stringify(ph));
+  fs.writeFileSync(path.join(ws, 'deck.html'), '<!doctype html><title>Deck</title><style>body{margin:0;background:#101820;color:#f2f2f2;font:24px Georgia}section{display:none;width:100vw;height:100vh;overflow:hidden}section.on{display:block}.box{width:200px;height:40px;overflow:hidden;white-space:nowrap}.faint{color:#1a2630}</style>' +
+    '<section id="s1"><h1>One clear slide</h1><p>With a readable line of text.</p></section>' +
+    '<section id="s2"><div class="box">This sentence is far too long for the small box it sits in</div><p class="faint">Hard to read</p></section>' +
+    '<script>const n = Number(location.hash.slice(1)) || 1; const s = document.getElementById("s" + n); s.className = "on"; if (n === 2) { const i = new Image(100, 50); i.src = "missing.png"; s.appendChild(i); }</script>');
+  const audit = await harness.call('main', 'page_audit', { path: 'deck.html', slides: 2, wait_ms: 300 });
+  check('page_audit measures every view in one call: a clean slide, and one with cut-off text, low contrast and a missing picture',
+    typeof audit === 'string' && /#1 {2}clean/.test(audit) && /#2 {2}\d+ findings/.test(audit) && /text cut off inside its own box/.test(audit) && /contrast 1\.\d:1 \(needs 3\)|contrast 1\.\d:1 \(needs 4\.5\)/.test(audit) && /picture does not load: missing\.png/.test(audit) && /1 of 2 views have findings/.test(audit),
+    typeof audit === 'string' ? audit : JSON.stringify(audit));
+  const web = require('../app/harness/web-tools.cjs');
+  const page = web.htmlToText('<html><head><title>Sea &amp; horse</title><style>x{}</style></head><body><nav><a href="https://a.example/1">Menu</a></nav><main><h1>Seahorses</h1><p>They swim <b>upright</b>. See <a href="https://e.example/x">the study</a>.</p><script>bad()</script>' + '<p>More text here to make the main part long enough to be chosen as the content of this page.</p>'.repeat(20) + '</main></body></html>');
+  const local = await harness.call('main', 'web_fetch', { url: 'http://localhost:1234/secret' });
+  const lan = await harness.call('main', 'web_fetch', { url: 'http://192.168.1.1/' });
+  check('web pages are read as text, and addresses of this computer or network are refused', page.title === 'Sea & horse' && /# Seahorses/.test(page.text) && /They swim upright\. See the study \(https:\/\/e\.example\/x\)/.test(page.text) && !/bad\(\)|Menu/.test(page.text) && /local network/.test(local.error || '') && /local network/.test(lan.error || ''), JSON.stringify([page.title, page.text.slice(0, 120), local, lan]));
+  const names = (role, o) => harness.defsFor(role, o).map((d) => d.name);
+  check('the lead has the kick-off and team tools, managers the upward ones, plan mode only reads',
+    ['team_start', 'subagent_spawn', 'subagent_wait', 'blueprint_write', 'board_post', 'board_read', 'page_check', 'page_audit', 'web_search', 'web_fetch', 'image_search'].every((n) => names('main').includes(n)) && !names('main').includes('team_message') &&
+    ['plugin_list', 'plugin_read', 'plugin_write', 'plugin_reload', 'connect_mcp'].every((n) => names('main').includes(n)) &&
+    !names('manager').includes('plugin_list') && !names('main', { plan: true }).includes('plugin_list') &&
+    ['team_message', 'team_wait', 'board_post', 'board_read', 'write', 'shell', 'page_check', 'page_audit', 'web_search'].every((n) => names('manager').includes(n)) && !names('manager').includes('subagent_spawn') && !names('manager').includes('blueprint_write') && !names('manager').includes('team_start') &&
+    names('manager', { delegate: true }).includes('subagent_spawn') && names('manager', { architect: true }).includes('blueprint_write') && !names('worker', { delegate: true, architect: true }).some((n) => n === 'subagent_spawn' || n === 'blueprint_write') &&
+    names('main', { plan: true }).join(',') === 'read,list,glob,grep,todo_write', names('main', { plan: true }).join(','));
+
+  /* ---------- K. a CLI that hangs is ended and its agent moved to another model ---------- */
+  console.log('\nK. a hung CLI');
+  swarm.reset(); mock.reset();
+  roster.push({ ...model('claude-code', 'fake', 'high'), group: 'subs' });
+  const fakeJs = path.join(tmp, 'fake-cli.js');
+  fs.writeFileSync(fakeJs, 'process.stdin.resume(); setInterval(() => {}, 1000);\n');     // reads its prompt, then never answers
+  const fakeBin = path.join(tmp, process.platform === 'win32' ? 'fake-cli.cmd' : 'fake-cli.sh');
+  fs.writeFileSync(fakeBin, process.platform === 'win32'
+    ? '@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"' + process.execPath + '" "' + fakeJs + '"\r\n'
+    : '#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec "' + process.execPath + '" "' + fakeJs + '"\n', { mode: 0o755 });
+  require('../app/clis.cjs').pathOf = (id) => (id === 'claude-code' ? fakeBin : null);
+  mock.brain = (r) => {
+    if (r.who === 'lead') {
+      if (r.step === 0) return { calls: [c('team_start', { plan: 'One part, nothing shared.', managers: [{ preset: 'logic', name: 'Hung part', task: 'Say hello.', done_when: ['said hello'], model: 'claude-code/fake' }] })] };
+      return waitLoop(r, 'Recovered.');
+    }
+    return { text: 'Hello, after the move.' };
+  };
+  t0 = Date.now();
+  const evK = await turn([{ role: 'user', content: 'run the hung part' }], 'session-k');
+  const snapK = swarm.list();
+  check('the hung CLI is ended and the agent finishes on another model (' + (Date.now() - t0) + ' ms)', !errorOf(evK) && snapK.length === 1 && snapK[0].status === 'done' && /Hello, after the move/.test(snapK[0].report) && snapK[0].model !== 'fake' && Date.now() - t0 < 12000, errorOf(evK) + ' ' + JSON.stringify(snapK.map((a) => [a.status, a.model, a.report])));
+  check('the new model is told that an earlier attempt was cut off', /An earlier attempt at this task on another model was cut off \(Claude Code stopped responding\.\)/.test(first(mock.log, 'm1')), first(mock.log, 'm1').slice(-400));
+
+  /* ---------- L. the swarm's own records: board versions, checks, loops, tokens ---------- */
+  console.log('\nL. swarm coordination');
+  swarm.reset(); mock.reset();
+  harness.setRoot(ws);
+  const ctlL = new AbortController();
+  swarm.begin(LEAD, null, {}, ctlL.signal, 'coordination');
+  const b1 = await swarm.call('main', 'board_post', { text: 'Slide width is 1280.', key: 'slide.width', evidence: ['src/theme.css'] });
+  const b1again = await swarm.call('main', 'board_post', { text: 'Slide width is 1280.', key: 'slide.width' });
+  const b2 = await swarm.call('main', 'board_post', { text: 'Slide width is 1440.', key: 'slide.width' });
+  const boardNow = await swarm.call('main', 'board_read', {});
+  check('the same fact posted twice stays one post', /Posted as #1/.test(b1) && b1again && b1again.duplicate === true && b1again.n === 1, String(b1) + ' | ' + JSON.stringify(b1again));
+  check('a keyed fact replaces the old value everywhere', /replaces #1/.test(b2) && /Slide width is 1280\.[^\n]*\(replaced by #2\)/.test(boardNow) && /#2[^\n]*Slide width is 1440/.test(boardNow), String(b2) + ' | ' + String(boardNow).slice(-400));
+
+  fs.writeFileSync(path.join(ws, 'loop.txt'), 'one line\n');
+  mock.brain = (r) => {
+    if (r.who === 'lead') {
+      if (r.step === 0) return { calls: [c('subagent_spawn', { name: 'Looper', task: 'Read loop.txt until it says something else.', done_when: ['say what the file holds'], files: ['loop.txt'] })] };
+      return waitLoop(r, 'Read.');
+    }
+    if (r.step < 3) return { calls: [c('read', { path: 'loop.txt' })] };
+    return { text: 'It holds one line.' };
+  };
+  const evL = await turn([{ role: 'user', content: 'read the loop file' }], 'session-l');
+  const lastLooper = mock.log.filter((e) => e.who === 'm1').pop();
+  const looperHeard = lastLooper ? lastLooper.messages.filter((m) => m.role === 'tool').map((m) => m.content).join('\n') : '';
+  const snapL = swarm.list();
+  check('a repeated identical call is pointed out instead of silently repeated', /third time you have made exactly this call/.test(looperHeard), looperHeard.slice(-400));
+  check('a report with no check behind it is recorded as such', !errorOf(evL) && snapL.length === 1 && snapL[0].checks === 0 && /one line/.test(snapL[0].report || ''), errorOf(evL) + ' ' + JSON.stringify(snapL));
+  check('tokens are counted for the job, and the scheduler kept its limit', swarm.usage().tokens > 0 && swarm.usage().requests > 0 && swarm.scheduler().active === 0, JSON.stringify(swarm.usage()) + ' ' + JSON.stringify(swarm.scheduler()));
+
+  /* ---------- M. designs: the library, and a design made here ---------- */
+  console.log('\nM. designs');
+  const designs = require('../app/designs.cjs');
+  const base = designs.list();
+  check('the design library loads, each entry with a picture that exists',
+    base.builtin.length >= 8 && base.builtin.every((d) => /^designs\//.test(d.image) && fs.existsSync(path.join(__dirname, '..', 'app', 'renderer', d.image))) && base.custom.length === 0,
+    JSON.stringify(base.builtin.map((d) => d.image)));
+  const saved = await designs.save({
+    name: 'Test copper', description: 'Warm editorial test.', style: 'Editorial', colors: ['#2b1a12', '#e8dcc8'], fonts: ['Georgia'],
+    guide: 'Use #2b1a12 for the page and #e8dcc8 for text. Headlines Georgia 48/1.1, body 16/1.6. Radius 0. One accent bar. Do keep it flat; avoid shadows.',
+    html: '<!doctype html><body style="margin:0;background:#2b1a12;color:#e8dcc8;font:48px Georgia;display:grid;place-items:center;height:100vh">Copper</body>',
+  });
+  const after = designs.list();
+  check('a design made here is rendered into a preview and listed as custom',
+    saved.ok && after.custom.length === 1 && after.custom[0].name === 'Test copper' && /^data:image\/png;base64,/.test(after.custom[0].image),
+    JSON.stringify(saved).slice(0, 400));
+  check('and it can be removed again', designs.remove(saved.design.id).ok && designs.list().custom.length === 0);
+  harness.setDesignHost({ list: () => designs.list(), save: (i) => designs.save(i) });
+  const designListed = json(await harness.call('main', 'design_list', {}));
+  const designForManager = json(await harness.call('m1', 'design_list', {}));
+  check('the lead and its managers can use the design tools, a worker is not offered them',
+    designListed && designListed.designs.length >= 8 && /SOFTWAVE/.test(designListed.designs[0].name) &&
+    designForManager && designForManager.designs.length >= 8 && !harness.defsFor('worker').some((d) => d.name === 'design_save'),
+    JSON.stringify(designListed).slice(0, 200) + ' ' + JSON.stringify(designForManager).slice(0, 120));
+
+  /* ---------- N. AI work mode: one agent does the whole job ---------- */
+  console.log('\nN. one-agent work mode');
+  swarm.reset(); mock.reset();
+  harness.setRoot(ws);
+  const leadDefs = harness.defsFor('main').map((d) => d.name);
+  const soloDefs = harness.defsFor('main', { solo: true }).map((d) => d.name);
+  check('in subagent mode the lead is offered the team, subagent and board tools',
+    ['team_start', 'subagent_spawn', 'subagent_wait', 'board_post', 'blueprint_write'].every((n) => leadDefs.includes(n)),
+    leadDefs.join(','));
+  check('in one-agent mode those tools are gone and the working tools stay',
+    !soloDefs.some((n) => /^(team_|subagent_|board_|blueprint_)/.test(n)) && ['read', 'write', 'edit', 'list', 'glob', 'grep', 'shell', 'todo_write', 'page_check'].every((n) => soloDefs.includes(n)),
+    soloDefs.join(','));
+  fs.rmSync(path.join(ws, 'solo.txt'), { force: true });
+  mock.brain = (r) => (r.who === 'lead'
+    ? (r.step === 0 ? { calls: [c('write', { path: 'solo.txt', content: 'made by one agent\n' })] } : { text: 'Made solo.txt; it holds one line.' })
+    : { text: 'unexpected helper' });
+  const evN = await turn([{ role: 'user', content: 'make solo.txt' }], 'session-n', { work: 'agent' });
+  const reqN = mock.log.filter((e) => e.who === 'lead').pop();
+  const toolsN = reqN ? reqN.tools : [];
+  const saidN = evN.filter((e) => e.type === 'delta').map((e) => e.text).join('');
+  check('one-agent mode sends a solo harness: no lead instructions and no team tools',
+    reqN && /You are an AI agent powered by Zenith, running on the Lead model/.test(reqN.sys) && !/You are the lead of a team/.test(reqN.sys) && !/team_start/.test(reqN.sys) &&
+    !toolsN.some((n) => /^(team_|subagent_|board_|blueprint_)/.test(n)) && toolsN.includes('write') && toolsN.includes('shell'),
+    reqN ? reqN.sys.slice(0, 300) + ' TOOLS ' + toolsN.join(',') : 'no request');
+  check('it builds the whole thing itself: the file is written and the answer is its own',
+    !errorOf(evN) && file('solo.txt') === 'made by one agent\n' && /Made solo\.txt/.test(saidN) && swarm.list().length === 0,
+    errorOf(evN) || file('solo.txt') + ' | ' + saidN.slice(0, 300) + ' | agents ' + swarm.list().length);
+  mock.brain = (r) => (r.who === 'lead' ? { text: 'Team mode again.' } : { text: 'ok' });
+  const evN2 = await turn([{ role: 'user', content: 'just answer' }], 'session-n2');
+  const reqN2 = mock.log.filter((e) => e.who === 'lead').pop();
+  check('a later message without the mode still runs the subagent harness',
+    !errorOf(evN2) && reqN2 && /You are the lead of a team/.test(reqN2.sys) && reqN2.tools.includes('team_start'),
+    reqN2 ? reqN2.tools.join(',') : 'no request');
+
+  /* ---------- O. decision model: granted per agent, never global ---------- */
+  console.log('\nO. decision model grants');
+  const dflt = harness.defsFor('main', {}).map((d) => d.name);
+  const granted = harness.defsFor('main', { decision: true }).map((d) => d.name);
+  const boss = harness.defsFor('manager', { grant: true, decision: true }).map((d) => d.name);
+  const workerDflt = harness.defsFor('worker', {}).map((d) => d.name);
+  check('no agent gets the decision model unless the lead hands one out',
+    !dflt.includes('decision_ask') && !workerDflt.includes('decision_ask') && !dflt.includes('decision_grant'),
+    'main: ' + dflt.filter((n) => /^decision/.test(n)).join(',') + ' worker: ' + workerDflt.filter((n) => /^decision/.test(n)).join(','));
+  check('a granted agent gets decision_ask but not the granting tool', granted.includes('decision_ask') && !granted.includes('decision_grant'), granted.filter((n) => /^decision/.test(n)).join(','));
+  check('the lead and managers can grant and revoke it for their agents', boss.includes('decision_grant') && boss.includes('decision_ask'), boss.filter((n) => /^decision/.test(n)).join(','));
+  check('plan mode stays read-only', !harness.defsFor('main', { plan: true, decision: true, grant: true }).some((d) => /^decision_/.test(d.name)), 'plan');
+  check('the decision provider is its own kind, apart from the chat providers',
+    providers.list().some((p) => p.id === 'typesafe' && p.kind === 'decision') && providers.list().filter((p) => p.kind === 'chat').every((p) => p.id !== 'typesafe'),
+    JSON.stringify(providers.list()));
+
+  /* ---------- P. files handed over ---------- */
+  console.log('\nP. files handed over');
+  const sink = [];
+  harness.setSink((ev) => sink.push(ev));
+  fs.writeFileSync(path.join(ws, 'deck.html'), '<h1>Deck</h1>\n');
+  const told = await harness.call('main', 'present', { files: [{ path: 'deck.html', description: 'The deck' }, { path: 'ghost.pdf' }, { path: '../outside.txt' }] });
+  const hand = sink.filter((e) => e.type === 'present').pop();
+  check('present hands a real file to the chat and names what it could not hand over',
+    Boolean(hand) && hand.files.length === 1 && hand.files[0].name === 'deck.html' && hand.files[0].size > 0 &&
+    hand.files[0].description === 'The deck' && /ghost\.pdf/.test(String(told)) && /outside\.txt/.test(String(told)),
+    JSON.stringify(hand || null) + ' | ' + String(told));
+  check('every working agent can hand files over, plan mode cannot',
+    ['main', 'manager', 'worker'].every((r) => harness.defsFor(r, {}).some((d) => d.name === 'present')) &&
+    !harness.defsFor('main', { plan: true }).some((d) => d.name === 'present'));
+  check('present says it in one line for the thought trail',
+    harness.describe('present', { files: [{ path: 'a' }, { path: 'b' }] }) === 'Handed over 2 files',
+    String(harness.describe('present', { files: [{ path: 'a' }, { path: 'b' }] })));
+
+  /* ---------- Q. the brains: vaults every agent of a project can read and write ---------- */
+  console.log('\nQ. the brains');
+  swarm.reset(); mock.reset();
+  harness.setRoot(ws);
+  harness.setBrain(true);
+  const brain = require('../app/brain.cjs');
+  const brainsDir = path.join(ws, 'Brains');
+  check('a project starts without a brain and the prompt says to make one',
+    brain.brainNames().length === 0 && /no brain yet/.test(harness.brainPrompt({ full: false })) && /brain_new/.test(harness.brainPrompt({ full: false })),
+    harness.brainPrompt({ full: false }).slice(-300));
+  const mainBrain = harness.defsFor('main', {}).map((d) => d.name);
+  const workerBrain = harness.defsFor('worker', {}).map((d) => d.name);
+  const planBrain = harness.defsFor('main', { plan: true }).map((d) => d.name);
+  const TOOLS = ['brain_search', 'brain_read', 'brain_list', 'brain_write', 'brain_new', 'brain_group'];
+  check('every working role gets the brain tools while Brain mode is on',
+    TOOLS.every((n) => mainBrain.includes(n) && workerBrain.includes(n)),
+    mainBrain.filter((n) => n.startsWith('brain_')).join(',') + ' / ' + workerBrain.filter((n) => n.startsWith('brain_')).join(','));
+  check('plan mode may read the brains but never write or make one',
+    ['brain_search', 'brain_read', 'brain_list'].every((n) => planBrain.includes(n)) && !planBrain.includes('brain_write') && !planBrain.includes('brain_new') && !planBrain.includes('brain_group'),
+    planBrain.filter((n) => n.startsWith('brain_')).join(','));
+
+  const made = String(await harness.call('main', 'brain_new', { name: 'Auth', purpose: 'What we know about signing in.' }));
+  const madeTwice = await harness.call('main', 'brain_new', { name: 'auth' });
+  const madeBilling = String(await harness.call('main', 'brain_new', { name: 'Billing' }));
+  check('brain_new makes a vault with a Home note, and refuses a second brain of the same name',
+    /Made the brain “Auth”/.test(made) && fs.existsSync(path.join(brainsDir, 'Auth', 'Home.md')) && /What we know about signing in\./.test(file('Brains/Auth/Home.md')) &&
+    madeTwice && /already/.test(madeTwice.error || '') && /Made the brain “Billing”/.test(madeBilling),
+    made + ' | ' + JSON.stringify(madeTwice));
+
+  const wrote = String(await harness.call('main', 'brain_write', { brain: 'Auth', path: 'Decisions/Refresh tokens rotate on use.md', summary: 'A refresh token dies after one use.', body: 'A refresh token dies after one use, so a stolen one stops working.\n\n- part of [[Home]]\n- uses [[Session service]]' }));
+  check('a written note names its brain, is listed in Home, and the answer names dead links',
+    /Created \[Auth\] Decisions\/Refresh tokens rotate on use\.md/.test(wrote) && /Listed in Home\.md/.test(wrote) && /Dead links: \[\[Session service\]\]/.test(wrote) &&
+    /## Decisions\n- \[\[Refresh tokens rotate on use\]\]/.test(file('Brains/Auth/Home.md')),
+    wrote + ' | ' + file('Brains/Auth/Home.md'));
+  check('the first note in a folder opens its group, and the answer says so',
+    /New group “Decisions” \(blue\)\. Choose another colour with brain_group/.test(wrote) && /path:Decisions\//.test(file('Brains/Auth/.zenith/graph.json') || ''),
+    wrote + ' | ' + file('Brains/Auth/.zenith/graph.json'));
+  const rootNote = String(await harness.call('main', 'brain_write', { brain: 'Auth', path: 'Loose thought.md', body: 'A note at the root.' + String.fromCharCode(10) + String.fromCharCode(10) + '- part of [[Home]]' + String.fromCharCode(10) + '- see [[Refresh tokens rotate on use]]' }));
+  check('a note at the root is told to move into a group folder', /This note is in no group: move it into a folder/.test(rootNote), rootNote);
+  const grouped = String(await harness.call('main', 'brain_group', { brain: 'Auth', folder: 'Decisions', color: 'green' }));
+  const groupedBad = await harness.call('main', 'brain_group', { brain: 'Auth', folder: 'Decisions', color: 'teal' });
+  const ungrouped = String(await harness.call('main', 'brain_group', { brain: 'Auth', folder: 'Decisions', remove: true }));
+  await harness.call('main', 'brain_group', { brain: 'Auth', folder: 'Decisions', color: 'green' });
+  check('brain_group colours a folder, refuses a colour that does not exist, and can take a group off',
+    /Group “Decisions” is green\. \[Auth\] groups: Decisions \(green\)/.test(grouped) && groupedBad && /Colour is one of/.test(groupedBad.error || '') &&
+    /Took off the group “Decisions”/.test(ungrouped) && harness.describe('brain_group', { folder: 'Gotchas', color: 'red' }) === 'Coloured Gotchas red',
+    grouped + ' | ' + JSON.stringify(groupedBad) + ' | ' + ungrouped);
+  await harness.call('main', 'brain_write', { brain: 'Billing', path: 'Facts/Invoices are monthly.md', body: 'Invoices go out on the first of the month; a token is not involved.\n\n- part of [[Home]]\n- see [[Home]]' });
+
+  const foundAll = String(await harness.call('worker', 'brain_search', { query: 'token' }));
+  const foundOne = String(await harness.call('worker', 'brain_search', { query: 'token', brain: 'Billing' }));
+  const foundNone = String(await harness.call('worker', 'brain_search', { query: 'zebra' }));
+  check('a search covers every brain of the project, or one when asked',
+    /\[Auth\] Decisions\/Refresh tokens rotate on use\.md/.test(foundAll) && /\[Billing\] Facts\/Invoices are monthly\.md/.test(foundAll) &&
+    !/\[Auth\]/.test(foundOne) && /\[Billing\]/.test(foundOne) && /Nothing recorded/.test(foundNone),
+    foundAll + ' | ' + foundOne + ' | ' + foundNone);
+
+  const readOther = String(await harness.call('worker', 'brain_read', { path: 'Facts/Invoices are monthly.md' }));
+  const readNamed = String(await harness.call('worker', 'brain_read', { brain: 'Auth', path: 'Decisions/Refresh tokens rotate on use.md' }));
+  const brainsListed = String(await harness.call('main', 'brain_list', {}));
+  const listedOne = String(await harness.call('main', 'brain_list', { brain: 'Billing' }));
+  const noBrain = await harness.call('main', 'brain_list', { brain: 'Nope' });
+  check('a note is found in whichever brain holds it, and the list shows every brain',
+    /\[Billing\] Facts\/Invoices are monthly\.md/.test(readOther) && /Refresh tokens rotate on use/.test(readNamed) &&
+    /Brains in this project: Auth \(\d+\) ← selected, Billing \(\d+\)/.test(brainsListed) && /Billing — \d+ notes?/.test(listedOne) && noBrain && /No brain called/.test(noBrain.error || ''),
+    readOther.slice(0, 120) + ' | ' + brainsListed.slice(0, 200) + ' | ' + JSON.stringify(noBrain) + ' | one: ' + listedOne.slice(0, 120) + ' | named: ' + readNamed.slice(0, 80));
+  const tooLong = await harness.call('main', 'brain_write', { brain: 'Auth', path: 'big.md', body: 'x'.repeat(brain.MAX_CHARS + 1) });
+  check('the short-note rule is enforced by the tool, not only asked for in the prompt',
+    tooLong && tooLong.error && /Too long/.test(tooLong.error) && !fs.existsSync(path.join(brainsDir, 'Auth', 'big.md')), JSON.stringify(tooLong));
+  check('the thought trail names the brain a note went to',
+    harness.describe('brain_write', { brain: 'Auth', path: 'Gotchas/x.md' }) === 'Wrote Auth › Gotchas/x.md' && harness.describe('brain_new', { name: 'Auth' }) === 'Made the brain Auth',
+    harness.describe('brain_write', { brain: 'Auth', path: 'Gotchas/x.md' }));
+
+  const sysOn = harness.brainPrompt({ full: true });
+  check('the brain instructions carry the brains, the moments to read and write, and the four skills',
+    /Brain mode is on/.test(sysOn) && /Brains in this project \(2\): Auth \(\d+ notes?\), Billing/.test(sysOn) && /Read first: when you get the task/.test(sysOn) && /Write as you work/.test(sysOn) && /Build in groups/.test(sysOn) && /groups: Decisions \(green\)/.test(sysOn) &&
+    ['Start a brain', 'Write a brain note', 'Link and organise the brain', 'Keep the brain useful'].every((t) => sysOn.includes('## Skill: ' + t)) && !/Tag the brain/.test(sysOn),
+    sysOn.slice(0, 300));
+  check('a worker gets the rules without the full skill library',
+    /Brain mode is on/.test(harness.brainPrompt({ full: false })) && !/## Skill:/.test(harness.brainPrompt({ full: false })));
+  check('the brain skills are shown only while Brain mode is on',
+    /brain-keep/.test(library.skillList(null, { brain: true })) && !/brain-keep/.test(library.skillList(null, { brain: false })));
+
+  mock.brain = (r) => {
+    if (r.who === 'lead') {
+      if (r.step === 0) return { calls: [c('team_start', { plan: 'One scout reads the brains and writes one note. Facts/ is its own.', managers: [
+        { name: 'Brain Scout', role: 'researcher', task: 'Search the brains for token decisions, read the best note, and add Facts/Auth is checked in the session service.md with what you learned.', done_when: ['the note exists', 'the report says what the brains held'], files: ['Facts/'] },
+      ] })] };
+      return waitLoop(r, 'The brain was used.');
+    }
+    if (r.name === 'Brain Scout') {
+      if (r.step === 0) return { calls: [c('brain_search', { query: 'refresh token' })] };
+      if (r.step === 1) return { calls: [c('brain_write', { brain: 'Auth', path: 'Facts/Auth is checked in the session service.md', summary: 'Auth lives in src/auth.ts.', body: 'Auth is checked in src/auth.ts; the refresh token is rotated there.\n\n- part of [[Home]]\n- see [[Refresh tokens rotate on use]]' })] };
+      if (r.step === 2) return { calls: [c('brain_read', { path: 'Facts/Auth is checked in the session service.md' })] };
+      return { text: 'The brain already held the refresh-token decision; the new note links it.' };
+    }
+    return { text: 'unexpected agent' };
+  };
+  const evQ = await turn([{ role: 'user', content: 'use the brain for the auth work' }], 'session-q', { brain: true });
+  const leadQ = mock.log.filter((e) => e.who === 'lead').pop();
+  const scoutQ = mock.log.filter((e) => e.who === 'm1').pop();
+  const scoutSaid = scoutQ ? scoutQ.messages.filter((m) => m.role === 'tool').map((m) => m.content).join('\n') : '';
+  const noteQ = file('Brains/Auth/Facts/Auth is checked in the session service.md');
+  check('Brain mode sends the rules and the tools with the message',
+    leadQ && /Brain mode is on/.test(leadQ.sys) && leadQ.tools.includes('brain_write') && leadQ.tools.includes('brain_search') && leadQ.tools.includes('brain_new'),
+    leadQ ? leadQ.sys.slice(-600) + ' TOOLS ' + leadQ.tools.join(',') : 'no request');
+  check('a subagent starts with the brain prompt and can search, write and read the brains',
+    scoutQ && /Brain mode is on/.test(scoutQ.sys) && /## Skill: Write a brain note/.test(scoutQ.sys) && scoutQ.tools.includes('brain_write') &&
+    /Refresh tokens rotate on use/.test(scoutSaid) && noteQ && /\[\[Refresh tokens rotate on use\]\]/.test(noteQ),
+    (scoutQ ? scoutQ.sys.slice(-400) : 'no scout') + ' | wrote: ' + String(noteQ).slice(0, 200));
+  check('the lead sees the job through and the brain write does not break it',
+    !errorOf(evQ) && /brain was used/i.test(evQ.filter((e) => e.type === 'delta').map((e) => e.text).join('')) && !!noteQ,
+    errorOf(evQ) + ' ' + evQ.map((e) => e.type + ':' + e.text).join(' | ').slice(0, 300));
+  check('a turn that wrote to a brain gets no checkpoint reminder',
+    !mock.log.some((e) => /Brain checkpoint/.test((e.messages[e.messages.length - 1] || {}).content || '')),
+    mock.log.map((e) => e.who + ':' + String((e.messages[e.messages.length - 1] || {}).content || '').slice(0, 60)).join(' | '));
+
+  // a turn that works but writes nothing down is reminded once, and the reminder is answered with a note
+  mock.reset();
+  fs.writeFileSync(path.join(ws, 'plan.txt'), 'the plan');
+  mock.brain = (r) => {
+    if (/Brain checkpoint/.test(r.last)) return { calls: [c('brain_write', { brain: 'Auth', path: 'How-to/Find the plan.md', summary: 'The plan is in plan.txt.', body: 'The plan is in `plan.txt` at the project root.\n\n- part of [[Home]]' })] };
+    if (r.who === 'lead' && r.step === 0) return { calls: [c('list', { path: '.' }), c('read', { path: 'plan.txt' }), c('glob', { pattern: '*.txt' }), c('grep', { pattern: 'plan', path: '.' })] };
+    return { text: 'Looked around.' };
+  };
+  const evC = await turn([{ role: 'user', content: 'look at the plan' }], 'session-qc', { brain: true, work: 'agent' });
+  const checkpoint = mock.log.filter((e) => /Brain checkpoint/.test((e.messages[e.messages.length - 1] || {}).content || ''));
+  check('a turn that worked and wrote nothing is reminded once, and the note it writes lands in the brain',
+    !errorOf(evC) && checkpoint.length >= 1 && /\[\[Find the plan\]\]/.test(file('Brains/Auth/Home.md') || '') && /plan\.txt/.test(file('Brains/Auth/How-to/Find the plan.md') || ''),
+    errorOf(evC) + ' | requests: ' + mock.log.length + ' | checkpoint: ' + checkpoint.length + ' | ' + String(file('Brains/Auth/Home.md')).slice(-200));
+  // a turn with little work is left alone
+  mock.reset();
+  mock.brain = (r) => (r.who === 'lead' && r.step === 0 ? { calls: [c('list', { path: '.' })] } : { text: 'Short job.' });
+  await turn([{ role: 'user', content: 'what is here' }], 'session-qd', { brain: true, work: 'agent' });
+  check('a short turn is not reminded', !mock.log.some((e) => /Brain checkpoint/.test((e.messages[e.messages.length - 1] || {}).content || '')));
+
+  mock.reset();
+  mock.brain = (r) => ({ text: 'No brain this time.' });
+  const evQ2 = await turn([{ role: 'user', content: 'just answer' }], 'session-q2', { brain: false });
+  const leadQ2 = mock.log.filter((e) => e.who === 'lead').pop();
+  check('with Brain mode off the next message gets neither the rules nor the tools',
+    !errorOf(evQ2) && leadQ2 && !/Brain mode is on/.test(leadQ2.sys) && !leadQ2.tools.some((n) => n.startsWith('brain_')),
+    leadQ2 ? leadQ2.sys.slice(-200) + ' TOOLS ' + leadQ2.tools.join(',') : 'no request');
+  harness.setBrain(false);
+
+  console.log('\n' + passed + ' passed, ' + failed + ' failed');
+  await mock.close();
+  try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
+  app.exit(failed ? 1 : 0);
+}).catch((e) => { console.error(e); app.exit(2); });

@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "skills": [
+    {
+      "id": "refactoring-ui",
+      "name": "Refactoring UI",
+      "kind": "Craft",
+      "description": "Apply Refactoring UI's hierarchy, spacing, depth, and color rules to make any interface look deliberate.",
+      "source": "https://www.refactoringui.com",
+      "credit": "Adam Wathan & Steve Schoger",
+      "body": "Establish hierarchy before you decorate. Pick one primary action per screen: a solid accent fill. Make secondary actions a gray fill or outline, and tertiary actions plain text. Size and weight carry hierarchy better than color; a 20-24px semibold heading over 15-16px regular body is usually enough.\n\nSpace with a scale, not by eye: 4, 8, 12, 16, 24, 32, 48, 64. Put 8-12px between related items and 32-48px between groups. Start with too much white space and remove it; never stretch content just to fill the viewport.\n\nUse depth sparingly. Keep one light source at the top, use 2-3 elevation levels, and prefer a 1px border plus a soft shadow (0 1px 3px rgba(0,0,0,.12)) over a heavy blur. Raise modals above the page and dim the backdrop, but avoid drop shadows on every card.\n\nBuild a 9-step gray ramp and one accent with 5-9 shades. Use tinted near-blacks (#111827) instead of #000 and off-whites (#F9FAFB) instead of #FFF. Saturate accents used for small text more than large fills, and keep body text at 4.5:1 contrast.\n\nDo: left-align text, use 1-2 typefaces and 3 weights, align to an 8px grid, keep line length 45-75 characters, and let one element win each section.\nDon't: border every card, center paragraphs, use pure black or white, or signal state with color alone.",
+      "image": "designs/skills/refactoring-ui.png"
+    },
+    {
+      "id": "material-3",
+      "name": "Material Design 3",
+      "kind": "System",
+      "description": "Use Material 3 color roles, type scale, elevation, shape, and components consistently in light and dark themes.",
+      "source": "https://m3.material.io",
+      "credit": "Google Material Design",
+      "body": "Build color from roles, never from hex values in components. Consume primary/on-primary, primary-container/on-primary-container, secondary, tertiary, error, surface, surface-container-lowest to highest, surface-variant, outline, outline-variant, and inverse-surface. Pair each container with its matching on- role; put on-primary only on primary. Generate light and dark schemes from one seed color with tonal palettes, and let dynamic color override brand values when the platform provides it.\n\nUse the M3 type scale: display, headline, title, body, label, each in large/medium/small. Default to body-large 16/24, title-medium 16/24 at weight 500, and label-small 11/16 for captions. Cap a screen at 5 type styles and never invent sizes outside the scale.\n\nExpress elevation with tonal surface levels first and shadow second; use levels 0-5, with modals at level 3. Use the shape scale: none, 4, 8, 12, 16, 28, full. Set a 4dp baseline grid, 8dp for layout, and 48x48dp touch targets.\n\nUse M3 components as shipped: top app bar, navigation bar with 3-5 destinations, FAB for the main action, filled/tonal/outlined/text buttons in that priority order, chips for filters, and sheets for secondary tasks. Apply state layers (hover 8%, focus 10%, pressed 10%, dragged 16%) and disabled content at 38% opacity. Don't mix M2 and M3 components or hardcode a different corner radius per screen.",
+      "image": "designs/skills/material-3.png"
+    },
+    {
+      "id": "apple-hig",
+      "name": "Apple HIG",
+      "kind": "Platform",
+      "description": "Apply Apple's clarity, deference, and depth principles plus iOS and macOS conventions and accessibility defaults.",
+      "source": "https://developer.apple.com/design/human-interface-guidelines",
+      "credit": "Apple",
+      "body": "Design for clarity, deference, and depth, in that order. Clarity: use the system font (SF Pro), body text at 17pt on iOS and 13pt on macOS, never below 11pt; support Dynamic Type at every size and Bold Text. Keep contrast strong in light and dark appearances, and use semantic colors (label, secondaryLabel, systemBackground) instead of hardcoded values.\n\nDeference: let content fill the screen and keep chrome quiet. Use standard navigation, toolbars, sidebars, and translucency only where it aids context; test vibrancy against busy content. Avoid a custom control when a platform control already communicates the interaction.\n\nDepth: use layers, sheets, and transitions to show where the user is and how to get back. Present focused tasks in sheets, destructive choices in action sheets or alerts, and keep animation purposeful. Honor Reduce Motion, Increase Contrast, and Reduce Transparency.\n\nFollow platform conventions. On iOS use a tab bar with 2-5 tabs, large titles, swipe-back, and 44x44pt targets inside safe areas. On macOS use the menu bar, keyboard shortcuts, resizable windows, and toolbars. Never make iOS look like macOS or the reverse.\n\nDo: label icons for VoiceOver, respect safe areas, and give each screen one clear purpose.\nDon't: hide navigation, shrink tap targets, or animate without a reason.",
+      "image": "designs/skills/apple-hig.png"
+    },
+    {
+      "id": "nielsen-heuristics",
+      "name": "Nielsen's 10 Heuristics",
+      "kind": "Usability",
+      "description": "Audit any flow against Nielsen's ten usability heuristics and fix the highest-severity violations first.",
+      "source": "https://www.nngroup.com/articles/ten-usability-heuristics/",
+      "credit": "Jakob Nielsen, Nielsen Norman Group",
+      "body": "Run every screen against the ten heuristics and log violations with a severity from 0 to 4.\n\n1. Visibility of system status: acknowledge input within 100ms, show a spinner after 1s, and show progress with an estimate after 10s.\n2. Match the real world: use users' words and familiar order, not internal jargon or codes.\n3. User control: provide undo, cancel, back, and a way out of every flow; never trap users in a modal.\n4. Consistency: one label per action everywhere; reuse patterns and platform conventions.\n5. Error prevention: constrain inputs, offer smart defaults, confirm destructive actions, and disable invalid submits with a reason.\n6. Recognition over recall: show options, recent items, and context instead of requiring memory.\n7. Flexibility and efficiency: add shortcuts, bulk actions, and sensible defaults for experts without slowing novices.\n8. Minimalist design: remove content that does not support the task; keep one primary action per view.\n9. Error recovery: state what happened in plain language, preserve entered data, and give a concrete fix.\n10. Help and documentation: make docs searchable and task-focused, and place contextual help at the point of need.\n\nCheck: can a first-time user finish the core task unaided? Is every error recoverable? Fix severity 3-4 issues before shipping and note the rest.",
+      "image": "designs/skills/nielsen-heuristics.png"
+    },
+    {
+      "id": "wcag-contrast",
+      "name": "WCAG 2.2 Contrast",
+      "kind": "Accessibility",
+      "description": "Meet WCAG 2.2 contrast, focus, target-size, reflow, and form rules, with the exact ratios to check.",
+      "source": "https://www.w3.org/WAI/WCAG22/quickref/",
+      "credit": "W3C Web Accessibility Initiative (WAI)",
+      "body": "Check contrast and interaction before calling a UI accessible.\n\nContrast: body text needs 4.5:1; large text (at least 24px, or 18.66px bold) needs 3:1; icons, input borders, focus rings, and other meaningful UI need 3:1 against adjacent colors (1.4.11). Logos and decorative images are exempt; placeholder text is not. Test light and dark themes separately.\n\nNever use color alone to convey state, errors, or links (1.4.1). Give links a non-color cue and at least 3:1 against surrounding text, plus visible hover and focus. Make focus visible with an outline of at least 2px at 3:1 that is never obscured (2.4.7, 2.4.11, 2.4.13). Target size: 24x24 CSS px minimum, or enough spacing (2.5.8); 44x44 is safer.\n\nSupport text spacing (line-height 1.5, paragraph 2x, letter 0.12em, word 0.16em) without clipping (1.4.12), 200% zoom, and 320px reflow without horizontal scroll (1.4.4, 1.4.10). Respect prefers-reduced-motion, and never flash more than 3 times per second.\n\nForms: programmatic labels, autocomplete tokens (1.3.5), specific error messages with suggestions (3.3.1, 3.3.3), no redundant entry (3.3.7), and no cognitive-function tests for authentication (3.3.8).\n\nVerify with a contrast calculator, a keyboard-only pass, and a screen reader.",
+      "image": "designs/skills/wcag-contrast.png"
+    },
+    {
+      "id": "design-tokens",
+      "name": "W3C Design Tokens",
+      "kind": "Tokens",
+      "description": "Define and review design tokens in the W3C DTCG format, with types, aliases, and a three-tier naming model.",
+      "source": "https://tr.designtokens.org/format/",
+      "credit": "W3C Design Tokens Community Group",
+      "body": "Model tokens as name/value pairs in DTCG JSON. A token has $value and $type; a group nests tokens and may carry its own $type, $description, and $root. Names are case-sensitive, must not start with $, and should read as paths: color.text.primary, space.md, radius.card.\n\nUse the standard types: color, dimension, fontFamily, fontWeight, duration, cubicBezier, number, strokeStyle, border, transition, shadow, gradient, typography. Write dimension as { \"value\": 16, \"unit\": \"px\" }, duration in ms, cubicBezier as four numbers, and shadow or typography as composite objects. Colors may be hex or { colorSpace, components, alpha, hex } so wide-gamut values survive.\n\nBuild three tiers: primitive (color.blue.600), semantic (color.action.primary), component (button.background). Point semantics at primitives with aliases like \"{color.blue.600}\", and let themes swap alias targets instead of duplicating values. Every alias must resolve, and no alias may form a cycle.\n\nDo: choose semantic names over value names, ship light and dark files from the same schema, document intent in $description, and validate JSON in CI.\nDon't: encode units in names (space-16px), mix px and rem for one role, put raw hex in component code, or rename tokens without a migration.",
+      "image": "designs/skills/design-tokens.png"
+    }
+  ]
+}

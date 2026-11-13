@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings</title>
+<link rel="stylesheet" href="base.css">
+<link rel="stylesheet" href="settings.css">
+</head>
+<body>
+  <div class="modal-card" role="dialog" aria-label="Settings">
+    <div class="modal-top">
+      <div class="tabs" role="tablist" aria-label="Settings">
+        <span class="tab-glow" aria-hidden="true"></span>
+        <button type="button" class="tab" role="tab" id="tab-general" data-tab="general" aria-controls="panel-general" aria-selected="true">General</button>
+        <button type="button" class="tab" role="tab" id="tab-providers" data-tab="providers" aria-controls="panel-providers" aria-selected="false" tabindex="-1">Model Providers</button>
+        <button type="button" class="tab" role="tab" id="tab-subagents" data-tab="subagents" aria-controls="panel-subagents" aria-selected="false" tabindex="-1">Subagent use</button>
+        <button type="button" class="tab" role="tab" id="tab-managers" data-tab="managers" aria-controls="panel-managers" aria-selected="false" tabindex="-1">Managers</button>
+      </div>
+      <button type="button" class="modal-x" data-close aria-label="Close"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M3 3l6 6M9 3l-6 6"/></svg></button>
+    </div>
+    <div class="tab-panels">
+      <section class="tab-panel" id="panel-general" role="tabpanel" aria-labelledby="tab-general" data-panel="general" data-on>
+        <div class="set-row"><span class="set-name">Theme</span><div class="seg" role="radiogroup" aria-label="Theme" data-key="zenith-theme"><span class="seg-glow"></span><button type="button" role="radio" data-v="dark">Dark</button><button type="button" role="radio" data-v="light">Light</button></div></div>
+        <div class="set-row"><span class="set-name">Access</span><div class="seg" role="radiogroup" aria-label="Access" data-key="zenith-access"><span class="seg-glow"></span><button type="button" role="radio" data-v="turbo">Turbo</button><button type="button" role="radio" data-v="ask">Ask</button></div></div>
+        <div class="set-row set-text"><label class="set-name" for="instructions">Custom instructions</label><textarea id="instructions" maxlength="8000" spellcheck="false"></textarea></div>
+        <div class="set-row"><span class="set-name">Version</span><span class="set-val" id="appVersion"></span></div>
+      </section>
+      <section class="tab-panel" id="panel-providers" role="tabpanel" aria-labelledby="tab-providers" data-panel="providers">
+        <div class="grp">
+          <button type="button" class="grp-head" aria-expanded="false" aria-controls="apiList"><span>API model providers</span><svg class="chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg></button>
+          <div class="grp-body" id="apiList"><div class="grp-inner">
+            <div class="prov-search" id="provSearchWrap"><input id="provSearch" type="search" placeholder="Search providers" aria-label="Search providers" autocomplete="off" spellcheck="false"></div>
+            <div class="prov-list" id="provList"></div>
+            <div class="prov-none" id="provNone" hidden>No provider with that name</div>
+          </div></div>
+        </div>
+        <div class="grp">
+          <button type="button" class="grp-head" aria-expanded="false" aria-controls="decisionList"><span>Decision model</span><svg class="chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg></button>
+          <div class="grp-body" id="decisionList"><div class="grp-inner">
+            <div class="prov" data-id="typesafe" data-state="off">
+              <div class="prov-row"><i class="prov-dot" aria-hidden="true"></i><span class="prov-name">TypeSafe Jev</span><span class="prov-tag">Decisions</span><button type="button" class="prov-act" aria-expanded="false" aria-label="Connect TypeSafe Jev"><span class="pa pa-connect">Connect</span><span class="pa pa-on">Connected</span><span class="pa pa-off">Disconnect</span></button></div>
+              <div class="prov-form"><div class="prov-form-in"><div class="prov-field"><input type="password" class="prov-key" aria-label="TypeSafe API key" autocomplete="off" spellcheck="false" maxlength="512"><button type="button" class="prov-go" aria-label="Connect TypeSafe Jev"><svg class="go-arrow" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6h7M6.5 3l3 3-3 3"/></svg><i class="go-spin" aria-hidden="true"></i></button></div></div></div>
+              <div class="prov-use"><span>Agents may ask it</span><button type="button" class="sw" id="decisionUse" role="switch" aria-checked="false" aria-label="Let agents use the decision model"><i aria-hidden="true"></i></button></div>
+            </div>
+          </div></div>
+        </div>
+        <div class="grp">
+          <button type="button" class="grp-head" aria-expanded="false" aria-controls="subList"><span>Subscription connections</span><svg class="chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg></button>
+          <div class="grp-body" id="subList"><div class="grp-inner">
+            <div class="cli" data-id="claude-code" data-state="off">
+              <div class="prov-row"><i class="prov-dot" aria-hidden="true"></i><span class="prov-name">Claude Code CLI</span><span class="cli-ver"></span><button type="button" class="cli-act" aria-label="Connect Claude Code CLI"><span class="pa ca-connect">Connect</span><span class="pa ca-update">Update</span><i class="go-spin" aria-hidden="true"></i></button></div>
+            </div>
+            <div class="cli" data-id="codex" data-state="off">
+              <div class="prov-row"><i class="prov-dot" aria-hidden="true"></i><span class="prov-name">Codex CLI</span><span class="cli-ver"></span><button type="button" class="cli-act" aria-label="Connect Codex CLI"><span class="pa ca-connect">Connect</span><span class="pa ca-update">Update</span><i class="go-spin" aria-hidden="true"></i></button></div>
+            </div>
+          </div></div>
+        </div>
+      </section>
+      <section class="tab-panel" id="panel-subagents" role="tabpanel" aria-labelledby="tab-subagents" data-panel="subagents"><div class="sa"><nav class="st" id="saTree" aria-label="Models"></nav><div class="sa-pane" id="saPane">
+          <div class="tier" data-level="high"><div class="tier-head"><span class="tier-name">High intelligence</span><span class="tag"></span></div><div class="tier-drop" role="list" aria-label="High intelligence"></div></div>
+          <div class="tier" data-level="medium"><div class="tier-head"><span class="tier-name">Medium intelligence</span><span class="tag"></span></div><div class="tier-drop" role="list" aria-label="Medium intelligence"></div></div>
+          <div class="tier" data-level="low"><div class="tier-head"><span class="tier-name">Low intelligence</span><span class="tag"></span></div><div class="tier-drop" role="list" aria-label="Low intelligence"></div></div>
+          <div class="tier tier-notes"><label class="tier-head" for="saNotes"><span class="tier-name">Custom instructions</span></label><textarea id="saNotes" maxlength="4000" spellcheck="false"></textarea></div>
+        </div></div></section>
+      <section class="tab-panel" id="panel-managers" role="tabpanel" aria-labelledby="tab-managers" data-panel="managers">
+        <div class="mg" id="mgList"></div>
+        <div class="mg-foot"><span class="set-name">Own presets and skills</span><button type="button" class="mg-open" id="mgOpen">Open folder</button></div>
+      </section>
+    </div>
+  </div>
+<script src="settings.js"></script>
+</body>
+</html>

@@ -1,0 +1,143 @@
+'use strict';
+
+// One MCP server over stdio: newline-delimited JSON-RPC 2.0, as the MCP spec defines it.
+// Nothing here is specific to rea; any server that speaks the protocol can be driven.
+
+const { spawn } = require('node:child_process');
+
+const PROTOCOL_VERSION = '2025-06-18';
+const MAX_LINE = 4 * 1024 * 1024;
+
+function killTree(child) {
+  if (!child || child.killed) return;
+  try {
+    if (process.platform === 'win32' && child.pid) {
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    } else {
+      child.kill('SIGTERM');
+    }
+  } catch (e) { /* best effort */ }
+}
+
+class McpClient {
+  constructor(options) {
+    this.name = options.name || 'mcp';
+    this.command = options.command;
+    this.args = Array.isArray(options.args) ? options.args : [];
+    this.env = options.env || {};
+    this.cwd = options.cwd;
+    this.child = null;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.buffer = '';
+    this.stderr = '';
+    this.closed = false;
+    this.serverInfo = null;
+    this.protocolVersion = '';
+    this.instructions = '';
+    this.capabilities = {};
+  }
+
+  start(timeoutMs = 30000) {
+    if (this.child) return Promise.resolve(this);
+    return new Promise((resolve, reject) => {
+      const child = spawn(this.command, this.args, {
+        cwd: this.cwd, env: { ...process.env, ...this.env }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: false,
+      });
+      this.child = child;
+      const fail = (error) => { if (!this.closed) { this.closed = true; killTree(child); reject(error); } };
+      child.on('error', (e) => fail(new Error('MCP server "' + this.name + '" could not start: ' + e.message)));
+      child.on('exit', (code, signal) => {
+        const reason = 'MCP server "' + this.name + '" stopped (' + (signal || 'exit ' + code) + ')' + (this.stderr ? ': ' + this.stderr.slice(-300) : '');
+        for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error(reason)); }
+        this.pending.clear();
+        if (!this.closed) { this.closed = true; reject(new Error(reason)); }
+      });
+      child.stdout.on('data', (chunk) => this._data(chunk));
+      child.stderr.on('data', (chunk) => { this.stderr = (this.stderr + chunk.toString()).slice(-4000); });
+      child.stdin.on('error', () => {});
+
+      this.request('initialize', {
+        protocolVersion: PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: { name: 'Zenith', version: require('../package.json').version },
+      }, timeoutMs).then((result) => {
+        this.serverInfo = result && result.serverInfo ? result.serverInfo : null;
+        this.protocolVersion = (result && result.protocolVersion) || PROTOCOL_VERSION;
+        this.instructions = result && typeof result.instructions === 'string' ? result.instructions : '';
+        this.capabilities = (result && result.capabilities) || {};
+        this._write({ jsonrpc: '2.0', method: 'notifications/initialized' });
+        resolve(this);
+      }).catch(fail);
+    });
+  }
+
+  _data(chunk) {
+    this.buffer += chunk.toString();
+    if (this.buffer.length > MAX_LINE) { this.buffer = ''; return; }
+    let index;
+    while ((index = this.buffer.indexOf('\n')) >= 0) {
+      const line = this.buffer.slice(0, index).trim();
+      this.buffer = this.buffer.slice(index + 1);
+      if (!line) continue;
+      let message;
+      try { message = JSON.parse(line); } catch (e) { continue; }
+      if (message && message.id !== undefined && this.pending.has(message.id)) {
+        const entry = this.pending.get(message.id);
+        this.pending.delete(message.id);
+        clearTimeout(entry.timer);
+        if (message.error) entry.reject(new Error(message.error.message || ('MCP error ' + message.error.code)));
+        else entry.resolve(message.result);
+      }
+    }
+  }
+
+  _write(message) {
+    if (!this.child || this.closed) throw new Error('MCP server "' + this.name + '" is not running.');
+    this.child.stdin.write(JSON.stringify(message) + '\n');
+  }
+
+  request(method, params, timeoutMs = 60000) {
+    return new Promise((resolve, reject) => {
+      const id = this.nextId++;
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('MCP request "' + method + '" timed out.')); }, Math.max(1000, timeoutMs));
+      this.pending.set(id, { resolve, reject, timer });
+      try { this._write({ jsonrpc: '2.0', id, method, params: params || {} }); }
+      catch (e) { clearTimeout(timer); this.pending.delete(id); reject(e); }
+    });
+  }
+
+  async listTools(timeoutMs = 60000) {
+    const tools = [];
+    let cursor;
+    for (let page = 0; page < 50; page++) {
+      const result = await this.request('tools/list', cursor ? { cursor } : {}, timeoutMs);
+      const batch = result && Array.isArray(result.tools) ? result.tools : [];
+      for (const tool of batch) {
+        if (tool && typeof tool.name === 'string' && tool.name) tools.push({
+          name: tool.name,
+          description: typeof tool.description === 'string' ? tool.description : '',
+          inputSchema: tool.inputSchema && typeof tool.inputSchema === 'object' ? tool.inputSchema : { type: 'object', properties: {} },
+        });
+      }
+      cursor = result && typeof result.nextCursor === 'string' ? result.nextCursor : '';
+      if (!cursor) break;
+    }
+    return tools;
+  }
+
+  callTool(name, args, timeoutMs = 300000) {
+    return this.request('tools/call', { name, arguments: args && typeof args === 'object' ? args : {} }, timeoutMs);
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error('MCP server closed.')); }
+    this.pending.clear();
+    killTree(this.child);
+    this.child = null;
+  }
+}
+
+module.exports = { McpClient, PROTOCOL_VERSION };

@@ -1,0 +1,52 @@
+@font-face { font-family: "DM Sans"; src: url("fonts/DMSans-Variable.woff2") format("woff2"); font-weight: 100 1000; }
+@font-face { font-family: "IBM Plex Mono"; src: url("fonts/IBMPlexMono-400.woff2") format("woff2"); font-weight: 400; }
+@font-face { font-family: "IBM Plex Mono"; src: url("fonts/IBMPlexMono-500.woff2") format("woff2"); font-weight: 500; }
+
+/* dark (default) */
+:root {
+  --bg: #070707; --bg-raise: #0c0c0c; --bg-hover: #121212; --bg-sel: #1a1a1a;
+  --pane: #101010; --surface: #1a1a1a; --raised: #171717; --bubble: #1e1e1e; --menu: #1a1a1a;
+  --line: #1c1c1c; --line-2: #2e2e2e; --line-3: #5a5a5a;
+  --ink: #f4f4f4; --fg-2: #a6a6a6; --fg-3: #707070; --fg-4: #3f3f3f;
+  --cmd: #79adff;
+  --dotgrid: #161616;
+  --shadow: 0 12px 32px -12px rgba(0,0,0,.8);
+  --f-sans: "DM Sans", "Segoe UI", system-ui, sans-serif;
+  --f-mono: "IBM Plex Mono", "Cascadia Mono", Consolas, monospace;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #ffffff; --bg-raise: #f7f7f7; --bg-hover: #f2f2f2; --bg-sel: #ebebeb;
+    --pane: #f4f4f4; --surface: #ffffff; --raised: #ffffff; --bubble: #e8e8e8; --menu: #ffffff;
+    --line: #ececec; --line-2: #dcdcdc; --line-3: #9a9a9a;
+    --ink: #0a0a0a; --fg-2: #4d4d4d; --fg-3: #8a8a8a; --fg-4: #c4c4c4;
+    --cmd: #1f5fce;
+    --dotgrid: #e6e6e6;
+    --shadow: 0 12px 32px -14px rgba(0,0,0,.18);
+    color-scheme: light;
+  }
+}
+:root[data-theme="light"] {
+  --bg: #ffffff; --bg-raise: #f7f7f7; --bg-hover: #f2f2f2; --bg-sel: #ebebeb;
+  --pane: #f4f4f4; --surface: #ffffff; --raised: #ffffff; --bubble: #e8e8e8; --menu: #ffffff;
+  --line: #ececec; --line-2: #dcdcdc; --line-3: #9a9a9a;
+  --ink: #0a0a0a; --fg-2: #4d4d4d; --fg-3: #8a8a8a; --fg-4: #c4c4c4;
+  --cmd: #1f5fce;
+  --dotgrid: #e6e6e6;
+  --shadow: 0 12px 32px -14px rgba(0,0,0,.18);
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body {
+  background: var(--bg); color: var(--ink); font: 400 14px/22px var(--f-sans);
+  overflow: hidden; -webkit-font-smoothing: antialiased;
+  transition: background 200ms, color 200ms;
+}
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+::selection { background: var(--ink); color: var(--bg); }
+:focus-visible { outline: 1px solid var(--ink); outline-offset: 2px; }

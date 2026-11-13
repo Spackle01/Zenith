@@ -1,0 +1,254 @@
+# Brains
+
+A project keeps its knowledge in **brains**: Obsidian-style vaults, plain folders of Markdown notes
+joined by `[[links]]`. A project can have several, one per subject. Every agent of the project reads and
+writes them while **Brain mode** is on, and the user watches them grow as a graph in the middle of the
+window.
+
+Open any brain folder as a vault in Obsidian and it works: frontmatter, `[[wiki links]]`, `.md` files,
+nothing else.
+
+## Projects
+
+A project is a folder plus the name the user gave it. The list lives in `projects.json` in the app's data
+folder (`app/projects.cjs`); one project is active, and its folder is the workspace the agents work in.
+
+- **New Folder** (top left) asks for a name. The folder is made under `Documents/Zenith Projects/<name>`
+  (override with the `ZENITH_PROJECTS_DIR` environment variable). The small folder button next to Create
+  picks an existing folder instead, and the name typed so far becomes its project name.
+- A workspace chosen in an older version becomes the first project the first time the list is read.
+- Double-click a project's name to rename it. The cross on hover takes it off the list; its folder stays.
+
+## Where a brain lives
+
+```
+<project>/Brains/<brain>/
+  Home.md               the map: what this brain is for, and a line for every note
+  Project/…             folders group notes by kind
+  Decisions/…
+  How-to/…
+  Gotchas/…
+  Concepts/…
+  Sources/…
+```
+
+A new brain starts with `Home.md` only. A project with the old single vault (`<project>/Brain/`) gets it
+back as the brain **Main** the first time it is looked at; nothing is overwritten.
+
+## The left column
+
+The Brain button opens a tree like the one in Settings > Subagent use: **Projects**, each project with its
+brains below it, and a plus at the end of every project.
+
+- Click a brain to open it. Clicking a brain of another project also makes that project the active one,
+  so the agents work where the brain is. The line to the selected brain lights up as one trail.
+- The plus makes a brain right there: type a name and press Enter (Enter on an empty field makes
+  "Untitled brain").
+- Hold a brain and drag it onto another project to move it there, notes and links untouched.
+- Double-click a brain to rename it. On hover a brain shows two small buttons: a folder, which opens the
+  brain's folder in the file explorer with its notes showing, and a cross, which sends the brain to the
+  recycle bin (it asks twice).
+- The count at the right edge and the two buttons share one slot, so names never run under them.
+
+## The middle: the graph
+
+While the Brain button is on, the swarm steps aside and the selected brain is drawn in the shapes of
+Obsidian's graph view (`Graph` in `app/renderer/brain.js`), into the same stage canvas as the swarm so it
+sits under the chat the same way. Click a dot to open the note, drag a dot to move it, drag the
+background to pan, scroll to zoom, double-click the background to fit. A faint dot is a link to a note
+that does not exist yet; clicking it makes the note.
+
+The numbers are Obsidian's, read from the installed app: dots are `max(8, min(3·√(links+1), 30))` wide and
+scale with `√zoom`; labels fade in with `log2(zoom)`; the hovered dot and its neighbours stay bright and
+the rest drop to 20 %; zoom is `1.5^(-wheel/120)`, eased; forces are d3's (centre 0.1, link distance 250,
+repulsion −1000, collision radius 60, velocity decay 0.6, alpha cooling over 300 ticks).
+
+The gear (top left of the graph) holds the same four panels as Obsidian:
+
+| panel | controls |
+| --- | --- |
+| Filters | search (`path:`, `file:`, `tag:`, words, `-` to exclude), Orphans, Existing files only, Local graph with Depth |
+| Groups | colour a dot by a search, e.g. `path:Decisions`; first matching group wins |
+| Display | **3D**, Arrows, Text fade threshold, Node size, Link thickness, Animate (the vault builds up in order of creation) |
+| Forces | Center force, Repel force, Link force, Link distance |
+
+The settings are kept in the browser's storage (`zenith-brain-graph`); the reset icon restores the defaults.
+A note's own colour (`color:` in its frontmatter) tints its dot when no group matches.
+
+## 3D
+
+The **3D** switch in Display turns the whole brain into a cloud in space. It is the same picture, not another
+one: the dots get a depth, the picture tilts and the perspective grows in, and switching it off flattens the
+brain out again (the setting is kept like the others).
+
+- **The left button works as it always did**: drag a dot to move it (in the plane of the screen, at its own
+  depth), drag the background to move the picture, scroll to zoom, double-click the background to fit (in 3D
+  that also puts the tilt back).
+- **The right button turns the brain**: hold it and drag, and the brain turns about its middle like a ball in
+  the hand; let go while it is moving and it keeps turning and slows down. A drag to the right brings the front
+  of the ball to the right, a drag down brings it down.
+- The forces are the same ones in three axes (centre, links, repulsion, collision). Far dots are smaller and
+  dimmer, near ones larger; links and dots are drawn from the far to the near; a small highlight makes a dot a
+  ball. Labels are the same, only the nearest few dozen are drawn.
+- It stays smooth: no allocation per dot per frame, colours are strings made once, the far-to-near order is only
+  worked out again while something moves. A 780-note brain (the most a vault holds) draws in 1 to 2 ms a frame
+  and keeps 60 frames a second while it is turned.
+
+## Groups
+
+A group colours every note a search matches (`path:Decisions/`, `tag:#x`, plain words, `-` to exclude).
+The groups of a brain are kept **in the vault**, in `<brain>/.zenith/graph.json`, so the agents that build the
+vault and the user who reads its graph share one set of colours:
+
+- Every top-level folder becomes a group, with the next free colour, the moment its first note is written
+  (and for a vault met for the first time, one per folder that holds notes). A folder the user took off the
+  list stays off.
+- `brain_group` lets an agent choose colours that mean something (green for Decisions, red for Gotchas) or colour
+  a sub-folder; a nested folder is placed before its parent because the first match wins.
+- The Groups panel of the graph shows the same list; changing a colour, a search or removing a group there
+  writes the file, and an agent's change shows up in the panel.
+- A note at the root belongs to no group, and `brain_write` says so; the digest lists each brain's groups with
+  their colours so agents keep to them.
+
+## A note
+
+```markdown
+---
+title: Refresh tokens rotate on use
+summary: A refresh token dies after one use.
+updated: 2026-11-12
+---
+
+A refresh token dies after one use, so a stolen one stops working.
+
+- part of [[Auth]]
+- uses [[Session service]]
+```
+
+- **The file name is the title**, as in Obsidian: `Decisions/Refresh tokens rotate on use.md`, linked as
+  `[[Refresh tokens rotate on use]]`. Links also resolve by path and by the `title` key.
+- `summary` is one line for search and for the index. `updated` is written on every save. `color` is one of
+  `red orange yellow green cyan blue purple pink`. `tags` are read and kept but never required. Unknown
+  keys are preserved.
+- Typed relation lines (`- part of [[…]]`, `- uses [[…]]`, `- supersedes [[…]]`) keep the graph readable.
+
+## The note window
+
+A click on a dot opens the note in **a real window of the desktop**, not a panel inside the app: it has its own
+taskbar entry, it stays open when the main window is minimized, and several can be open side by side.
+
+- **The layout is the app's own**, with its colours and nothing drawn between the parts: the frame and the left
+  column are the app's background, the note sits on a card in the pane colour with the same rounded corner, the
+  buttons of the title bar are the app's (`.winctl`). The title bar holds a dot with the note's colour, the colour
+  picker, delete (it asks twice) and minimize / maximize / close. A narrow window (under 640 px) is the note alone.
+- **The left column is the files of this brain**, in the tree of the Brain pane (same rows, elbows and trail to the
+  open note): the notes of the top level, then a section per folder with its number of notes and the colour of
+  its group, folders inside folders as rows with their own branch. A click opens a note in the same window, the
+  line of the open note lights up from the top, a "+" at the end of every folder asks for a name and makes the
+  note there. Folders you fold stay folded (per brain).
+- **The note is always editable and always looks read** (Obsidian's live preview). The text is split into blocks
+  (`ZMD.split` in `md.js`, the same blocks that are drawn): the block with the caret shows its Markdown, every
+  other block shows as it reads. A click puts the caret where you clicked, arrow keys move from block to block,
+  Backspace and Delete at the edge of a block join it to its neighbour, Enter keeps going in a list or a
+  paragraph (an empty item leaves the list). A click on a link follows it, on a task's box ticks it, on the
+  empty space below the text goes to its end; Escape leaves the block, and Escape with nothing open closes the
+  window. Ctrl+B, Ctrl+I, Ctrl+K and the tools in the footer format the block; Ctrl+Z / Ctrl+Y undo and redo
+  across blocks and keep the caret.
+- It saves by itself (Ctrl+S saves now) and closing the window in any way saves what is unsaved first. A note an
+  agent changes meanwhile shows without closing the window and the caret stays in its text; what you are typing
+  is never replaced.
+- A note already open is brought forward (and un-minimized) instead of opening twice. Links and backlinks inside
+  a note open in the same window; the dot of the note whose window has the focus is tinted in the graph.
+- A note window keeps **its own project and brain**, whatever the main window shows afterwards. It closes when
+  its brain is renamed, moved or removed, or its project is taken off the list, and when the main window closes.
+  The size and place of the last window are remembered (`note-window.json` in the app's data folder), and a new
+  window opens a little to the side of it. The theme follows the main window.
+
+**Reading** follows Obsidian's own typography, read from the installed app (a 700 px column, 16 px on a 1.5
+line, headings at 1.618 / 1.462 / 1.318 / 1.188 / 1.076 / 1 em, a 2 px quote rule, pill tags, callouts tinted
+at 10 %) in Zenith's colours: the app's surface and ink and one purple accent. It shows the inline title, a
+Properties block (summary, tags, colour, updated), callouts (`> [!warning] Title`, foldable with `+` / `-`,
+fifteen types with their icons), `==highlights==`, `#tags`, task lists, tables, code, `[[Note|alias]]`,
+`[[Note#Heading]]` and `![[Note]]` embeds (the note's text shows in place), and hides `%%comments%%` and
+`^block-ids`. A link to a note that does not exist yet is dashed; clicking it makes the note.
+
+**The block being typed in** is the Markdown source in the same place, size and spacing as the block reads, with
+the markers dimmed and links, tags and list markers in the accent, code in its colours. Weight and size follow
+the kind of block (a heading's source is as large as the heading) and never change inside a line, so the caret
+and the selection stay exactly on the text. An empty line right below a paragraph, list, quote or table belongs
+to it while the caret is on it, so Enter never makes the page jump.
+
+## Rules the tools enforce
+
+- **Short.** A note is capped at 140 lines / 6000 characters; `brain_write` refuses a longer one and says to
+  split it. The skills ask for 60 lines. Index notes (`Home.md`, `Index.md`) are maps and may reach 400 lines.
+- **Connected.** A note nothing links to is listed in the nearest `Index.md` above it, else `Home.md`, under a
+  `## Folder` heading, with its summary. The answer of `brain_write` names `[[links]]` that point at nothing.
+- **Inside the vault.** Paths are relative; `..`, hidden folders and the characters Windows forbids are refused.
+- **Update, do not duplicate.** Search first; write the existing path. `append: true` adds to a log or table.
+- **No secrets.** Keys, tokens, personal data and transcripts do not belong in a brain; the skills say so.
+- **Plain files.** UTF-8 Markdown, one file per note, no database or index file. Git-friendly.
+
+## Tools (Brain mode only)
+
+| tool | does |
+| --- | --- |
+| `brain_search` | Words over **every brain of the project**, or one (`brain`); returns brain, path, title, snippet. |
+| `brain_read` | One note in full; the brain is found if not named (selected one first, then the others). |
+| `brain_list` | The brains, and the notes of one (or of the selected one) with summaries. |
+| `brain_write` | One short note; `brain` names the brain (default: the selected one); `append` adds. |
+| `brain_new` | A new brain with a Home note. |
+| `brain_group` | Colours a folder of a brain (a group), or takes the group off. |
+
+Plan mode gets the three reading tools. Every role (lead, manager, worker) gets the same tools and rules.
+
+## What the agents are told
+
+`app/harness/brain-prompt.cjs` gives every agent short rules that name the **moments** to act, because a vague
+"check the vault" is the instruction that gets skipped:
+
+- **Read first** when the task arrives, before changing an area not yet touched in the job, before deciding,
+  before asking the user, and when an error repeats; say which notes were used, or "nothing recorded".
+- **Write as you work**, in the same step: a decision and why, a verified fact, a command that worked, a
+  surprise that cost time, a source that settled a question, how a part is built.
+- **Name and link like Obsidian**, and fix the dead links the tool reports.
+- **Build in groups**: every note in a folder, one folder per kind, each folder a coloured group.
+- A digest lists the project's brains, which is selected, their folders and latest notes.
+
+The lead and managers also get four skills in full (`app/harness/skills/`, shown in the manager library only
+while Brain mode is on); a worker gets the rules:
+
+- `brain-start`: when to make a brain, what to seed it with.
+- `brain-notes`: one idea per note, the file name as the claim, relation lines, the shape of each kind.
+- `brain-links`: folders, Home, hub notes, no orphans, no dead links.
+- `brain-keep`: the triggers, the lint pass (contradictions, duplicates, missing pages, stale claims), what never goes in.
+
+Their sources are named in each skill's header: Karpathy's "LLM Wiki" idea file, kepano's `obsidian-skills`,
+`obsidian-mind`, `claude-obsidian` and Basic Memory.
+
+### The checkpoint
+
+A turn in Brain mode that did real work (four or more tool calls) and wrote nothing to a brain gets one more
+step before it ends: a reminder to write down what a later agent should not rediscover. A short turn is left
+alone. (`BRAIN_CHECKPOINT` in `app/chat.cjs`.)
+
+## Brain mode
+
+Brain mode is the switch under Subagents and Agent in the work-mode menu. It is a preference, not a mode of
+its own: turning it on from the menu opens the Brain pane. The next message carries `brain: true`; the harness
+adds the brain tools to lead, managers and workers, and the rules to their prompts. A job that is already
+running keeps the tools it started with. The state is kept in `localStorage` (`zenith-brain`).
+
+## Code
+
+- `app/projects.cjs`: the project list, the active project, the selected brain per project.
+- `app/brain.cjs`: the vaults: names, notes, links, search, digest, index, graph, move.
+- `app/harness/brain-tools.cjs`, `app/harness/brain-prompt.cjs`: the five tools, the rules.
+- `app/renderer/brain.js`: the tree, the New Folder popover, the graph and its panel.
+- `app/renderer/note.html`, `note-window.js`, `note-window.css`: the page inside a note window: the files tree, the live editor (blocks that read, the block with the caret as source), the formatting tools. The tree's styles are the Brain pane's (`.bt-*` in `styles.css`).
+- `app/renderer/md.js`: `ZMD.split(text)` gives the blocks `ZMD.render` draws, as ranges of the text.
+- `app/main.cjs` (section "Notes"): makes and tracks the note windows; `note:*` IPC works on the window's own project and brain (`brain.inProject`).
+- `app/renderer/md.js`: the Markdown renderer; `{ obsidian: true }` turns on callouts, marks, tags, comments, block ids.
+- `app/main.cjs`: `projects:*`, `brains:*` and `brain:*` IPC, `brain:changed` / `projects:changed` broadcasts.
+- `test/brain.test.cjs`: vaults, groups and projects without Electron. `test/markdown-obsidian.test.cjs`: the reading view's syntax. Section **Q** of `test/harness.test.cjs`: tools,
+  prompts, a subagent writing a brain, the checkpoint, Brain mode off.

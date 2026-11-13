@@ -1,0 +1,579 @@
+'use strict';
+
+// One model turn, for the main chat and for subagents alike. API providers run their own tool loop
+// here (OpenAI-style function calling); the subscription CLIs run theirs internally and reach
+// Zenith's tools through a tiny MCP server (harness/mcp-bridge.cjs) that calls back over a local,
+// token-protected HTTP endpoint.
+//
+// What keeps a turn fast and alive:
+// - History stays whole (and the provider's prompt cache warm) until it is really large; then the old
+//   tool traffic is compacted in one go instead of a little every round.
+// - A request that stops answering is cut off and retried; a stream that breaks is replayed.
+// - A CLI agent keeps its session: a later turn resumes it with only the new message, so it still
+//   knows every file it read and every step it took.
+
+const { app, net } = require('electron');
+const { spawn } = require('node:child_process');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const providers = require('./providers.cjs');
+const wires = require('./wires.cjs');
+const clis = require('./clis.cjs');
+const plugins = require('./plugins.cjs');
+
+const WIN = process.platform === 'win32';
+const MAX_ROUNDS = 160;         // tool rounds per API turn (long builds take many)
+const TOOL_TIMEOUT_S = 1900;    // a wait may block up to 30 min
+const envList = (v) => String(v || '').split(',').map(Number).filter((n) => n > 0);
+const RETRIES = envList(process.env.ZENITH_RETRIES).length ? envList(process.env.ZENITH_RETRIES) : [1500, 4000, 10000];   // backoff for transient provider errors
+const TRANSIENT = new Set([408, 409, 425, 429, 500, 502, 503, 504, 529]);
+const RETRYABLE_RE = /overload|rate.?limit|too many requests|temporar|try again|busy|capacity|timed? ?out|unavailable/i;
+const CONTEXT_RE = /context|maximum.{0,20}(length|tokens)|too (long|large|many tokens)|token limit|reduce the length/i;
+const IDLE_MS = Number(process.env.ZENITH_IDLE_MS) || 300000;                // a request silent for this long is cut off and retried
+const CONTEXT_CHARS = Number(process.env.ZENITH_CONTEXT_CHARS) || 320000;    // history size at which old tool traffic is compacted
+const KEEP_TOOL_RESULTS = 8;    // newest tool results kept whole when compacting
+const OLD_RESULT_CHARS = 1200;
+const OLD_ARG_CHARS = 600;
+const CLI_IDLE_MS = Number(process.env.ZENITH_CLI_IDLE_MS) || 600000;        // a CLI with no output and no tool call running for this long is ended
+const LAST_ROUND = 'You have reached the step limit of this turn. Do not call any more tools: answer now with what is done, what is left, and the files you changed.';
+const CUT_OFF = 'Your output was cut off at the provider\'s length limit before this call was complete, so it was not carried out. Send it again in smaller pieces: for a long file, write the first part, then add the rest with write and append: true.';
+
+class Aborted extends Error { constructor() { super('Stopped.'); this.aborted = true; } }
+const fatal = (message) => Object.assign(new Error(message), { fatal: true });
+
+const sleep = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal && signal.aborted) return reject(new Aborted());
+  const t = setTimeout(() => { if (signal) signal.removeEventListener('abort', stop); resolve(); }, ms);
+  const stop = () => { clearTimeout(t); reject(new Aborted()); };
+  if (signal) signal.addEventListener('abort', stop, { once: true });
+});
+
+/* ---------- history ---------- */
+// Keep a long tool loop inside the context window. The history is left alone while it fits: an agent
+// keeps every file it read, and the unchanged prefix stays in the provider's prompt cache (changing an
+// old message every round, as trimming a little at a time does, throws that cache away each time).
+// Once the history is large, everything before the newest tool results is compacted in one go: long
+// tool outputs shrink to their head, and the file contents inside old write/edit calls to a stub.
+function sizeOf(msgs) {
+  let n = 0;
+  for (const m of msgs) {
+    if (typeof m.content === 'string') n += m.content.length;
+    if (typeof m.reasoning_content === 'string') n += m.reasoning_content.length;
+    if (Array.isArray(m.tool_calls)) for (const c of m.tool_calls) n += ((c.function && c.function.arguments) || '').length;
+  }
+  return n;
+}
+const TRIM_NOTE = '… [older tool output shortened to save context; run the tool again if you need it]';
+function shrinkArgs(c) {
+  const f = c.function || {};
+  if (typeof f.arguments !== 'string' || f.arguments.length <= OLD_ARG_CHARS * 2) return c;
+  let a; try { a = JSON.parse(f.arguments); } catch (e) { return c; }
+  if (!a || typeof a !== 'object') return c;
+  let changed = false;
+  for (const k of Object.keys(a)) {
+    if (typeof a[k] === 'string' && a[k].length > OLD_ARG_CHARS) { a[k] = a[k].slice(0, 200) + '… [' + a[k].length + ' characters; shortened to save context]'; changed = true; }
+  }
+  return changed ? { ...c, function: { ...f, arguments: JSON.stringify(a) } } : c;
+}
+function compact(msgs, force) {
+  if (!force && sizeOf(msgs) < CONTEXT_CHARS) return false;
+  const idx = [];
+  for (let i = 0; i < msgs.length; i++) if (msgs[i].role === 'tool') idx.push(i);
+  const keep = force ? Math.min(3, KEEP_TOOL_RESULTS) : KEEP_TOOL_RESULTS;
+  const until = idx.length > keep ? idx[idx.length - keep] : 0;      // everything before this index is old
+  let changed = false;
+  for (let i = 1; i < until; i++) {
+    const m = msgs[i];
+    if (m.role === 'tool' && typeof m.content === 'string' && m.content.length > OLD_RESULT_CHARS + TRIM_NOTE.length) {
+      msgs[i] = { ...m, content: m.content.slice(0, OLD_RESULT_CHARS) + TRIM_NOTE }; changed = true;
+    } else if (m.role === 'assistant' && (Array.isArray(m.tool_calls) || typeof m.reasoning_content === 'string')) {
+      const calls = Array.isArray(m.tool_calls) ? m.tool_calls.map(shrinkArgs) : null;
+      const reasoning = typeof m.reasoning_content === 'string' && m.reasoning_content.length > 400 ? m.reasoning_content.slice(0, 300) + '…' : m.reasoning_content;
+      if (reasoning !== m.reasoning_content || (calls && calls.some((c, k) => c !== m.tool_calls[k]))) {
+        const next = { ...m };
+        if (calls) next.tool_calls = calls;
+        if (reasoning !== undefined) next.reasoning_content = reasoning;
+        msgs[i] = next; changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+const workDir = () => {
+  const d = path.join(app.getPath('userData'), 'chat');
+  fs.mkdirSync(d, { recursive: true });
+  return d;
+};
+let fileSeq = 0;
+const tmpFile = (prefix, ext) => path.join(workDir(), prefix + '-' + process.pid + '-' + (++fileSeq) + ext);
+const short = (s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+
+// CLIs take one prompt: fold the conversation into a short transcript.
+function transcript(messages) {
+  const flat = messages.filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content);
+  const last = flat[flat.length - 1];
+  if (!last) return '';
+  if (flat.length === 1) return last.content;
+  const prior = flat.slice(0, -1).map((m) => (m.role === 'user' ? 'User: ' : 'Assistant: ') + m.content).join('\n\n');
+  return 'Conversation so far:\n\n' + prior + '\n\nLatest message:\n\n' + last.content;
+}
+
+function spawnCli(bin, args, env) {
+  let cmd = bin, argv = args;
+  const opts = { cwd: workDir(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...(env || {}) } };
+  if (WIN && /\.(cmd|bat)$/i.test(bin)) {
+    const q = (a) => (a === '' ? '""' : /[\s"&|<>^]/.test(a) ? '"' + a.replace(/"/g, '""') + '"' : a);
+    cmd = process.env.ComSpec || 'cmd.exe';
+    argv = ['/d', '/s', '/c', '"' + ['"' + bin + '"', ...args.map(q)].join(' ') + '"'];
+    opts.windowsVerbatimArguments = true;
+  }
+  return spawn(cmd, argv, opts);
+}
+
+function killTree(child) {
+  if (!child || child.exitCode !== null) return;
+  if (WIN) { try { spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }); } catch (e) {} }
+  else { try { child.kill('SIGTERM'); } catch (e) {} }
+}
+
+function lines(stream, onLine) {
+  let buf = '';
+  stream.setEncoding('utf8');
+  stream.on('data', (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (l) onLine(l); }
+  });
+  stream.on('end', () => { const l = buf.trim(); if (l) onLine(l); });
+}
+
+/* ---------- admission control ---------- */
+// A swarm is not faster than the provider it runs on. Every request asks the scheduler for a slot first
+// (app/scheduler.cjs), so that six agents do not turn into six streams against one key and a wall of
+// 429s. The slot is held only while a request is in flight, never while an agent waits or thinks.
+let sched = null;
+function setScheduler(s) { sched = s; }
+const providerOf = (o) => (o && o.model && o.model.provider) || 'unknown';
+// Tokens are estimated from characters: providers send usage in different shapes (and the CLIs send none),
+// and an estimate that is always there is worth more than an exact count that is sometimes missing.
+const estimate = (chars) => Math.ceil(Math.max(0, chars) / 4);
+
+/* ---------- tool bridge (for the CLIs) ---------- */
+let toolList = () => [];
+let toolCall = async () => ({ error: 'No tools.' });
+function setTools(list, call) { toolList = list; toolCall = call; }
+// Signs of life of a CLI agent besides its own output: the tool calls it makes through the bridge.
+const busy = new Map();          // agent -> tool calls running right now
+const lastCall = new Map();      // agent -> time of its latest tool call (start or end)
+
+let bridge = null;
+function ensureBridge() {
+  if (bridge) return bridge;
+  const token = crypto.randomBytes(24).toString('hex');
+  const tokenBuf = Buffer.from(token);
+  bridge = new Promise((resolve, reject) => {
+    const srv = http.createServer((req, res) => {
+      const reply = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(obj ? JSON.stringify(obj) : ''); };
+      if (req.method !== 'POST') return reply(404);
+      let body = '';
+      req.setEncoding('utf8');
+      req.on('data', (d) => { body += d; if (body.length > 2e6) req.destroy(); });
+      req.on('end', async () => {
+        let j; try { j = JSON.parse(body); } catch (e) { return reply(400); }
+        const t = Buffer.from(String((j && j.token) || ''));
+        if (t.length !== tokenBuf.length || !crypto.timingSafeEqual(t, tokenBuf)) return reply(403);
+        try {
+          if (req.url === '/tools') return reply(200, { tools: toolList(String(j.agent || '')) });
+          if (req.url === '/call') {
+            const who = String(j.agent || '');
+            busy.set(who, (busy.get(who) || 0) + 1); lastCall.set(who, Date.now());
+            try { return reply(200, { result: await toolCall(who, String(j.name || ''), j.args && typeof j.args === 'object' ? j.args : {}) }); }
+            finally { busy.set(who, Math.max(0, (busy.get(who) || 1) - 1)); lastCall.set(who, Date.now()); }
+          }
+          return reply(404);
+        } catch (e) { return reply(200, { result: { error: short(e && e.message) || 'Tool failed.' } }); }
+      });
+    });
+    srv.requestTimeout = 0; srv.headersTimeout = 60000; srv.timeout = 0;
+    srv.on('error', (e) => { bridge = null; reject(e); });
+    srv.listen(0, '127.0.0.1', () => resolve({ url: 'http://127.0.0.1:' + srv.address().port, token }));
+  });
+  return bridge;
+}
+
+// Per-run file the MCP bridge reads (keeps the token off command lines).
+async function bridgeRun(caller) {
+  const b = await ensureBridge();
+  const run = tmpFile('bridge', '.json');
+  fs.writeFileSync(run, JSON.stringify({ url: b.url, token: b.token, agent: caller }));
+  const script = path.join(__dirname, 'harness', 'mcp-bridge.cjs');
+  return { run, script, node: process.execPath, cleanup: () => { try { fs.unlinkSync(run); } catch (e) {} } };
+}
+
+/* ---------- effort (how hard a model thinks): low | medium | high | xhigh | max ---------- */
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const cleanEffort = (e) => (EFFORTS.includes(e) ? e : null);
+// API providers take OpenAI's reasoning_effort; some only know low/medium/high, some none of it.
+const apiEffort = new Map();     // "provider/model/want" -> value that worked (null = leave it out)
+const effortLadder = (e) => (e === 'max' || e === 'xhigh' ? [e, 'high', null] : [e, null]);
+
+/* ---------- API providers ---------- */
+const USER_AGENT = () => 'zenith/' + app.getVersion().replace(/-(\w+)$/, '$1');
+const MAX_OUT = 8192;
+
+// One request with everything that can go wrong on the way handled: an effort the provider rejects is
+// stepped down, a history that is too long is compacted, transient errors, silence and broken streams
+// are retried with backoff. Text already shown to the user is never produced twice: a broken stream is
+// replayed only when nothing was shown yet (or the caller is a subagent, whose text is not shown live).
+// `make()` builds a fresh wire request each attempt, so a rethink never sends a half-mutated body.
+async function request(o, make, wire, msgs, hadText) {
+  const effKey = o.model.provider + '/' + o.model.id + '/' + (o.effort || '');
+  const effTries = o.effort ? (apiEffort.has(effKey) ? [apiEffort.get(effKey)] : effortLadder(o.effort)) : [null];
+  let effIdx = 0, squeezed = false, empty = 0;
+  for (let attempt = 0; ; attempt++) {
+    if (o.signal.aborted) throw new Aborted();
+    const req = make();
+    if (effTries[0]) wire.setEffort(req.body, effTries[0]);
+    const release = sched ? await sched.acquire(providerOf(o), o.model && o.model.group, o.priority || 0, o.signal) : () => {};
+    const rc = new AbortController();
+    const onAbort = () => rc.abort();
+    o.signal.addEventListener('abort', onAbort, { once: true });
+    let idle = 0, silent = false, shown = false, failure = '';
+    const alive = () => { clearTimeout(idle); idle = setTimeout(() => { silent = true; rc.abort(); }, IDLE_MS); };
+    const watched = { ...o, onText: (t) => { shown = true; o.onText(t); } };
+    try {
+      alive();
+      const res = await net.fetch(req.url, {
+        method: 'POST',
+        headers: { ...req.headers, 'User-Agent': USER_AGENT() },
+        body: JSON.stringify(req.body),
+        signal: rc.signal,
+      });
+      if (res.ok) {
+        if (o.effort && wire.effortOn(req.body)) apiEffort.set(effKey, effTries[effIdx]);
+        if (sched) sched.note(providerOf(o), { ok: true });
+        const r = await wire.read(res, watched, alive, hadText);
+        if (o.onUsage && (r.text || r.calls.length)) {
+          o.onUsage({ in: estimate(sizeOf(msgs)), out: estimate(r.text.length + r.calls.reduce((n, c) => n + c.args.length + c.name.length, 0)) });
+        }
+        if (r.text || r.calls.length || empty >= 2) return r;
+        empty++;                                   // an answer with nothing in it: ask again
+        failure = 'The provider returned an empty answer.';
+      } else {
+        failure = 'Request failed (' + res.status + ').';
+        try { const j = await res.json(); if (j && j.error) failure = short(j.error.message || j.error) || failure; } catch (e) {}
+        // The provider is at its limit: fewer requests go out at once for a while.
+        if (res.status === 429 || res.status === 503 || res.status === 529) sched && sched.note(providerOf(o), { limited: true });
+        // The provider rejected the effort setting: step down (max -> high -> provider default) and try again.
+        if ((res.status === 400 || res.status === 422) && wire.effortOn(req.body) && effIdx < effTries.length - 1) {
+          effIdx++;
+          attempt--;
+          continue;
+        }
+        // The history no longer fits the model: compact it hard, once, and try again.
+        if ((res.status === 400 || res.status === 413) && !squeezed && CONTEXT_RE.test(failure) && compact(msgs, true)) {
+          squeezed = true;
+          attempt--;
+          continue;
+        }
+        if (!TRANSIENT.has(res.status)) throw fatal(failure);
+      }
+    } catch (e) {
+      if (o.signal.aborted) throw new Aborted();
+      if (e && e.fatal) throw e;
+      if (shown && !o.replay) throw new Error('The stream was interrupted.');
+      failure = silent ? 'The provider stopped answering.' : e && e.message && RETRYABLE_RE.test(e.message) ? e.message : 'Could not reach the provider.';
+    } finally {
+      clearTimeout(idle);
+      o.signal.removeEventListener('abort', onAbort);
+      release();
+    }
+    if (attempt >= RETRIES.length) throw new Error(failure);
+    if (o.onRetry) o.onRetry(attempt + 1);
+    await sleep(RETRIES[attempt], o.signal);
+  }
+}
+
+async function runApi(o) {
+  const target = providers.chatTarget(o.model.provider);
+  if (!target) throw new Error('This provider is not connected.');
+  const wire = wires.of(target.api);
+  let definitions = o.tools;
+  let pluginRevision = plugins.revision();
+  // Messages may carry a full earlier history (tool calls and results) when the caller keeps it across turns.
+  // The reasoning of finished turns is dropped: providers want it back only inside the turn it belongs to.
+  const msgs = [{ role: 'system', content: o.sys }, ...o.messages.map(({ trimmed, reasoning_content, ...m }) => m)];
+  const rounds = Math.max(2, Number(o.maxRounds) || MAX_ROUNDS);
+  let out = '';
+  for (let round = 0; round < rounds; round++) {
+    if (pluginRevision !== plugins.revision()) {
+      pluginRevision = plugins.revision();
+      if (definitions) definitions = toolList(o.caller);
+    }
+    const instructions = plugins.instructions();
+    msgs[0].content = o.sys + (instructions ? '\n\n' + instructions : '');
+    const tools = definitions && definitions.length
+      ? definitions.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }))
+      : null;
+    if (round > 0 && o.inbox) for (const m of o.inbox()) msgs.push({ role: 'user', content: m });
+    const last = round === rounds - 1;
+    if (last) msgs.push({ role: 'user', content: LAST_ROUND });
+    compact(msgs, false);
+    const make = () => {
+      const req = wire.build({
+        target, model: o.model.id, system: msgs[0].content, messages: msgs.slice(1),
+        tools: last ? null : tools, maxTokens: MAX_OUT,
+      });
+      if (o.model.provider === 'opencode-go') req.headers['x-opencode-session'] = o.session;
+      return req;
+    };
+    const r = await request(o, make, wire, msgs, Boolean(out));
+    if (r.text) out += (out ? '\n\n' : '') + r.text;
+    if (!r.calls.length || last) {
+      if (o.onHistory) o.onHistory([...msgs.slice(1), { role: 'assistant', content: r.text || out || '(no report)' }]);
+      return out;
+    }
+    const assistant = { role: 'assistant', content: r.text || null, tool_calls: r.calls.map((c, n) => ({ id: c.id || 'call_' + round + '_' + n, type: 'function', function: { name: c.name, arguments: c.args || '{}' } })) };
+    if (r.reasoning) assistant.reasoning_content = r.reasoning;
+    msgs.push(assistant);
+    for (const c of assistant.tool_calls) {
+      let args = null;
+      try { args = JSON.parse(c.function.arguments || '{}'); } catch (e) {}
+      // Arguments that are not JSON would be sent back to the provider as they are and rejected there.
+      if (!args || typeof args !== 'object') c.function.arguments = '{}';
+      const result = args && typeof args === 'object' ? await o.callTool(c.function.name, args, o.signal)
+        : { error: r.finish === 'length' ? CUT_OFF : 'The arguments were not valid JSON; nothing was done. Send the call again.' };
+      if (o.signal.aborted) throw new Aborted();
+      msgs.push({ role: 'tool', tool_call_id: c.id, content: typeof result === 'string' ? result : JSON.stringify(result) });
+    }
+  }
+  return out;
+}
+
+/* ---------- CLI sessions ---------- */
+// o.cli is a handle the caller keeps per agent ({ ref, model }); o.resumeInput is what is new since the
+// last turn. With both, the turn resumes the CLI's own session, which still holds every tool call and
+// result, instead of starting a new process from a text transcript that remembers none of it.
+const resumeOf = (o) => (o.cli && o.cli.ref && o.cli.model === o.model.id && typeof o.resumeInput === 'string' && o.resumeInput.trim() ? o.cli.ref : null);
+const keepSession = (o, ref) => { if (o.cli && ref) { o.cli.ref = ref; o.cli.model = o.model.id; } };
+// A resumed session that is gone (cleaned up, another machine) fails before it does anything: start over from the transcript.
+async function withSession(run, o) {
+  if (!resumeOf(o)) return run(o);
+  let acted = false;
+  const seen = { ...o, onText: (t) => { acted = true; o.onText(t); }, onThink: () => { acted = true; o.onThink(); } };
+  try { return await run(seen); }
+  catch (e) {
+    if ((e && e.aborted) || o.signal.aborted || acted) throw e;
+    o.cli.ref = null;
+    return run(o);
+  }
+}
+
+const EXIT_GRACE = 15000;   // a CLI that has answered gets this long to exit on its own before it is ended
+
+// A CLI process that hangs would hold its agent (and everyone waiting for it) forever. It counts as alive
+// while it prints something or has a tool call running; silent beyond the limit, it is ended and the turn fails,
+// which lets the swarm move the agent to another model.
+function watchCli(o, child, onDead) {
+  let last = Date.now();
+  const t = setInterval(() => {
+    const seen = Math.max(last, lastCall.get(o.caller) || 0);
+    if ((busy.get(o.caller) || 0) > 0 || Date.now() - seen < CLI_IDLE_MS) return;
+    clearInterval(t);
+    onDead();
+    killTree(child);
+  }, Math.min(15000, Math.max(1000, CLI_IDLE_MS / 4)));
+  t.unref();
+  return { alive: () => { last = Date.now(); }, stop: () => clearInterval(t) };
+}
+
+/* ---------- Claude Code CLI ---------- */
+async function runClaude(o) {
+  const bin = clis.pathOf('claude-code');
+  if (!bin) throw new Error('Claude Code is not connected.');
+  const viaCmd = WIN && /\.(cmd|bat)$/i.test(bin);
+  const resume = resumeOf(o);
+  const sid = resume || crypto.randomUUID();
+  // Lean run: no built-in tools, settings files (their hooks and plugins) or skills; only Zenith's MCP tools.
+  // Claude Code still adds a small environment block of its own; only --bare removes it, and --bare skips the subscription login.
+  const args = ['-p', '--model', o.model.id, '--output-format', 'stream-json', '--include-partial-messages', '--verbose',
+    '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', resume ? '--resume' : '--session-id', sid];
+  if (o.effort) args.push('--effort', o.effort);
+  const cleanup = [];
+  if (o.tools && o.tools.length) {
+    const b = await bridgeRun(o.caller);
+    const cfg = tmpFile('mcp', '.json');
+    fs.writeFileSync(cfg, JSON.stringify({ mcpServers: { zenith: { type: 'stdio', command: b.node, args: [b.script, b.run], env: { ELECTRON_RUN_AS_NODE: '1' } } } }));
+    cleanup.push(b.cleanup, () => { try { fs.unlinkSync(cfg); } catch (e) {} });
+    args.push('--mcp-config', cfg, '--allowedTools', o.tools.map((t) => 'mcp__zenith__' + t.name).join(','));
+  }
+  let input = resume ? o.resumeInput : transcript(o.messages);
+  if (!viaCmd) args.push('--system-prompt', o.sys); else if (!resume) input = o.sys + '\n\n' + input;
+  return new Promise((resolve, reject) => {
+    const child = spawnCli(bin, args, { MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_S * 1000), MCP_TIMEOUT: '30000' });
+    const onAbort = () => killTree(child);
+    o.signal.addEventListener('abort', onAbort, { once: true });
+    let out = '', got = false, sep = false, failed = null, err = '', dead = false;
+    const watch = watchCli(o, child, () => { dead = true; });
+    lines(child.stdout, (l) => {
+      watch.alive();
+      let j; try { j = JSON.parse(l); } catch (e) { return; }
+      if (j.type === 'stream_event' && j.event) {
+        const ev = j.event;
+        if (ev.type === 'message_start') sep = got;
+        else if (ev.type === 'content_block_delta' && ev.delta && ev.delta.type === 'text_delta' && ev.delta.text) {
+          if (sep) { out += '\n\n'; o.onText('\n\n'); sep = false; }
+          got = true; out += ev.delta.text; o.onText(ev.delta.text);
+        } else if (ev.type === 'content_block_delta' && ev.delta && ev.delta.type === 'thinking_delta') o.onThink();
+      } else if (j.type === 'result') {
+        if (j.is_error) failed = short(j.result || j.error || 'Claude Code returned an error.');
+        else if (!got && typeof j.result === 'string' && j.result) { got = true; out = j.result; o.onText(j.result); }
+        settle('result');
+      }
+    });
+    // The answer is complete with the result event; the CLI then needs most of a second to shut down
+    // (MCP bridge included), so the turn ends right away and the process exits on its own.
+    let settled = false;
+    function settle(code) {
+      if (settled) return;
+      settled = true;
+      o.signal.removeEventListener('abort', onAbort);
+      watch.stop();
+      if (code === 'result') setTimeout(() => killTree(child), EXIT_GRACE).unref();
+      if (o.signal.aborted) return reject(new Aborted());
+      if (dead) return reject(new Error('Claude Code stopped responding.'));
+      if (failed) return reject(new Error(failed));
+      if (!got) return reject(new Error(short(err) || 'Claude Code exited (' + code + ').'));
+      if (o.onUsage) o.onUsage({ in: estimate(input.length + o.sys.length), out: estimate(out.length) });
+      keepSession(o, sid);
+      resolve(out);
+    }
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
+    child.on('error', () => { failed = 'Claude Code could not be started.'; });
+    child.on('close', (code) => {
+      cleanup.forEach((f) => f());
+      settle(code);
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  });
+}
+
+/* ---------- Codex CLI ---------- */
+const CODEX_OFF = ['plugins', 'apps', 'multi_agent', 'image_generation', 'shell_tool', 'unified_exec', 'view_image', 'goals', 'hooks',
+  'skill_search', 'tool_suggest', 'browser_use', 'computer_use', 'sleep_tool', 'in_app_browser', 'workspace_dependencies', 'skill_mcp_dependency_install'];
+const tomlStr = (s) => (s.includes("'") ? null : "'" + s.replace(/\\/g, '/') + "'");
+
+async function runCodex(o) {
+  const bin = clis.pathOf('codex');
+  if (!bin) throw new Error('Codex is not connected.');
+  const resume = resumeOf(o);
+  const args = resume
+    ? ['exec', 'resume', '--json', '--skip-git-repo-check', '-m', o.model.id, '-c', "sandbox_mode='read-only'"]
+    : ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'read-only', '-m', o.model.id];
+  const cleanup = [];
+  // Our prompt replaces Codex's built-in coding-agent prompt; context blocks and tools a chat doesn't need are off.
+  // Codex always defers MCP tools behind its tool search and keeps its own spawn_agent tool, so it is told where ours are.
+  const withTools = Boolean(o.tools && o.tools.length);
+  const sys = withTools
+    ? o.sys + '\n\nYour tools are on the MCP server "zenith": ' + o.tools.map((t) => 'mcp__zenith__' + t.name).join(', ') +
+      '. Find them with tool search. Never use spawn_agent or other built-in agent tools; subagents only exist through these.'
+    : o.sys;
+  let input = resume ? o.resumeInput : transcript(o.messages);
+  const sysFile = tmpFile('instructions', '.md');
+  const sysPath = tomlStr(sysFile);
+  if (sysPath) {
+    fs.writeFileSync(sysFile, sys);
+    cleanup.push(() => { try { fs.unlinkSync(sysFile); } catch (e) {} });
+    args.push('-c', 'model_instructions_file=' + sysPath);
+  } else if (!resume) input = sys + '\n\n' + input;
+  for (const c of ['include_environment_context', 'include_permissions_instructions', 'include_apps_instructions', 'include_collaboration_mode_instructions']) args.push('-c', c + '=false');
+  args.push('-c', 'project_doc_max_bytes=0', '-c', 'web_search=disabled');
+  if (o.effort) args.push('-c', "model_reasoning_effort='" + o.effort + "'");
+  for (const f of CODEX_OFF) args.push('-c', 'features.' + f + '=false');
+  if (withTools) {
+    const b = await bridgeRun(o.caller);
+    cleanup.push(b.cleanup);
+    const [cmd, script, run] = [tomlStr(b.node), tomlStr(b.script), tomlStr(b.run)];
+    if (cmd && script && run) {
+      args.push('-c', 'mcp_servers.zenith.command=' + cmd, '-c', 'mcp_servers.zenith.args=[' + script + ',' + run + ']',
+        '-c', "mcp_servers.zenith.env={ELECTRON_RUN_AS_NODE='1'}", '-c', 'mcp_servers.zenith.tool_timeout_sec=' + TOOL_TIMEOUT_S,
+        '-c', 'mcp_servers.zenith.startup_timeout_sec=30', '-c', "mcp_servers.zenith.default_tools_approval_mode='approve'");
+    }
+  }
+  if (resume) args.push(resume);
+  args.push('-');
+  return new Promise((resolve, reject) => {
+    const child = spawnCli(bin, args);
+    const onAbort = () => killTree(child);
+    o.signal.addEventListener('abort', onAbort, { once: true });
+    let out = '', failed = null, err = '', thread = resume || '', dead = false;
+    const watch = watchCli(o, child, () => { dead = true; });
+    lines(child.stdout, (l) => {
+      watch.alive();
+      let j; try { j = JSON.parse(l); } catch (e) { return; }
+      if (j.type === 'thread.started' && typeof j.thread_id === 'string') thread = j.thread_id;
+      else if (j.type === 'item.completed' && j.item && j.item.type === 'agent_message' && j.item.text) {
+        const t = (out ? '\n\n' : '') + j.item.text;
+        out += t; o.onText(t);
+      } else if (j.type === 'item.started' && j.item && j.item.type === 'reasoning') o.onThink();
+      else if (j.type === 'turn.failed') { failed = short((j.error && j.error.message) || 'Codex failed.'); settle('turn'); }
+      else if (j.type === 'error' && j.message) failed = short(j.message);
+      else if (j.type === 'turn.completed') settle('turn');
+    });
+    // Same as Claude Code: the turn is over with turn.completed, not when the process has exited.
+    let settled = false;
+    function settle(code) {
+      if (settled) return;
+      settled = true;
+      o.signal.removeEventListener('abort', onAbort);
+      watch.stop();
+      if (code === 'turn') setTimeout(() => killTree(child), EXIT_GRACE).unref();
+      if (o.signal.aborted) return reject(new Aborted());
+      if (dead) return reject(new Error('Codex stopped responding.'));
+      if (!out) return reject(new Error(failed || short(err) || 'Codex exited (' + code + ').'));
+      if (o.onUsage) o.onUsage({ in: estimate(input.length + sys.length), out: estimate(out.length) });
+      keepSession(o, thread);
+      resolve(out);
+    }
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
+    child.on('error', () => { failed = 'Codex could not be started.'; });
+    child.on('close', (code) => {
+      cleanup.forEach((f) => f());
+      settle(code);
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  });
+}
+
+/* o: { model:{group,provider,id}, sys, messages:[{role,content}], caller, tools:[{name,description,parameters}]|null,
+        session, signal, onText(t), onThink(), callTool(name,args), inbox()->[string],
+        replay: true when the text is not shown live (a broken stream may then be replayed),
+        cli: {ref,model} session handle kept by the caller, resumeInput: what is new since the last turn,
+        maxRounds }  ->  final text */
+function turn(o) {
+  const m = o.model || {};
+  const full = { onText: () => {}, onThink: () => {}, callTool: async () => ({ error: 'No tools.' }), inbox: null, ...o, effort: cleanEffort(o.effort) };
+  if (o.signal && o.signal.aborted) return Promise.reject(new Aborted());
+  if (m.group === 'api') return runApi(full);
+  const instructions = plugins.instructions();
+  if (instructions) full.sys += '\n\n' + instructions;
+  if (full.cli) {
+    const revision = plugins.revision();
+    if (full.cli.pluginRevision !== revision && (revision > 0 || full.cli.pluginRevision !== undefined)) {
+      full.resumeInput = (full.resumeInput || '') + '\n\nInstalled plugins changed. Use the current Zenith tool list.\n' + (instructions || 'No plugin instructions are active.');
+    }
+    full.cli.pluginRevision = revision;
+  }
+  if (m.group === 'subs' && m.provider === 'claude-code') return withSession(runClaude, full);
+  if (m.group === 'subs' && m.provider === 'codex') return withSession(runCodex, full);
+  return Promise.reject(new Error('Unknown model.'));
+}
+
+module.exports = { turn, setTools, setScheduler, Aborted, compact, sizeOf };
