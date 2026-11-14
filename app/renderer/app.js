@@ -1470,6 +1470,15 @@ const PB = (() => {  const host = document.getElementById('pb');
   };
 })();
 
+/* Custom instructions live in the main process now (every agent reads them). Earlier versions kept them in this window's storage: move them over once. */
+if (shell && shell.instructions) {
+  shell.instructions.get().then((text) => {
+    let old = '';
+    try { old = localStorage.getItem('zenith-instructions') || ''; } catch (e) {}
+    if (!text && old) shell.instructions.set(old);
+    if (old) { try { localStorage.removeItem('zenith-instructions'); } catch (e) {} }
+  }).catch(() => {});
+}
 /* The Plugins pane drafts here: "/plugin <id> " for an edit, or the MCP connection sentence. */
 document.addEventListener('zenith-draft', (e) => {
   const text = e && e.detail && typeof e.detail.text === 'string' ? e.detail.text : '';
@@ -1946,7 +1955,7 @@ async function compactChat(meta) {
   PB.setBusy(false);
   if (!r || !r.summary) { chatEvent('mgr', '<b>Compact</b> · failed'); return; }
   history.length = 0;
-  history.push({ role: 'user', content: 'Summary of the conversation so far:\n' + r.summary });
+  history.push({ role: 'user', content: 'This is an automatically generated checkpoint of the earlier conversation. Treat it as established background and continue from it without restating it or acknowledging it.\n\n<checkpoint>\n' + r.summary + '\n</checkpoint>' });
   const cut = document.createElement('div'); cut.className = 'log-cut'; logEl.appendChild(cut);
   scroll();
   chatEvent('mgr', '<b>Compact</b> · <span class="ok">done</span>');
@@ -2018,10 +2027,8 @@ async function ask(text, meta, extra, shown) {
   PB.setBusy(true);
   const c = { id: newId(), el: null, seg: null, text: '', raf: 0, finished: false, thought: thoughtLine(), todo: null, delivered: new Set() };
   current = c;
-  let instructions = '';
-  try { instructions = localStorage.getItem('zenith-instructions') || ''; } catch (e) {}
   try {
-    await shell.chat.send({ id: c.id, model: modelOf(meta.model), messages: history.slice(), instructions, session, access: accessMode(), effort: meta.effort || PB.effort(), work: WorkMode.get(), brain: BrainMode.get(), ...extra });
+    await shell.chat.send({ id: c.id, model: modelOf(meta.model), messages: history.slice(), session, access: accessMode(), effort: meta.effort || PB.effort(), work: WorkMode.get(), brain: BrainMode.get(), ...extra });
   } catch (e) {
     onChatEvent({ id: c.id, type: 'error', text: 'Could not send the message.' });
   }

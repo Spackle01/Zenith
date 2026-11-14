@@ -16,6 +16,18 @@
 
 /* ---------- every agent ---------- */
 
+// The user's standing instructions (Settings > General): the first thing the lead, every manager and every worker reads.
+const standing = (text) => {
+  const t = String(text || '').trim();
+  return t ? 'The user\'s standing instructions, set in Settings. Read them before anything else and follow them in everything you do, at every step. They override the defaults below; the user\'s request in the conversation overrides them where the two conflict.\n<standing_instructions>\n' + t + '\n</standing_instructions>' : '';
+};
+// What an agent that is already at work is told when the user changes them.
+const standingChanged = (text) => {
+  const t = String(text || '').trim();
+  return t ? 'Note from Zenith: the user changed their standing instructions. Follow these from now on, in place of the earlier ones:\n<standing_instructions>\n' + t + '\n</standing_instructions>'
+    : 'Note from Zenith: the user removed their standing instructions; none apply any more.';
+};
+
 const BASE = [
   'Keep every answer short: one to three sentences, unless the user asks for more. No preamble, no filler, no closing offers.',
   'The chat draws Markdown, so a short list, a small table, a ```mindmap (an indented outline), a ```flow (lines like "idea[Concept] --> design[Look]") or a ```bars block (lines like "Speed: 8") is drawn as a picture, and ![what it shows](path) shows an image from the workspace. One block where it helps, never a wall of text.',
@@ -86,7 +98,7 @@ const brainTodo = (s) => s
 
 /* ---------- managers and workers ---------- */
 
-const REPORT = 'Finish with a short report, at most 400 words, no preamble: (1) each Done-when item, done and how you checked it, or not done and why; (2) what others need from you exactly as built: paths, names, signatures, positions, sizes, and anything that differs from the blueprint; (3) the files you changed. The reader has the files, not your reasoning. ' +
+const REPORT = 'Finish with a short report, at most 400 words, no preamble: (1) each Done-when item, done and how you checked it, or not done and why; (2) what others need from you exactly as built: paths, names, signatures, positions, sizes, and anything that differs from the blueprint; (3) the files you changed. The report reaches whoever started you without your transcript or tool output: put the evidence in it. ' +
   'If you could not finish, start with "BLOCKED:" and one word for the kind (missing: a file, value or result is not there; conflict: two facts disagree; failing: a check keeps failing), then say exactly what is needed so nobody has to ask back. DONE_WITH_CONCERNS is not a status: say the doubt in the report.';
 
 const RULES = [
@@ -100,10 +112,26 @@ const RULES = [
   '- Check with the cheapest thing that proves it: node --check, a short run, page_check (give it a few lines of html directly instead of writing a test page), one page_audit. Code for the browser does not run under node: check it with page_check. Check once; testing the whole is the Kritik Manager\'s job. Run the check rather than asking yourself whether the work is good, and leave no temporary files. If a check fails twice on the same thing, stop repairing it, say so in your report and let its owner decide.',
 ].join('\n');
 
+// /compact: the conversation becomes one checkpoint another model can resume from (the structure follows
+// DeepSeek Harness's compaction backend, MIT; the sections are Zenith's). An earlier checkpoint is merged, not copied.
+const COMPACT = [
+  'You are now the compaction step of an AI coding assistant. Condense the conversation ABOVE into a structured checkpoint that lets another model resume the work with no loss of essential context.',
+  'Output EXACTLY this Markdown structure, every section in order, terse bullets, "(none)" for an empty section:',
+  '## Request and intent\n- the user\'s original and changing goals; quote verbatim where the exact wording matters',
+  '## Files and code\n- exact path: why it matters, what changed',
+  '## Team and open work\n- managers and workers started (name, what each owns, finished or not), task lists and what is still open',
+  '## Errors and fixes\n- error: how it was resolved, plus any feedback from the user',
+  '## Current work\n- precisely what was in progress',
+  '## Next step\n- the single next action in line with the latest request, or "(none)"',
+  '## Critical context\n- decisions and why, constraints, the user\'s preferences and corrections, open questions, data needed to continue',
+  'Keep exact file paths, commands, error text, identifiers and numbers. Capture the user\'s instructions and corrections faithfully. Do not mention this request or that the conversation was compacted, and call no tool: output only the checkpoint. If the conversation already contains a <checkpoint> block, it is an earlier checkpoint: keep what is still true, drop what is stale, and merge the newer facts into one checkpoint with the same structure.',
+].join('\n\n');
+const CHECKPOINT_PREFIX = 'This is an automatically generated checkpoint of the earlier conversation. Treat it as established background and continue from it without restating it or acknowledging it.';
+
 // The nudges at the end of a Brain-mode turn.
 const BRAIN_CHECKPOINT = 'Brain checkpoint: this turn did real work and wrote nothing to a brain. Before you finish, write what a later agent should not have to rediscover (decisions and why, facts you verified, commands that worked, gotchas): one brain_write per thing, linked to related notes. Do not answer the user again.';
 const brainOpen = (left) => 'Task list checkpoint: the job\'s list in the brain still has open items:\n' +
   left.slice(0, 12).map((i) => '- ' + i.id + ' ' + String(i.text).replace(/\s+/g, ' ').slice(0, 120) + ' (' + i.file + ')').join('\n') +
   '\nTick what is done (brain_task done, with the result), block what is stuck with the reason, drop what is not needed; do what is real work you skipped. Do not answer the user again.';
 
-module.exports = { BASE, WORK, PLAN, GOAL, PLUGINS, DECISION, TEAM, SOLO, REPORT, RULES, BRAIN_CHECKPOINT, goalRound, brainTodo, brainOpen };
+module.exports = { standing, standingChanged, BASE, WORK, PLAN, GOAL, PLUGINS, DECISION, TEAM, SOLO, REPORT, RULES, COMPACT, CHECKPOINT_PREFIX, BRAIN_CHECKPOINT, goalRound, brainTodo, brainOpen };

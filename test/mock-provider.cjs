@@ -27,7 +27,7 @@ function start() {
       let j; try { j = JSON.parse(body); } catch (e) { res.writeHead(400); return res.end(); }
       const sys = (j.messages[0] && j.messages[0].role === 'system' && j.messages[0].content) || '';
       const m = /You are “(.+?)” \((m[\d.w]+)\)/.exec(sys);
-      const who = m ? m[2] : /^You are an AI agent powered by Zenith/.test(sys) || /^You are the lead of a team/.test(sys) || /Plan mode/.test(sys) ? 'lead' : 'other';
+      const who = m ? m[2] : /(^|\n)You are an AI agent powered by Zenith/.test(sys) || /(^|\n)You are the lead of a team/.test(sys) || /Plan mode/.test(sys) ? 'lead' : 'other';
       const messages = j.messages.slice(1);
       const step = messages.filter((x) => x.role === 'assistant').length;
       const lastMsg = messages[messages.length - 1] || {};

@@ -29,6 +29,7 @@ const catalog = require('./catalog.cjs');
 const decision = require('./decision.cjs');
 const library = require('./harness/library.cjs');
 const P = require('./harness/prompts.cjs');
+const userInstructions = require('./instructions.cjs');
 
 // The presets and skills the lead chooses from (read fresh, so the user's own files show up at once).
 const libraryText = (brainOn) => {
@@ -45,8 +46,9 @@ const BRAIN_CHECKPOINT_WORK = 4;   // tool calls in a turn before "wrote nothing
 
 
 
-function systemPrompt(instructions, opts, team) {
-  const parts = [];
+function systemPrompt(opts, team) {
+  // The user's standing instructions come first: they are read before anything else.
+  const parts = [P.standing(userInstructions.get())].filter(Boolean);
   const mine = opts.brain && !opts.plan ? P.brainTodo : (s) => s;
   if (!opts.plan) parts.push(opts.solo ? mine(P.SOLO.replace(/\{\{model\}\}/g, opts.soloModel || 'the selected')) : [P.TEAM, libraryText(opts.brain), team].filter(Boolean).join('\n\n'));
   parts.push(P.BASE, mine(P.WORK));
@@ -58,8 +60,6 @@ function systemPrompt(instructions, opts, team) {
   parts.push(harness.environment());
   const notes = harness.projectNotes();
   if (notes) parts.push(notes);
-  const extra = typeof instructions === 'string' ? instructions.trim().slice(0, 8000) : '';
-  if (extra) parts.push('The user\'s custom instructions (they take priority):\n' + extra);
   return parts.join('\n\n');
 }
 
@@ -190,7 +190,7 @@ function send(contents, req) {
     const team = opts.plan || solo ? '' : catalog.rosterText(await catalog.roster(), model, swarm.loadOf);
     const effort = catalog.effortFor({ efforts: await catalog.effortsOf(model.provider, model.id) }, EFFORT_OF[req.effort] || 'high');
     if (job.cancelled) return job.end();
-    const sys = systemPrompt(req.instructions, opts, team);
+    const sys = systemPrompt(opts, team);
     const defs = harness.defsFor('main', opts);
     mainJob = job;
     const latest = messages[messages.length - 1].content;
@@ -299,12 +299,9 @@ async function compact(req) {
   const model = cleanModel(req && req.model);
   const messages = cleanMessages(req && req.messages);
   if (!model || !messages.length) return { error: 'Nothing to compact.' };
-  const sys = 'You write the handover summary of a conversation so it can continue without the full transcript. ' +
-    'Keep: the user\'s goals and preferences, decisions made, facts and numbers that matter, files created or changed (with paths), commands that worked, and open tasks. ' +
-    'Dense bullet points, no preamble, at most 400 words.';
   const ctrl = new AbortController();
   try {
-    const text = await engine.turn({ model, sys, messages: [...messages, { role: 'user', content: 'Write the handover summary of the conversation so far.' }], caller: 'compact', session: 'compact-' + Date.now().toString(36), signal: ctrl.signal, tools: null });
+    const text = await engine.turn({ model, sys: P.COMPACT, messages: [...messages, { role: 'user', content: 'Write the checkpoint now.' }], caller: 'compact', session: 'compact-' + Date.now().toString(36), signal: ctrl.signal, tools: null });
     return text && text.trim() ? { summary: text.trim() } : { error: 'No summary came back.' };
   } catch (e) {
     return { error: (e && e.message) || 'Compacting failed.' };

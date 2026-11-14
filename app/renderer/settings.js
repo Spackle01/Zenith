@@ -55,11 +55,21 @@ segs.forEach(s => {
 });
 addEventListener('storage', e => { const s = segs.find(s => s.key === e.key); if (s) segPaint(s); });
 
-/* ---------- custom instructions (read first by the model) ---------- */
+/* ---------- custom instructions (every agent reads them first) ---------- */
+// The text lives in the main process, which hands it to the lead, every manager and every worker.
 const instr = document.getElementById('instructions');
-instr.value = store.get('zenith-instructions') || '';
-instr.addEventListener('input', () => store.set('zenith-instructions', instr.value));
-addEventListener('storage', e => { if (e.key === 'zenith-instructions' && document.activeElement !== instr) instr.value = e.newValue || ''; });
+let instrTimer = 0;
+const instrSave = () => { clearTimeout(instrTimer); instrTimer = 0; if (shell && shell.instructions) shell.instructions.set(instr.value); };
+if (shell && shell.instructions) {
+  shell.instructions.get().then((text) => {
+    const old = store.get('zenith-instructions') || '';
+    if (!text && old) { instr.value = old; shell.instructions.set(old); store.set('zenith-instructions', ''); }   // moved from the browser storage of earlier versions
+    else instr.value = text || '';
+  }).catch(() => {});
+  shell.instructions.onChange((text) => { if (document.activeElement !== instr) instr.value = text || ''; });
+}
+instr.addEventListener('input', () => { clearTimeout(instrTimer); instrTimer = setTimeout(instrSave, 300); });
+addEventListener('pagehide', () => { if (instrTimer) instrSave(); });
 
 /* ---------- model providers ---------- */
 document.querySelectorAll('.grp').forEach(g => {

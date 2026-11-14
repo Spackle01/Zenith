@@ -107,6 +107,15 @@ contextBridge.exposeInMainWorld('zenith', {
       return () => ipcRenderer.removeListener('brain:changed', listener);
     },
   },
+  instructions: {
+    get: () => ipcRenderer.invoke('instructions:get'),
+    set: (text) => ipcRenderer.invoke('instructions:set', String(text == null ? '' : text)),
+    onChange: (fn) => {
+      const listener = (_e, text) => fn(text);
+      ipcRenderer.on('instructions:changed', listener);
+      return () => ipcRenderer.removeListener('instructions:changed', listener);
+    },
+  },
   projects: {
     list: () => ipcRenderer.invoke('projects:list'),
     create: (name) => ipcRenderer.invoke('projects:create', name),

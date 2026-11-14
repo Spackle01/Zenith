@@ -34,7 +34,7 @@ const CONTEXT_RE = /context|maximum.{0,20}(length|tokens)|too (long|large|many t
 const IDLE_MS = Number(process.env.ZENITH_IDLE_MS) || 300000;                // a request silent for this long is cut off and retried
 const CONTEXT_CHARS = Number(process.env.ZENITH_CONTEXT_CHARS) || 320000;    // history size at which old tool traffic is compacted
 const KEEP_TOOL_RESULTS = 8;    // newest tool results kept whole when compacting
-const OLD_RESULT_CHARS = 1200;
+const OLD_RESULT_CHARS = 1200, OLD_RESULT_TAIL = 300;
 const OLD_ARG_CHARS = 600;
 const CLI_IDLE_MS = Number(process.env.ZENITH_CLI_IDLE_MS) || 600000;        // a CLI with no output and no tool call running for this long is ended
 const LAST_ROUND = 'You have reached the step limit of this turn. Do not call any more tools: answer now with what is done, what is left, and the files you changed.';
@@ -65,7 +65,7 @@ function sizeOf(msgs) {
   }
   return n;
 }
-const TRIM_NOTE = '… [older tool output shortened to save context; run the tool again if you need it]';
+const TRIM_NOTE = '\n… [middle of an older tool output cut to save context; run the tool again if you need it] …\n';
 function shrinkArgs(c) {
   const f = c.function || {};
   if (typeof f.arguments !== 'string' || f.arguments.length <= OLD_ARG_CHARS * 2) return c;
@@ -86,8 +86,8 @@ function compact(msgs, force) {
   let changed = false;
   for (let i = 1; i < until; i++) {
     const m = msgs[i];
-    if (m.role === 'tool' && typeof m.content === 'string' && m.content.length > OLD_RESULT_CHARS + TRIM_NOTE.length) {
-      msgs[i] = { ...m, content: m.content.slice(0, OLD_RESULT_CHARS) + TRIM_NOTE }; changed = true;
+    if (m.role === 'tool' && typeof m.content === 'string' && m.content.length > OLD_RESULT_CHARS + OLD_RESULT_TAIL + TRIM_NOTE.length) {
+      msgs[i] = { ...m, content: m.content.slice(0, OLD_RESULT_CHARS) + TRIM_NOTE + m.content.slice(-OLD_RESULT_TAIL) }; changed = true;
     } else if (m.role === 'assistant' && (Array.isArray(m.tool_calls) || typeof m.reasoning_content === 'string')) {
       const calls = Array.isArray(m.tool_calls) ? m.tool_calls.map(shrinkArgs) : null;
       const reasoning = typeof m.reasoning_content === 'string' && m.reasoning_content.length > 400 ? m.reasoning_content.slice(0, 300) + '…' : m.reasoning_content;

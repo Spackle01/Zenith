@@ -167,7 +167,7 @@ ipcMain.on('settings:open', openSettings);
 ipcMain.handle('app:version', () => app.getVersion());
 
 // Updates: the button in the corner lights up by itself when a newer Zenith has been released (updater.cjs).
-// 0.0.11-a is written the way the releases are named: 0.0.11a.
+// 0.0.12-a is written the way the releases are named: 0.0.12a.
 const shownVersion = (v) => String(v || '').replace(/-(?=[a-z])/i, '');
 const updater = require('./updater.cjs').createUpdater({
   version: app.getVersion(),
@@ -566,6 +566,12 @@ const swarm = require('./swarm.cjs');
 swarm.onChange((list) => { broadcast('swarm:changed', list); });
 ipcMain.handle('swarm:list', () => swarm.list());
 ipcMain.handle('swarm:reset', () => { swarm.reset(); return true; });
+
+// The user's standing instructions (Settings > General): kept here and read by every agent (instructions.cjs).
+const standingInstructions = require('./instructions.cjs');
+ipcMain.handle('instructions:get', (e) => (brainSender(e) ? standingInstructions.get() : ''));
+ipcMain.handle('instructions:set', (e, text) => (brainSender(e) && typeof text === 'string' ? standingInstructions.set(text) : false));
+standingInstructions.onChange((text) => broadcast('instructions:changed', text));
 
 // Chat history (saved conversations).
 const history = require('./history.cjs');

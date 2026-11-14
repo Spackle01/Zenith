@@ -187,12 +187,15 @@ function describe(name, args) {
   }
 }
 
-const MAX_RESULT = 60000;
+const MAX_RESULT = 40000, KEEP_HEAD = 30000, KEEP_TAIL = 6000;
 function fit(result) {
   if (typeof result !== 'string' || result.length <= MAX_RESULT) return result;
   const file = path.join(spillDir(), 'tool-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7) + '.txt');
-  try { fs.writeFileSync(file, result); } catch (e) { return result.slice(0, MAX_RESULT) + '\n[cut]'; }
-  return result.slice(0, MAX_RESULT) + '\n[cut at ' + MAX_RESULT + ' of ' + result.length + ' characters; the full result is in ' + file + ' (use read with offset)]';
+  // The beginning and the end stay: the end of a command's output is where its verdict is.
+  const head = result.slice(0, KEEP_HEAD), tail = result.slice(-KEEP_TAIL);
+  let note = '\n\n[... middle cut: ' + (result.length - KEEP_HEAD - KEEP_TAIL) + ' of ' + result.length + ' characters; the full result is in ' + file + ' (use read with offset)]\n\n';
+  try { fs.writeFileSync(file, result); } catch (e) { note = '\n\n[... middle cut ...]\n\n'; }
+  return head + note + tail;
 }
 
 // Run one non-subagent tool for an agent. Always resolves (errors come back as { error }).

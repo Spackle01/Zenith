@@ -51,6 +51,7 @@ const library = require('./harness/library.cjs');
 const runlog = require('./harness/runlog.cjs');
 const tasks = require('./brain-tasks.cjs');
 const P = require('./harness/prompts.cjs');
+const userInstructions = require('./instructions.cjs');
 const { createScheduler } = require('./scheduler.cjs');
 
 const MAX_AGENTS = 60;          // per chat
@@ -232,6 +233,12 @@ tasks.setHook((ev) => {
   if (!ev.to || ev.to === 'user' || ev.to === ev.by) return;
   if (ev.type === 'assigned') mail(ev.to, 'Note from Zenith: ' + whoIs(ev.by) + ' gave you ' + ev.id + ' in [[' + listName(ev.ref) + ']]: ' + oneLine(ev.text, 160) + '. brain_task claim it when you start it.', true);
   else if (ev.type === 'ready') mail(ev.to, 'Note from Zenith: ' + ev.id + ' in [[' + listName(ev.ref) + ']] can be taken now (' + ev.because.join(', ') + ' done): ' + oneLine(ev.text, 160), true);
+});
+// A change of the standing instructions reaches every agent that is at work (the lead mid-turn too); the others read the new text when they start.
+userInstructions.onChange((text) => {
+  const note = P.standingChanged(text);
+  for (const a of agents.values()) if (isWorking(a)) mail(a.id, note, true);
+  if (mainSink) mail('main', note, true);
 });
 const managerSpec = (a) => ({ id: a.id, name: a.name, title: a.presetTitle, task: a.task, done: a.done, needs: a.needs });
 // The lists of a job: made when the team starts (the lead's, one per manager); a worker's line when it is spawned.
@@ -473,7 +480,8 @@ function announce() {
 /* ---------- prompts ---------- */
 function promptFor(a, roster) {
   const boss = a.parent === 'main' ? 'the lead' : whoIs(a.parent);
-  const lines = [];
+  // The user's standing instructions come first, for every manager and worker as for the lead.
+  const lines = [P.standing(userInstructions.get())].filter(Boolean);
   if (a.role === 'manager') {
     lines.push('You are ' + label(a) + ' (' + a.id + '), ' + (a.presetTitle ? 'the ' + a.presetTitle : 'a manager') + ' on a team in Zenith. The other managers work on their parts of the same job at the same time, in the same workspace. The first message is your brief from the lead.');
     lines.push(a.presetBody || 'You answer for your part being done completely and well: plan it, build the small things yourself, hand sizeable pieces to workers, check what comes back, and report.');
@@ -509,7 +517,7 @@ function reportsMessage(list) {
   const fresh = list.filter((a) => !isPending(a) && !a.reported);
   if (!fresh.length) return '';
   for (const a of fresh) a.reported = true;
-  const text = 'Reports from your subagents:\n\n' + fresh.map((a) => {
+  const text = 'Reports from your subagents (each has finished and does nothing more unless you send it a message):\n\n' + fresh.map((a) => {
     const checks = checksOf(a);
     return '### ' + a.id + ' ' + label(a) + (a.presetTitle ? ', ' + a.presetTitle : '') + ' (' + a.status + ', ' + seconds(a) + ' s, ' +
       (checks ? checks + ' check' + (checks === 1 ? '' : 's') + ' run' : 'no check run') + ')\n' + (a.status === 'failed' ? 'Failed: ' + a.error : (a.report || '(no report)'));

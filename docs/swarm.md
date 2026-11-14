@@ -39,6 +39,7 @@ shape exists.
 | Repeated identical tool call called out at 3 and 5 | `swarm.cjs` `call` | silent loops that burn minutes |
 | `done_when` required for workers and custom managers | `swarm.cjs` `draft` | vague briefs (the largest failure bucket) |
 | `BLOCKED:` only for something missing, a conflict or a failing check; an ambiguity is assumed and reported (nobody answers a worker) | `harness/prompts.cjs` `REPORT`, `RULES` | agents that stop to ask a question nobody reads |
+| The user's custom instructions (Settings > General) kept by the main process, first in the prompt of the lead, every manager and every worker, and mailed to agents already at work when changed | `instructions.cjs`, `prompts.cjs` `standing`, `swarm.cjs` `promptFor` | subagents that never saw what the user asked of every agent |
 | Team-size rules and budget awareness in the lead prompt | `harness/prompts.cjs` `TEAM` | 50-subagent over-decomposition |
 | Rework says what was wrong and what good looks like; a part wrong three times is changed, never re-sent unchanged | `prompts.cjs` `TEAM`, `swarm.cjs` `promptFor` | the same brief sent again and again |
 | Agents that fail before their first step are counted; two in a row tell the lead to stop and report | `swarm.cjs` `finish`, `reportsMessage` | a lead re-delegating into a provider that is down |

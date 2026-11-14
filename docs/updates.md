@@ -6,7 +6,7 @@ has been released; pressing it installs that version.
 | State | Button |
 | --- | --- |
 | up to date | dark; the tooltip says `Zenith is up to date (0.0.9a)` |
-| a newer release is out | lit with a breathing dot; the tooltip says `Update to 0.0.11a` |
+| a newer release is out | lit with a breathing dot; the tooltip says `Update to 0.0.12a` |
 | checking, installing | the arrow spins |
 | downloading | the arrow spins inside a progress ring |
 
@@ -25,7 +25,7 @@ A release counts as an update when
 
 Drafts, releases without an installer and tags that are not versions are ignored, so publishing a release
 before uploading the installer does not light the button. Pre-releases count: Zenith's own versions are
-alphas. Versions read the way the releases are named: the tag `v0.0.11a` is the package version `0.0.11-a`;
+alphas. Versions read the way the releases are named: the tag `v0.0.12a` is the package version `0.0.12-a`;
 `a < a2 < a10 < b < rc1`, and a finished `0.0.10` is higher than all of them.
 
 ## What pressing it does
@@ -47,8 +47,8 @@ browser.
 Build with `npm run dist`. It always builds the **x64** version (runs on Intel/AMD PCs, and emulated on ARM PCs):
 electron-builder downloads the matching Electron itself, and `scripts/check-arch.cjs` runs afterwards and fails the
 build if any program in it is not x64. Do not point `build.electronDist` at `node_modules/electron`: on an ARM laptop
-that is an ARM64 Electron and produces an installer no x64 PC can start. Then create a GitHub release whose tag is the new version (`v0.0.11a`; the package
-version is `0.0.11-a`) and attach `dist/Zenith-Setup-<version>.exe`. The installer is a one-click, per-user
+that is an ARM64 Electron and produces an installer no x64 PC can start. Then create a GitHub release whose tag is the new version (`v0.0.12a`; the package
+version is `0.0.12-a`) and attach `dist/Zenith-Setup-<version>.exe`. The installer is a one-click, per-user
 installer (no wizard, no administrator rights, so nothing can fail on a protected temp folder or an elevation prompt);
 the icon of the installer, the .exe and every window is `build/icon.png` (`build/icon.svg` is its source). Within four hours, or when someone presses
 the button, every installed Zenith older than that lights up.

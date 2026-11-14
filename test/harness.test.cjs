@@ -809,6 +809,61 @@ app.whenReady().then(async () => {
   catalog.roster = goodRoster;
   check('a failure before the turn\'s own handling ends the job with its message', evT !== null && /not reachable/.test(errorOf(evT)), evT === null ? 'the turn never ended' : errorOf(evT));
 
+  /* ---------- U. the user's standing instructions are the first thing every agent reads ---------- */
+  console.log('\nU. standing instructions');
+  const standing = require('../app/instructions.cjs');
+  standing.set('Always answer in German. Never use emojis.');
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (r.who === 'lead') {
+      if (r.step === 0) return { calls: [c('team_start', { plan: 'One manager, one worker.', managers: [{ name: 'Builder', role: 'builder', task: 'Build it with one worker.', done_when: ['x.txt exists'], files: ['x.txt'] }] })] };
+      return waitLoop(r, 'Built.');
+    }
+    if (r.name === 'Builder') {
+      if (r.step === 0) return { calls: [c('subagent_spawn', { name: 'Typist', task: 'Write x.txt.', done_when: ['x.txt exists'], files: ['x.txt'] })] };
+      const w = json(r.last);
+      return w && w.all_finished === true ? { text: 'Built.' } : { calls: [c('subagent_wait', { timeout: 30 })] };
+    }
+    if (r.name === 'Typist') {
+      if (r.step === 0) { standing.set('Always answer in French.'); return { delay: 300, calls: [c('write', { path: 'x.txt', content: 'x' })] }; }
+      return { text: 'Wrote x.txt.' };
+    }
+    return { text: 'ok' };
+  };
+  const evU = await turn([{ role: 'user', content: 'build x' }], 'session-u', {});
+  const firstSys = (who, name) => { const e = mock.log.find((x) => x.who === who && (!name || x.name === name)); return e ? e.sys : ''; };
+  const starts = (sys) => sys.indexOf('The user\'s standing instructions') === 0 && sys.indexOf('<standing_instructions>\nAlways answer in German. Never use emojis.\n</standing_instructions>') > 0;
+  check('the lead, a manager and a worker each read the standing instructions before anything else',
+    !errorOf(evU) && starts(firstSys('lead')) && starts(firstSys('m1', 'Builder')) && starts(firstSys('m1.w1', 'Typist')),
+    ['lead', 'm1', 'm1.w1'].map((w) => firstSys(w).slice(0, 60).replace(/\n/g, ' ')).join(' | '));
+  const typistLater = mock.log.filter((x) => x.name === 'Typist').pop();
+  const heardChange = typistLater ? typistLater.messages.filter((m) => m.role === 'user' && /changed their standing instructions/.test(m.content) && /Always answer in French/.test(m.content)) : [];
+  check('a change made while agents work reaches them before their next step', heardChange.length >= 1, typistLater ? typistLater.messages.map((m) => m.role + ':' + String(m.content).slice(0, 50)).join(' | ') : 'no worker');
+  check('the instructions are saved where the next launch finds them', fs.readFileSync(path.join(tmp, 'userData', 'instructions.md'), 'utf8') === 'Always answer in French.');
+  standing.set('');
+  mock.reset(); swarm.reset();
+  mock.brain = () => ({ text: 'ok' });
+  await turn([{ role: 'user', content: 'hello' }], 'session-u2', {});
+  check('without instructions nothing is added to the prompt', !/standing instructions/.test(firstSys('lead')), firstSys('lead').slice(0, 80));
+
+  /* ---------- T. keeping a long conversation small: the checkpoint and the trimming of old tool output ---------- */
+  console.log('\nT. compaction');
+  mock.reset();
+  mock.brain = () => ({ text: '## Request and intent\n- build a deck\n\n## Next step\n- (none)' });
+  const cp = await chat.compact({ model: LEAD, messages: [{ role: 'user', content: 'make a deck' }, { role: 'assistant', content: 'Started the team.' }] });
+  const cpEntry = mock.log[mock.log.length - 1] || { sys: '', messages: [] };
+  const cpReq = { sys: cpEntry.sys, last: String((cpEntry.messages[cpEntry.messages.length - 1] || {}).content || '') };
+  check('/compact asks for a structured checkpoint that merges an earlier one',
+    cp && /Request and intent/.test(cp.summary || '') && /## Team and open work/.test(cpReq.sys) && /## Next step/.test(cpReq.sys) && /<checkpoint> block/.test(cpReq.sys) && /Write the checkpoint now/.test(cpReq.last),
+    [/Request and intent/.test(cp.summary || ''), /## Team and open work/.test(cpReq.sys), /## Next step/.test(cpReq.sys), /<checkpoint> block/.test(cpReq.sys), /Write the checkpoint now/.test(cpReq.last)].join(',') + ' | last=' + String(cpReq.last).slice(0, 80));
+  const long = 'HEAD-LINE\n' + 'x'.repeat(5000) + '\nTAIL: 3 passed, 0 failed';
+  const msgsT = [{ role: 'system', content: 's' }, { role: 'assistant', content: '', tool_calls: [{ id: 'a', type: 'function', function: { name: 'shell', arguments: '{}' } }] }, { role: 'tool', tool_call_id: 'a', content: long }];
+  for (let k = 0; k < 9; k++) msgsT.push({ role: 'tool', tool_call_id: 'b' + k, content: 'recent ' + k });
+  engine.compact(msgsT, true);
+  check('an old tool result keeps its head and its tail (the verdict is at the end), and is smaller',
+    /HEAD-LINE/.test(msgsT[2].content) && /3 passed, 0 failed/.test(msgsT[2].content) && /middle of an older tool output cut/.test(msgsT[2].content) && msgsT[2].content.length < long.length / 2,
+    msgsT[2].content.length + ' ' + msgsT[2].content.slice(-80));
+
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   await mock.close();
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}

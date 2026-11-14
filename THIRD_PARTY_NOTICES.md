@@ -80,6 +80,10 @@ The rules the lead, managers and workers are given (`app/harness/prompts.cjs`, `
 - Anthropic, "How we built our multi-agent research system" (2025), https://www.anthropic.com/engineering/multi-agent-research-system: what a delegation needs (objective, output form, boundary), scaling effort to the job.
 - Fourney et al., "Magentic-One: A Generalist Multi-Agent System for Solving Complex Tasks" (2024), https://arxiv.org/abs/2411.04468: a plan the team revises when progress stalls.
 
+## Compaction and hand-back wording
+
+The `/compact` checkpoint (`COMPACT` in `app/harness/prompts.cjs`), the head-and-tail trimming of oversized tool output (`app/engine.cjs`, `app/harness/index.cjs`) and the wording about what a report or a finished agent means are adapted from the compaction, tool-result-pruner and subagent packages of DeepSeek Harness 0.2.2-rc.3 (`@deepseek-ai/dsh-compaction-basic`, `dsh-compaction-tool-result-pruner`, `dsh-subagent`; MIT, Copyright (c) 2026 DeepSeek), https://github.com/deepseek-ai/deepseek-harness. The text was rewritten for Zenith; no code was copied. `docs/deepseek-harness.md` records what was read and what else could be taken.
+
 ## One-agent mode
 
 The one-agent work mode in `app/harness/prompts.cjs` (`SOLO`) is modelled on the system prompt of DeepSeek Harness (MIT, Copyright (c) 2026 DeepSeek), https://github.com/deepseek-ai/deepseek-harness: the same shape of identity line, look-before-you-change, todo checklist, smallest change, verify and report rules, without its team or delegation instructions. The wording is Zenith's own, adapted rather than copied.
