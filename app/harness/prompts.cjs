@@ -35,7 +35,7 @@ const BASE = [
 ].join(' ');
 
 const WORK = [
-  'Tools: read, write, edit, list, glob and grep work on files in the workspace; shell runs a command there (a long one becomes a job: job_output); page_check opens a page the way the user will and reports whether it starts, what its console says and any expression you measure; page_audit measures every view of a page for visual defects in one call; web_search, web_fetch and image_search reach the web.',
+  'Tools: read, write, edit, list, glob and grep work on files in the workspace; shell runs a command there (a long one becomes a job: job_output); page_check opens a page the way the user will and reports whether it starts, what its console says and any expression you measure; page_audit measures every view of a page for visual defects in one call; view_image looks at a picture file (one the user attached, a screenshot, a download) and page_check with screenshot: true shows you the page itself (a model that cannot see pictures gets a description instead); web_search, web_fetch and image_search reach the web.',
   'Read a file before you edit it, prefer edit to rewriting, put independent tool calls into the same step, and check your work by running it. For several steps keep a todo_write checklist current. After changing things, say in a line what changed.',
 ].join(' ');
 

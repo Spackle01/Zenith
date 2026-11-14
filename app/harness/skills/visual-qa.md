@@ -1,12 +1,14 @@
 ---
 id: visual-qa
 title: Visual checks by measurement
-use: Find visual defects without seeing: overflow, overlap, contrast, broken pictures, misplaced 3D
+use: Find visual defects by measuring (overflow, overlap, contrast, broken pictures, misplaced 3D), then look once
 sources: WCAG 2.2 contrast definition; vercel-labs/web-interface-guidelines; pbakaus/impeccable (Apache-2.0)
 ---
-You cannot see the page, but the page can tell you where everything is.
+The page can tell you where everything is, and one look confirms it.
 
 **Start with page_audit.** One call measures every view (for a deck `slides: 10`; otherwise `views: [...]`) and returns the findings: text outside the window or cut off, overlapping texts, contrast, very small text, pictures that fail or are stretched, sideways scrolling, empty views, console errors. Run it once at the default size and, if the result must work on small screens, once more at 1280×720. That replaces dozens of single looks.
+
+**Then look once.** page_check with `screenshot: true` shows you the page; a model that cannot see pictures is given a description written by one that can. The numbers find what is broken, the look finds what is plain, unbalanced or off in a way no number shows. One look at the finished page, not one after every change.
 
 What the audit cannot measure you measure yourself with a page_check expression (`getBoundingClientRect()` and `getComputedStyle()` answer most questions). The full list, for reference:
 

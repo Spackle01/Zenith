@@ -40,7 +40,16 @@ function save(c) {
   if (!c || typeof c.id !== 'string' || !ID.test(c.id)) return { ok: false };
   const messages = (Array.isArray(c.messages) ? c.messages : [])
     .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
-    .map((m) => ({ role: m.role, content: m.content.slice(0, 50000) }));
+    .map((m) => {
+      const o = { role: m.role, content: m.content.slice(0, 50000) };
+      // The files a message came with (pictures show as thumbnails when the chat is opened again).
+      if (m.role === 'user' && Array.isArray(m.attachments) && m.attachments.length) {
+        o.attachments = m.attachments.slice(0, 8)
+          .filter((a) => a && typeof a.path === 'string' && a.path)
+          .map((a) => ({ path: a.path.slice(0, 600), name: String(a.name || '').slice(0, 160), image: a.image === true }));
+      }
+      return o;
+    });
   if (!messages.length) return { ok: false };
   const prev = read(c.id);
   const now = Date.now();

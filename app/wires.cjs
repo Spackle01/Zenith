@@ -112,11 +112,29 @@ const openai = {
 /* ---------- Anthropic (Claude) ---------- */
 const STOP_ANTHROPIC = { end_turn: 'stop', stop_sequence: 'stop', tool_use: 'tool_calls', max_tokens: 'length', refusal: 'stop' };
 
+// A picture in a message is a data URL (the OpenAI shape the rest of the app keeps); the providers want it split.
+function dataUrl(url) {
+  const m = /^data:([^;,]+);base64,(.*)$/s.exec(String(url || ''));
+  return m ? { mediaType: m[1], data: m[2] } : null;
+}
+// The blocks of a user message: text and pictures in order. Anthropic refuses an empty text block.
+function anthropicUser(content) {
+  if (!Array.isArray(content)) return [{ type: 'text', text: String(content == null ? '' : content) }];
+  const out = [];
+  for (const p of content) {
+    if (!p || typeof p !== 'object') continue;
+    if (p.type === 'text') { if (p.text) out.push({ type: 'text', text: String(p.text) }); continue; }
+    const d = p.type === 'image_url' ? dataUrl(p.image_url && p.image_url.url) : null;
+    if (d) out.push({ type: 'image', source: { type: 'base64', media_type: d.mediaType, data: d.data } });
+  }
+  return out.length ? out : [{ type: 'text', text: '(empty)' }];
+}
+
 function anthropicTurns(messages) {
   const out = [];
   for (const m of messages) {
     if (!m || m.role === 'system') continue;
-    if (m.role === 'user') { pushTurn(out, 'user', [{ type: 'text', text: String(m.content == null ? '' : m.content) }]); continue; }
+    if (m.role === 'user') { pushTurn(out, 'user', anthropicUser(m.content)); continue; }
     if (m.role === 'assistant') {
       const blocks = [];
       if (typeof m.content === 'string' && m.content) blocks.push({ type: 'text', text: m.content });
@@ -234,12 +252,24 @@ function geminiSchema(schema) {
   return out;
 }
 
+function geminiUser(content) {
+  if (!Array.isArray(content)) return [{ text: String(content == null ? '' : content) }];
+  const out = [];
+  for (const p of content) {
+    if (!p || typeof p !== 'object') continue;
+    if (p.type === 'text') { if (p.text) out.push({ text: String(p.text) }); continue; }
+    const d = p.type === 'image_url' ? dataUrl(p.image_url && p.image_url.url) : null;
+    if (d) out.push({ inlineData: { mimeType: d.mediaType, data: d.data } });
+  }
+  return out.length ? out : [{ text: '(empty)' }];
+}
+
 function geminiContents(messages) {
   const names = idNames(messages);
   const out = [];
   for (const m of messages) {
     if (!m || m.role === 'system') continue;
-    if (m.role === 'user') { pushTurn(out, 'user', [{ text: String(m.content == null ? '' : m.content) }]); continue; }
+    if (m.role === 'user') { pushTurn(out, 'user', geminiUser(m.content)); continue; }
     if (m.role === 'assistant') {
       const parts = [];
       if (typeof m.content === 'string' && m.content) parts.push({ text: m.content });
@@ -255,7 +285,8 @@ function geminiContents(messages) {
       pushTurn(out, 'user', [{ functionResponse: { name, response: { content: String(m.content == null ? '' : m.content) } } }]);
     }
   }
-  return out;
+  // Gemini calls the blocks of a turn "parts" (pushTurn keeps them under "content" for the Anthropic shape).
+  return out.map((turn) => ({ role: turn.role, parts: turn.content }));
 }
 
 const google = {

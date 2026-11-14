@@ -107,6 +107,10 @@ contextBridge.exposeInMainWorld('zenith', {
       return () => ipcRenderer.removeListener('brain:changed', listener);
     },
   },
+  // A file attached to a message: its bytes go to the main process, which saves it in the project and answers with its path.
+  attachments: {
+    add: (name, data) => ipcRenderer.invoke('attachments:add', { name: String(name || ''), data }),
+  },
   instructions: {
     get: () => ipcRenderer.invoke('instructions:get'),
     set: (text) => ipcRenderer.invoke('instructions:set', String(text == null ? '' : text)),

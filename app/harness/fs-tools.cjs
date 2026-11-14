@@ -213,7 +213,7 @@ function createFsTools({ getRoot, extraReadRoots } = {}) {
     if (!st.isFile()) return { error: 'Not a file: ' + rel };
     if (st.size > MAX_READ) return { error: 'File is too large (over 10 MB).' };
     const buf = await fs.promises.readFile(r.abs);
-    if (isBinary(buf)) return { error: 'This looks like a binary file, not text.' };
+    if (isBinary(buf)) return { error: /\.(png|jpe?g|webp|gif|bmp|avif|ico)$/i.test(rel) ? 'This is a picture, not text: look at it with view_image.' : 'This looks like a binary file, not text.' };
     const raw = buf.toString('utf8').split(/\r?\n/);
     if (raw[raw.length - 1] === '') raw.pop();
     stateFor(agentId).set(norm(r.abs), { mtimeMs: st.mtimeMs, size: st.size });

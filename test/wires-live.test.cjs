@@ -132,9 +132,9 @@ app.whenReady().then(async () => {
     gemSaid.join('') === 'a.txt says hello.',
     JSON.stringify({ calls: gemCalls, out: gemOut }));
   const gemTurns = g2.body && g2.body.contents || [];
-  const responsePart = gemTurns.slice().reverse().map((m) => (m.content || []).find((p) => p.functionResponse)).find(Boolean);
+  const responsePart = gemTurns.slice().reverse().map((m) => (m.parts || []).find((p) => p.functionResponse)).find(Boolean);
   check('the second round carries the model call and the function response by name',
-    gemTurns.some((m) => m.role === 'model' && (m.content || []).some((p) => p.functionCall && p.functionCall.name === 'read')) &&
+    gemTurns.some((m) => m.role === 'model' && (m.parts || []).some((p) => p.functionCall && p.functionCall.name === 'read')) &&
     Boolean(responsePart) && responsePart.functionResponse.name === 'read' && responsePart.functionResponse.response.content === 'hello',
     JSON.stringify(gemTurns).slice(0, 600));
 

@@ -22,6 +22,7 @@ const providers = require('./providers.cjs');
 const wires = require('./wires.cjs');
 const clis = require('./clis.cjs');
 const plugins = require('./plugins.cjs');
+const vision = require('./vision.cjs');
 
 const WIN = process.platform === 'win32';
 const MAX_ROUNDS = 160;         // tool rounds per API turn (long builds take many)
@@ -31,6 +32,8 @@ const RETRIES = envList(process.env.ZENITH_RETRIES).length ? envList(process.env
 const TRANSIENT = new Set([408, 409, 425, 429, 500, 502, 503, 504, 529]);
 const RETRYABLE_RE = /overload|rate.?limit|too many requests|temporar|try again|busy|capacity|timed? ?out|unavailable/i;
 const CONTEXT_RE = /context|maximum.{0,20}(length|tokens)|too (long|large|many tokens)|token limit|reduce the length/i;
+// What a provider says when a model cannot take pictures (DeepSeek: "unknown variant `image_url`, expected `text`").
+const IMAGE_RE = /image|vision|multimodal|modalit|picture|unknown variant|deserialize|expected .?text|content.{0,12}(type|part)|input_image|unsupported/i;
 const IDLE_MS = Number(process.env.ZENITH_IDLE_MS) || 300000;                // a request silent for this long is cut off and retried
 const CONTEXT_CHARS = Number(process.env.ZENITH_CONTEXT_CHARS) || 320000;    // history size at which old tool traffic is compacted
 const KEEP_TOOL_RESULTS = 8;    // newest tool results kept whole when compacting
@@ -60,6 +63,7 @@ function sizeOf(msgs) {
   let n = 0;
   for (const m of msgs) {
     if (typeof m.content === 'string') n += m.content.length;
+    else if (Array.isArray(m.content)) n += vision.sizeOf(m.content);       // pictures count by a fixed amount, not by their bytes
     if (typeof m.reasoning_content === 'string') n += m.reasoning_content.length;
     if (Array.isArray(m.tool_calls)) for (const c of m.tool_calls) n += ((c.function && c.function.arguments) || '').length;
   }
@@ -88,6 +92,9 @@ function compact(msgs, force) {
     const m = msgs[i];
     if (m.role === 'tool' && typeof m.content === 'string' && m.content.length > OLD_RESULT_CHARS + OLD_RESULT_TAIL + TRIM_NOTE.length) {
       msgs[i] = { ...m, content: m.content.slice(0, OLD_RESULT_CHARS) + TRIM_NOTE + m.content.slice(-OLD_RESULT_TAIL) }; changed = true;
+    } else if (m.role === 'user' && vision.imageCount(m.content)) {
+      // An old picture goes first: it is the heaviest thing in the history. Its name stays in the text before it.
+      msgs[i] = { ...m, content: vision.withoutImages(m.content, '[the pictures above were removed from the history to save context; look at them again with view_image if you need them]') }; changed = true;
     } else if (m.role === 'assistant' && (Array.isArray(m.tool_calls) || typeof m.reasoning_content === 'string')) {
       const calls = Array.isArray(m.tool_calls) ? m.tool_calls.map(shrinkArgs) : null;
       const reasoning = typeof m.reasoning_content === 'string' && m.reasoning_content.length > 400 ? m.reasoning_content.slice(0, 300) + '…' : m.reasoning_content;
@@ -113,7 +120,7 @@ const short = (s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 240);
 
 // CLIs take one prompt: fold the conversation into a short transcript.
 function transcript(messages) {
-  const flat = messages.filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content);
+  const flat = messages.map((m) => ({ role: m.role, content: vision.plain(m.content) })).filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content);
   const last = flat[flat.length - 1];
   if (!last) return '';
   if (flat.length === 1) return last.content;
@@ -190,7 +197,8 @@ function ensureBridge() {
           if (req.url === '/call') {
             const who = String(j.agent || '');
             busy.set(who, (busy.get(who) || 0) + 1); lastCall.set(who, Date.now());
-            try { return reply(200, { result: await toolCall(who, String(j.name || ''), j.args && typeof j.args === 'object' ? j.args : {}) }); }
+            // A tool that showed a picture sends it along; the bridge hands it to the CLI as an image block.
+            try { const result = await toolCall(who, String(j.name || ''), j.args && typeof j.args === 'object' ? j.args : {}); return reply(200, { result, images: vision.take(who).map((i) => ({ name: i.name, mediaType: i.mediaType, data: i.data })) }); }
             finally { busy.set(who, Math.max(0, (busy.get(who) || 1) - 1)); lastCall.set(who, Date.now()); }
           }
           return reply(404);
@@ -232,7 +240,7 @@ const MAX_OUT = 8192;
 async function request(o, make, wire, msgs, hadText) {
   const effKey = o.model.provider + '/' + o.model.id + '/' + (o.effort || '');
   const effTries = o.effort ? (apiEffort.has(effKey) ? [apiEffort.get(effKey)] : effortLadder(o.effort)) : [null];
-  let effIdx = 0, squeezed = false, empty = 0;
+  let effIdx = 0, squeezed = false, empty = 0, blinded = false;
   for (let attempt = 0; ; attempt++) {
     if (o.signal.aborted) throw new Aborted();
     const req = make();
@@ -267,6 +275,15 @@ async function request(o, make, wire, msgs, hadText) {
         try { const j = await res.json(); if (j && j.error) failure = short(j.error.message || j.error) || failure; } catch (e) {}
         // The provider is at its limit: fewer requests go out at once for a while.
         if (res.status === 429 || res.status === 503 || res.status === 529) sched && sched.note(providerOf(o), { limited: true });
+        // The model cannot take pictures: they become descriptions (written by a model that can see), and the
+        // model is remembered as one that cannot, so nothing is sent to it twice.
+        if ((res.status === 400 || res.status === 415 || res.status === 422) && !blinded && vision.hasImages(msgs) && IMAGE_RE.test(failure)) {
+          blinded = true;
+          vision.learn(o.model, false);
+          await vision.blind(msgs, { signal: o.signal });
+          attempt--;
+          continue;
+        }
         // The provider rejected the effort setting: step down (max -> high -> provider default) and try again.
         if ((res.status === 400 || res.status === 422) && wire.effortOn(req.body) && effIdx < effTries.length - 1) {
           effIdx++;
@@ -349,8 +366,21 @@ async function runApi(o) {
       if (o.signal.aborted) throw new Aborted();
       msgs.push({ role: 'tool', tool_call_id: c.id, content: typeof result === 'string' ? result : JSON.stringify(result) });
     }
+    // Pictures a tool showed (view_image, a page screenshot) come after all the results of the round.
+    const shown = vision.take(o.caller);
+    if (shown.length) msgs.push(await seeing(o, shown));
   }
   return out;
+}
+
+// Pictures a tool showed: put in front of a model that can see them, or written out for one that cannot.
+async function seeing(o, shown) {
+  const names = shown.map((s) => s.name).join(', ');
+  if (vision.canSee(o.model) !== 'no') {
+    return { role: 'user', content: vision.compose('Zenith: ' + (shown.length > 1 ? 'the pictures' : 'the picture') + ' you asked to see (' + names + ').', shown) };
+  }
+  const text = await vision.describe(shown, shown.map((s) => s.question).filter(Boolean).join(' '), { signal: o.signal });
+  return { role: 'user', content: 'Zenith: you cannot see pictures, so ' + (text ? 'a vision model described ' + names + ' for you:\n' + text : names + ' could not be shown: no connected model can see pictures') + '.' };
 }
 
 /* ---------- CLI sessions ---------- */

@@ -185,6 +185,23 @@ async function roster() {
   cache = out; cacheOf = c;
   return out.filter((m) => !isLimited(m.provider));
 }
+// Every model that is switched on, as one flat list, whatever the subagent tiers say: [{ key, group, provider, providerName, id, name, level }].
+// For jobs that need a particular ability (a model that can see pictures), not a team's choice of model.
+async function models() {
+  const c = await raw();
+  const off = new Set(prefs().off);
+  const out = [];
+  for (const [group, list] of [['api', c.api], ['subs', c.subs]]) {
+    for (const p of list || []) {
+      for (const m of p.models || []) {
+        const key = p.id + '/' + m.id;
+        if (off.has(key)) continue;
+        out.push({ key, group, provider: p.id, providerName: p.name, id: m.id, name: m.name || m.id, level: profile(p.id, m)[0] });
+      }
+    }
+  }
+  return out;
+}
 // Connections changed: the next roster waits for a fresh list (loading starts right away).
 function invalidate() { cache = null; cacheOf = null; rawCache = null; rawPending = null; gen++; refresh(); }
 
@@ -246,4 +263,4 @@ function rosterText(list, self, load) {
     (notes ? '\n\nThe user\'s instructions for using these models (they take priority):\n' + notes : '');
 }
 
-module.exports = { get, roster, invalidate, noteFailure, isLimited, find, pick, effortFor, effortsOf, rosterText, prefs, setPrefs, NAMES, LEVELS, EFFORTS };
+module.exports = { get, roster, models, invalidate, noteFailure, isLimited, find, pick, effortFor, effortsOf, rosterText, prefs, setPrefs, NAMES, LEVELS, EFFORTS };

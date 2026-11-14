@@ -42,7 +42,10 @@ async function handle(m) {
     if (method === 'tools/call') {
       const r = await post('/call', { name: params && params.name, args: (params && params.arguments) || {} });
       const result = r.result === undefined ? { error: 'No result.' } : r.result;
-      return send({ id, result: { content: [{ type: 'text', text: typeof result === 'string' ? result : JSON.stringify(result) }], isError: Boolean(result && result.error) } });
+      // A picture the tool showed travels as an image block, so the CLI's model sees it.
+      const content = [{ type: 'text', text: typeof result === 'string' ? result : JSON.stringify(result) }];
+      for (const img of Array.isArray(r.images) ? r.images : []) if (img && img.data) content.push({ type: 'image', data: img.data, mimeType: img.mediaType || 'image/png' });
+      return send({ id, result: { content, isError: Boolean(result && result.error) } });
     }
     send({ id, error: { code: -32601, message: 'Method not found' } });
   } catch (e) {

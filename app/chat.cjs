@@ -30,6 +30,8 @@ const decision = require('./decision.cjs');
 const library = require('./harness/library.cjs');
 const P = require('./harness/prompts.cjs');
 const userInstructions = require('./instructions.cjs');
+const attachments = require('./attachments.cjs');
+const vision = require('./vision.cjs');
 
 // The presets and skills the lead chooses from (read fresh, so the user's own files show up at once).
 const libraryText = (brainOn) => {
@@ -63,12 +65,47 @@ function systemPrompt(opts, team) {
   return parts.join('\n\n');
 }
 
+// { role, content } for the conversation, and for a user message the files it came with (checked later, against the project).
 function cleanMessages(list) {
   return (Array.isArray(list) ? list : [])
     .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
     .slice(-60)
-    .map((m) => ({ role: m.role, content: m.content.slice(0, 40000) }));
+    .map((m) => {
+      const o = { role: m.role, content: m.content.slice(0, 40000) };
+      if (m.role === 'user' && Array.isArray(m.attachments) && m.attachments.length) {
+        o.attachments = m.attachments.slice(0, attachments.MAX_PER_MESSAGE).map((a) => ({ path: String((a && a.path) || '').slice(0, 600) })).filter((a) => a.path);
+      }
+      return o;
+    });
 }
+
+// The conversation as models get it: no extra fields (providers refuse them), the files of earlier messages named in their text.
+const asModelMessage = (m, root) => {
+  const files = m.attachments ? attachments.resolve(root, m.attachments) : [];
+  return { role: m.role, content: files.length ? m.content + attachments.note(files) : m.content };
+};
+
+// What the user's message becomes for the model: text, and the attached pictures as pictures when it can see them.
+// A model that cannot gets a description written by one that can; a CLI looks with view_image (the text says so).
+async function messageWithPictures(job, model, files, input, question) {
+  const pics = files.filter((f) => f.image);
+  if (!pics.length || model.group !== 'api') return input;
+  const loaded = [];
+  for (const f of pics) {
+    const p = await vision.fromFile(f.abs);
+    if (p.ok) loaded.push({ ...p, name: f.rel });
+  }
+  if (!loaded.length) return input + '\n\n[Zenith: the attached pictures could not be read.]';
+  if (vision.canSee(model) !== 'no') return vision.compose(input, loaded);
+  job.emit('step', 'Looking at ' + (loaded.length > 1 ? loaded.length + ' pictures' : 'the picture') + ' for ' + (model.name || model.id));
+  const text = await vision.describe(loaded, question, { signal: job.abort.signal });
+  return input + '\n\n' + (text
+    ? '[Zenith: you cannot see pictures, so a vision model described what was attached:\n' + text + ']'
+    : '[Zenith: you cannot see pictures and no connected model can describe them (' + loaded.map((p) => p.name).join(', ') + ').]');
+}
+// A history to keep between turns carries no pictures: their names stay, view_image shows them again.
+const forgetPictures = (list) => list.map((m) => (m && m.role === 'user' && vision.imageCount(m.content)
+  ? { ...m, content: vision.withoutImages(m.content, '[the pictures were removed from the history; look at them again with view_image if you need them]') } : m));
 
 function cleanModel(m) {
   if (!m || typeof m.id !== 'string') return null;
@@ -194,18 +231,23 @@ function send(contents, req) {
     const defs = harness.defsFor('main', opts);
     mainJob = job;
     const latest = messages[messages.length - 1].content;
-    swarm.begin(model, (text) => job.emit('step', text), opts, job.abort.signal, goal ? goal.objective : latest);
+    const files = attachments.resolve(rootOf(), messages[messages.length - 1].attachments);
+    const attached = attachments.note(files);          // what came with the message, named for every agent that reads the request
+    swarm.begin(model, (text) => job.emit('step', text), opts, job.abort.signal, goal ? goal.objective : latest + attached);
 
     // What is new for the main agent in this turn; everything before it comes from its memory when it has one.
     const { mem, continued } = recall(session, model, messages);
-    let input = latest;
+    let input = latest + attached;
     const state = continued || solo ? '' : swarm.stateNote();
     if (state) input += '\n\n' + state;
     if (goal) {
       input += '\n\n' + P.goalRound(goal.objective, 1, goal.max);
       job.emit('goal', null, { state: 'active', round: 1, max: goal.max });
     }
-    let msgs = [...(continued && mem.history ? mem.history : messages.slice(0, -1)), { role: 'user', content: input }];
+    const root = rootOf();
+    const userContent = await messageWithPictures(job, model, files, input, latest);
+    if (job.cancelled) return job.end();
+    let msgs = [...(continued && mem.history ? mem.history : messages.slice(0, -1).map((m) => asModelMessage(m, root))), { role: 'user', content: userContent }];
     let resumeInput = continued ? input : '';
     mem.last = hash(latest);
     let out = '';
@@ -288,6 +330,7 @@ function send(contents, req) {
       return job.fail((e && e.message) || 'Something went wrong.');
     }
     if (job.cancelled) mem.history = null;
+    else if (mem.history) mem.history = forgetPictures(mem.history);
     if (!out && !job.cancelled) return job.fail('No answer came back.');
     job.end();
   })().catch((e) => { catalog.noteFailure(model && model.provider, e && e.message); job.fail((e && e.message) || 'Something went wrong.'); }));

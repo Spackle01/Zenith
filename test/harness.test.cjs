@@ -374,7 +374,7 @@ app.whenReady().then(async () => {
     !names('manager').includes('plugin_list') && !names('main', { plan: true }).includes('plugin_list') &&
     ['team_message', 'team_wait', 'board_post', 'board_read', 'write', 'shell', 'page_check', 'page_audit', 'web_search'].every((n) => names('manager').includes(n)) && !names('manager').includes('subagent_spawn') && !names('manager').includes('blueprint_write') && !names('manager').includes('team_start') &&
     names('manager', { delegate: true }).includes('subagent_spawn') && names('manager', { architect: true }).includes('blueprint_write') && !names('worker', { delegate: true, architect: true }).some((n) => n === 'subagent_spawn' || n === 'blueprint_write') &&
-    names('main', { plan: true }).join(',') === 'read,list,glob,grep,design_list,design_get,todo_write', names('main', { plan: true }).join(','));
+    names('main', { plan: true }).join(',') === 'read,list,glob,grep,view_image,design_list,design_get,todo_write', names('main', { plan: true }).join(','));
 
   /* ---------- K. a CLI that hangs is ended and its agent moved to another model ---------- */
   console.log('\nK. a hung CLI');
@@ -962,6 +962,164 @@ app.whenReady().then(async () => {
     /Think ahead and keep the team busy/.test(require('../app/harness/prompts.cjs').TEAM) && /never spawn one, wait for it, then spawn the next/.test(require('../app/harness/prompts.cjs').PARALLEL) &&
     /call it once per piece, all in the same step/i.test(require('../app/harness/tools.cjs').forRole('manager', { delegate: true }).find((t) => t.name === 'subagent_spawn').description),
     'prompts');
+
+  /* ---------- W. pictures: attached by the user, looked at by an agent, described for a model that cannot see ---------- */
+  console.log('\nW. pictures');
+  const vision = require('../app/vision.cjs');
+  const attachments = require('../app/attachments.cjs');
+  const { nativeImage } = require('electron');
+  const PNG1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const ws3 = path.join(tmp, 'ws3');
+  fs.mkdirSync(ws3, { recursive: true });
+  chat.configure({ root: () => ws3 });
+  harness.setSink(chat.onHarnessEvent);
+  harness.setBrain(false);
+  harness.setRoot(ws3);
+  const EYES = /eyes of an AI agent/;
+  const TEXT_ONLY = { group: 'api', provider: 'mockA', id: 'deepseek-test', name: 'DeepSeek test' };
+  const sawPicture = (messages) => JSON.stringify(messages).includes('"image_url"');
+  catalog.models = async () => [{ key: 'mockA/claude-eyes', group: 'api', provider: 'mockA', providerName: 'mockA', id: 'claude-eyes', name: 'Eyes', level: 'low' }];
+
+  // preparing: scaled down, passed through, converted
+  const bigPng = nativeImage.createFromBitmap(Buffer.alloc(3000 * 2000 * 4, 200), { width: 3000, height: 2000 }).toPNG();
+  const [pBig, pTiny, pSvg, pGif, pText] = await Promise.all([
+    vision.prepare(bigPng), vision.prepare(PNG1),
+    vision.prepare(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="red"/></svg>')),
+    vision.prepare(Buffer.from('R0lGODlhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs=', 'base64')),
+    vision.prepare(Buffer.from('hello world, this is not a picture')),
+  ]);
+  check('a large picture is scaled down to what providers take; a small one is passed through unchanged',
+    pBig.ok && Math.max(pBig.width, pBig.height) === vision.MAX_SIDE && pBig.scaled && pBig.scaled.width === 3000 && pBig.height === Math.round(2000 * vision.MAX_SIDE / 3000) &&
+    pTiny.ok && pTiny.data === PNG1.toString('base64') && !pTiny.scaled,
+    JSON.stringify([pBig.error, pBig.width, pBig.height, pBig.scaled, pTiny.error]));
+  check('an svg and a gif are drawn into a png; something that is not a picture is refused',
+    pSvg.ok && pSvg.mediaType === 'image/png' && pSvg.width === 1024 && pSvg.height === 512 && pGif.ok && pGif.mediaType === 'image/png' && pGif.width === 1 && /not a picture/.test(pText.error || ''),
+    JSON.stringify([pSvg.error, pSvg.width, pSvg.height, pGif.error, pGif.width, pText.error]));
+
+  // attaching: saved in the project, named, checked again before use
+  const a1 = attachments.add(ws3, { name: 'pic.png', data: PNG1 });
+  const a2 = attachments.add(ws3, { name: 'pic.png', data: Buffer.concat([PNG1, Buffer.from('more')]) });
+  const a3 = attachments.add(ws3, { name: 'pic.png', data: PNG1 });
+  const a4 = attachments.add(ws3, { name: 'setup.exe', data: Buffer.from('MZ0000000000') });
+  const a5 = attachments.add(ws3, { name: 'image.png', data: new Uint8Array(PNG1) });
+  const a6 = attachments.add(ws3, { name: 'notes.txt', data: new Uint8Array(Buffer.from('hello')).buffer });
+  const files = attachments.resolve(ws3, [{ path: a1.path }, { path: path.join(os.tmpdir(), 'outside.png') }, { path: 'relative.png' }, { path: a6.path }]);
+  check('an attached file is saved in the project; the same name with other content gets a number, the same bytes are kept once',
+    a1.ok && a1.path === path.join(ws3, '.zenith', 'attachments', 'pic.png') && a1.image === true && a2.name === 'pic-2.png' && a3.path === a1.path && fs.readdirSync(path.join(ws3, '.zenith', 'attachments')).filter((n) => /^pic/.test(n)).length === 2,
+    JSON.stringify([a1, a2.name, a3.path]));
+  check('a pasted picture gets a name of its own, a text file is a file, a program is refused',
+    a5.ok && /^pasted-\d{14}\.png$/.test(a5.name) && a6.ok && a6.image === false && a4.ok === false, JSON.stringify([a5.name, a6, a4]));
+  check('what a message says it carries is checked: only files of the project count, and the note names them',
+    files.length === 2 && files[0].rel === '.zenith/attachments/pic.png' && files[0].image && !files[1].image && /view_image/.test(attachments.note(files)) && /read the other files with read/.test(attachments.note(files)),
+    JSON.stringify(files.map((f) => f.rel)) + attachments.note(files));
+
+  // a message with a picture, for a model that can see
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => (EYES.test(r.sys) ? { text: 'DESC: a single red pixel.' } : r.who === 'lead' ? { text: 'It is a red pixel.' } : { text: 'unexpected ' + r.who });
+  const evW = await turn([{ role: 'user', content: 'What is this?', attachments: [{ path: a1.path }] }], 'session-w', { work: 'agent' });
+  const reqW = mock.log.find((e) => e.who === 'lead');
+  const userW = reqW ? reqW.messages[reqW.messages.length - 1] : null;
+  check('a picture the user attached reaches the model as a picture, with the file named in the text',
+    !errorOf(evW) && userW && Array.isArray(userW.content) && userW.content.some((p) => p.type === 'image_url' && /^data:image\/png;base64,/.test(p.image_url.url)) &&
+    /Attached by the user: \.zenith\/attachments\/pic\.png \(picture\)/.test(userW.content[0].text) && userW.content.some((p) => p.type === 'text' && /\[image: \.zenith\/attachments\/pic\.png/.test(p.text)),
+    errorOf(evW) + ' | ' + JSON.stringify(userW && userW.content).slice(0, 400));
+  check('no field of ours leaks into what providers receive', mock.log.every((e) => e.messages.every((m) => Object.keys(m).every((k) => ['role', 'content', 'tool_calls', 'tool_call_id', 'reasoning_content'].includes(k)))), JSON.stringify(mock.log.map((e) => e.messages.map((m) => Object.keys(m)))).slice(0, 300));
+  // the next message of the same chat: the picture is not sent again, its name stays
+  mock.reset();
+  const evW2 = await turn([{ role: 'user', content: 'What is this?', attachments: [{ path: a1.path }] }, { role: 'assistant', content: 'It is a red pixel.' }, { role: 'user', content: 'And its colour?' }], 'session-w', { work: 'agent' });
+  const reqW2 = mock.log.filter((e) => e.who === 'lead').pop();
+  check('the picture is not carried along for ever: a later message of the chat names it and no longer sends it',
+    !errorOf(evW2) && reqW2 && !sawPicture(reqW2.messages) && /removed from the history/.test(JSON.stringify(reqW2.messages)) && /pic\.png/.test(JSON.stringify(reqW2.messages)),
+    errorOf(evW2) + ' | ' + (reqW2 ? JSON.stringify(reqW2.messages).slice(0, 400) : 'no request'));
+
+  // a model that cannot see: a model that can writes it down
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => (EYES.test(r.sys) ? { text: 'DESC: a single red pixel.' } : r.who === 'lead' ? { text: 'It is red.' } : { text: 'unexpected ' + r.who });
+  const evW3 = await turn([{ role: 'user', content: 'What is this?', attachments: [{ path: a1.path }] }], 'session-w3', { work: 'agent', model: TEXT_ONLY });
+  const leadW3 = mock.log.find((e) => e.who === 'lead');
+  const eyesW3 = mock.log.find((e) => e.model === 'claude-eyes');
+  const lastW3 = leadW3 ? leadW3.messages[leadW3.messages.length - 1] : null;
+  check('a model that cannot see gets a description written by one that can, and never a picture',
+    !errorOf(evW3) && lastW3 && typeof lastW3.content === 'string' && /cannot see pictures/.test(lastW3.content) && /DESC: a single red pixel/.test(lastW3.content) && !sawPicture(leadW3.messages) &&
+    eyesW3 && sawPicture(eyesW3.messages) && evW3.some((e) => e.type === 'step' && /Looking at the picture/.test(e.text || '')),
+    errorOf(evW3) + ' | ' + (lastW3 ? String(lastW3.content).slice(-300) : 'no lead request'));
+
+  // a team: the managers are told about the attached files too, in the request they are handed word for word
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (r.who === 'lead') return r.step === 0 ? { calls: [c('team_start', { plan: 'One manager works from the logo.', managers: [{ name: 'Logo check', role: 'checker', task: 'Check the logo.', done_when: ['said'], files: ['logo-check/'] }] })] } : waitLoop(r, 'Done.');
+    return r.name === 'Logo check' ? { text: 'Looked.' } : { text: 'unexpected ' + r.who };
+  };
+  const evW9 = await turn([{ role: 'user', content: 'Make a page with this logo', attachments: [{ path: a1.path }] }], 'session-w9', {});
+  const managerBrief = first(mock.log, 'm1');
+  check('a manager is told which files the user attached, in the request it is handed word for word',
+    !errorOf(evW9) && /Make a page with this logo/.test(managerBrief) && /Attached by the user: \.zenith\/attachments\/pic\.png \(picture\)/.test(managerBrief) && !sawPicture(mock.log.filter((e) => e.who === 'm1').map((e) => e.messages)),
+    errorOf(evW9) + ' | ' + managerBrief.slice(-400));
+
+  // view_image: an agent looks at a file
+  fs.writeFileSync(path.join(ws3, 'shot.png'), PNG1);
+  const looker = (r) => {
+    if (EYES.test(r.sys)) return { text: 'DESC: a single red pixel.' };
+    if (r.who !== 'lead') return { text: 'unexpected ' + r.who };
+    return r.step === 0 ? { calls: [c('view_image', { path: 'shot.png', question: 'what colour is it?' })] } : { text: 'Looked.' };
+  };
+  swarm.reset(); mock.reset(); mock.brain = looker;
+  const evW4 = await turn([{ role: 'user', content: 'look at shot.png' }], 'session-w4', { work: 'agent' });
+  const secondW4 = mock.log.filter((e) => e.who === 'lead')[1];
+  const toolW4 = secondW4 && secondW4.messages[secondW4.messages.length - 2], pictureW4 = secondW4 && secondW4.messages[secondW4.messages.length - 1];
+  check('view_image: the result says what was shown, and the picture follows the tool results as a picture',
+    !errorOf(evW4) && toolW4 && toolW4.role === 'tool' && /Shown: shot\.png \(1×1/.test(toolW4.content) && pictureW4 && pictureW4.role === 'user' && Array.isArray(pictureW4.content) && pictureW4.content.some((p) => p.type === 'image_url'),
+    errorOf(evW4) + ' | ' + JSON.stringify([toolW4, pictureW4]).slice(0, 400));
+  swarm.reset(); mock.reset(); mock.brain = looker;
+  const evW5 = await turn([{ role: 'user', content: 'look at shot.png' }], 'session-w5', { work: 'agent', model: TEXT_ONLY });
+  const secondW5 = mock.log.filter((e) => e.who === 'lead')[1];
+  const lastW5 = secondW5 && secondW5.messages[secondW5.messages.length - 1];
+  const eyesW5 = mock.log.find((e) => e.model === 'claude-eyes');
+  check('view_image for a model that cannot see: a description comes instead, and the question reaches the describer',
+    !errorOf(evW5) && lastW5 && typeof lastW5.content === 'string' && /DESC: a single red pixel/.test(lastW5.content) && !sawPicture(secondW5.messages) &&
+    eyesW5 && /What the agent wants to know: what colour is it\?/.test(JSON.stringify(eyesW5.messages)),
+    errorOf(evW5) + ' | ' + JSON.stringify(lastW5).slice(0, 300));
+  const readPic = await harness.call('main', 'read', { path: 'shot.png' });
+  const outsideRoot = await harness.call('main', 'view_image', { path: path.join(os.tmpdir(), 'x.png') });
+  const noFile = await harness.call('main', 'view_image', { path: 'nothing.png' });
+  const notAPicture = await harness.call('main', 'view_image', { path: 'pic-note.txt' });
+  check('read sends a picture to view_image; a path outside the project, a missing file and a text file are refused',
+    /view_image/.test(readPic.error || '') && /outside the workspace/.test(outsideRoot.error || '') && /No such file/.test(noFile.error || '') && typeof notAPicture === 'object' && /No such file|not a picture/.test(notAPicture.error || ''),
+    JSON.stringify([readPic, outsideRoot, noFile, notAPicture]));
+
+  // a model that is said to see but cannot: the provider refuses, the picture becomes a description, the model is remembered
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (EYES.test(r.sys)) return { text: 'DESC: red.' };
+    if (r.who !== 'lead') return { text: 'unexpected ' + r.who };
+    if (r.model === 'mystery-model' && sawPicture(r.messages)) return { status: 400, message: 'Failed to deserialize the JSON body into the target type: messages[1]: unknown variant `image_url`, expected `text`' };
+    return { text: 'It is red.' };
+  };
+  const MYSTERY = { group: 'api', provider: 'mockA', id: 'mystery-model', name: 'Mystery' };
+  const evW6 = await turn([{ role: 'user', content: 'What is this?', attachments: [{ path: a1.path }] }], 'session-w6', { work: 'agent', model: MYSTERY });
+  const mysteryReqs = mock.log.filter((e) => e.model === 'mystery-model');
+  check('a provider that refuses pictures: they become a description at once, the answer comes, and the model is not tried again',
+    !errorOf(evW6) && mysteryReqs.length === 2 && sawPicture(mysteryReqs[0].messages) && !sawPicture(mysteryReqs[1].messages) && /DESC: red\./.test(JSON.stringify(mysteryReqs[1].messages)) &&
+    vision.canSee({ provider: 'mockA', id: 'mystery-model' }) === 'no',
+    errorOf(evW6) + ' | requests ' + mysteryReqs.length + ' | ' + vision.canSee({ provider: 'mockA', id: 'mystery-model' }));
+
+  // a page: page_check with screenshot shows it
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => (r.who !== 'lead' ? { text: 'unexpected ' + r.who } : r.step === 0
+    ? { calls: [c('page_check', { html: '<h1 style="color:red">Hello</h1>', screenshot: true, wait_ms: 200 })] } : { text: 'Seen.' });
+  const evW7 = await turn([{ role: 'user', content: 'check a page' }], 'session-w7', { work: 'agent' });
+  const secondW7 = mock.log.filter((e) => e.who === 'lead')[1];
+  const lastW7 = secondW7 && secondW7.messages[secondW7.messages.length - 1];
+  check('page_check with screenshot: the page itself is shown to the agent that asked',
+    !errorOf(evW7) && lastW7 && Array.isArray(lastW7.content) && lastW7.content.some((p) => p.type === 'image_url') && lastW7.content.some((p) => p.type === 'text' && /screenshot of \(html\), \d{3,4}×\d{3,4}/.test(p.text)),
+    errorOf(evW7) + ' | ' + JSON.stringify(lastW7).slice(0, 300));
+
+  // the history stays small
+  const msgsX = [{ role: 'system', content: 's' }, { role: 'user', content: vision.compose('Look at this.', [{ name: 'a.png', mediaType: 'image/png', data: 'A'.repeat(200000) }]) }];
+  for (let k = 0; k < 6; k++) msgsX.push({ role: 'assistant', content: '', tool_calls: [{ id: 'x' + k, type: 'function', function: { name: 'shell', arguments: '{}' } }] }, { role: 'tool', tool_call_id: 'x' + k, content: 'ok ' + k });
+  check('a picture counts by a fixed amount, and an old one is the first thing dropped when the history is compacted',
+    engine.sizeOf(msgsX) < 20000 && engine.compact(msgsX, true) && !sawPicture(msgsX) && /a\.png/.test(JSON.stringify(msgsX[1])) && /look at them again with view_image/.test(JSON.stringify(msgsX[1])),
+    engine.sizeOf(msgsX) + ' ' + JSON.stringify(msgsX[1]).slice(0, 200));
 
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   await mock.close();

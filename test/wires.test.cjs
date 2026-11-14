@@ -104,12 +104,12 @@ test('gemini gets contents, a system instruction and clean tool schemas', () => 
   assert.equal(r.headers['x-goog-api-key'], 'k');
   assert.deepEqual(r.body.systemInstruction, { parts: [{ text: 'You are Zen.' }] });
   const [user, model, toolThenUser] = r.body.contents;
-  assert.deepEqual(user, { role: 'user', content: [{ text: 'read a.txt' }] });
+  assert.deepEqual(user, { role: 'user', parts: [{ text: 'read a.txt' }] });
   assert.equal(model.role, 'model');
-  assert.deepEqual(model.content[1], { functionCall: { name: 'read', args: { path: 'a.txt' } } });
+  assert.deepEqual(model.parts[1], { functionCall: { name: 'read', args: { path: 'a.txt' } } });
   // Gemini alternates turns, so the tool result and the next question share one user turn.
   assert.equal(r.body.contents.length, 3);
-  assert.deepEqual(toolThenUser.content, [
+  assert.deepEqual(toolThenUser.parts, [
     { functionResponse: { name: 'read', response: { content: 'hello' } } },
     { text: 'and now?' },
   ]);

@@ -859,6 +859,8 @@ function designCreatorPrompt(idea) {
   ].join('\n');
 }
 
+// A file of the project (an attachment, a picture) as an address the window may load.
+const fileUrl = (p) => 'zenith://local/?p=' + encodeURIComponent(p);
 const PB = (() => {  const host = document.getElementById('pb');
   const picker = document.getElementById('filePick');
   const ARROW_UP = [12, 4.5, 18.5, 11, 14.25, 11, 14.25, 19.5, 9.75, 19.5, 9.75, 11, 5.5, 11];
@@ -1325,7 +1327,12 @@ const PB = (() => {  const host = document.getElementById('pb');
     }
   }
   function renderChips() {
-    chips.innerHTML = st.attachments.map((f, i) => `<span class="pb-chip">${ICON.file.replace('width="15" height="15"', 'width="12" height="12"')}<span class="pb-chip-name">${esc(f)}</span><button type="button" class="pb-chip-x" data-i="${i}" aria-label="Remove ${esc(f)}">${ICON.x}</button></span>`).join('');
+    chips.innerHTML = st.attachments.map((f, i) => {
+      const x = `<button type="button" class="pb-chip-x" data-i="${i}" aria-label="Remove ${esc(f.name)}">${ICON.x}</button>`;
+      return f.image
+        ? `<span class="pb-chip pb-chip-img"><img src="${esc(fileUrl(f.path))}" alt=""><span class="pb-chip-name">${esc(f.name)}</span>${x}</span>`
+        : `<span class="pb-chip">${ICON.file.replace('width="15" height="15"', 'width="12" height="12"')}<span class="pb-chip-name">${esc(f.name)}</span>${x}</span>`;
+    }).join('');
   }
   chips.addEventListener('click', e => {
     const x = e.target.closest('.pb-chip-x'); if (!x) return;
@@ -1358,9 +1365,38 @@ const PB = (() => {  const host = document.getElementById('pb');
   /* actions */
   function attach() {
     picker.value = '';
-    picker.onchange = () => { const names = [...picker.files].map(f => f.name); if (names.length) { st.attachments.push(...names); renderChips(); syncBar(); } };
+    picker.onchange = () => addFiles([...picker.files]);
     picker.click();
   }
+  // Files from the picker, a paste or a drop are saved in the project (the main process answers with their path), so every agent can reach them.
+  const adding = new Set();
+  const MAX_ATTACHED = 8;
+  async function addFiles(files) {
+    const bridge = window.zenith && window.zenith.attachments;
+    if (!bridge) return;
+    for (const f of files) {
+      if (st.attachments.length >= MAX_ATTACHED) break;
+      const ticket = {};
+      adding.add(ticket);
+      try {
+        const r = await bridge.add(f.name, await f.arrayBuffer());
+        if (r && r.ok) { st.attachments.push({ name: r.name, path: r.path, image: r.image === true }); renderChips(); syncBar(); }
+        else chatEvent('mgr', '<b>' + esc(f.name || 'File') + '</b> · ' + esc((r && r.error) || 'not attached'));
+      } catch (e) { chatEvent('mgr', '<b>' + esc(f.name || 'File') + '</b> · not attached'); }
+      adding.delete(ticket);
+    }
+    input.focus();
+  }
+  const hasFiles = (e) => Boolean(e.dataTransfer) && [...(e.dataTransfer.types || [])].includes('Files');
+  let dropDepth = 0;
+  window.addEventListener('dragenter', (e) => { if (hasFiles(e)) { dropDepth++; host.toggleAttribute('data-drop', true); } });
+  window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+  window.addEventListener('dragleave', (e) => { if (hasFiles(e) && --dropDepth <= 0) { dropDepth = 0; host.removeAttribute('data-drop'); } });
+  window.addEventListener('drop', (e) => { if (!hasFiles(e)) return; e.preventDefault(); dropDepth = 0; host.removeAttribute('data-drop'); addFiles([...e.dataTransfer.files]); });
+  input.addEventListener('paste', (e) => {
+    const files = [...((e.clipboardData && e.clipboardData.files) || [])];
+    if (files.length) { e.preventDefault(); addFiles(files); }
+  });
   let picking = false;
   function pick(row) {
     const kind = menuKind;
@@ -1399,7 +1435,11 @@ const PB = (() => {  const host = document.getElementById('pb');
   function send() {
     const canSend = input.value.trim().length > 0 || st.attachments.length > 0;
     if (!canSend || (st.busy && !/^\/(stop|loop\s+stop|goal\s+stop)\s*$/i.test(input.value.trim()))) return;
-    const text = input.value.trim(), meta = { attachments: [...st.attachments], model: st.model, effort: EFFORTS[st.effortIndex] };
+    if (adding.size) return;
+    const typed = input.value.trim();
+    const only = st.attachments.every((f) => f.image);
+    const text = typed || (st.attachments.length > 1 ? (only ? 'Look at the attached pictures.' : 'See the attached files.') : only ? 'Look at the attached picture.' : 'See the attached file.');
+    const meta = { attachments: [...st.attachments], model: st.model, effort: EFFORTS[st.effortIndex], autoText: !typed };
     input.value = ''; st.attachments = []; st.dismissed = false; closeMenus();
     renderChips(); autosize(); render(); input.focus(); drafted();
     st.onSend && st.onSend(text, meta);
@@ -1492,9 +1532,17 @@ const scroll = () => { logEl.scrollTop = logEl.scrollHeight; };
 
 function chatUser(text, attachments = []) {
   const el = document.createElement('div'); el.className = 'msg me';
-  el.innerHTML = markCmds(esc(text).replace(/\n/g, '<br>')) + (attachments.length ? `<div class="files-att">${attachments.map(f => `<span>${esc(f)}</span>`).join('')}</div>` : '');
+  const att = (f) => (typeof f === 'string' ? `<span>${esc(f)}</span>`
+    : f.image ? `<button type="button" class="att-pic" data-path="${esc(f.path)}" aria-label="${esc(f.name)}"><img src="${esc(fileUrl(f.path))}" alt="${esc(f.name)}"></button>`
+      : `<span class="att-file" data-path="${esc(f.path)}">${esc(f.name)}</span>`);
+  el.innerHTML = (text ? markCmds(esc(text).replace(/\n/g, '<br>')) : '') + (attachments.length ? `<div class="files-att">${attachments.map(att).join('')}</div>` : '');
   logEl.appendChild(el); scroll();
 }
+// A picture or file in a message opens in its own app.
+logEl.addEventListener('click', (e) => {
+  const t = e.target.closest('.att-pic, .att-file');
+  if (t && t.dataset.path && shell && shell.fs) shell.fs.open(t.dataset.path).catch(() => {});
+});
 const toastsEl = document.getElementById('toasts');
 const TOAST_MS = 4800, TOAST_MAX = 4;
 let toastStreak = 0, toastLast = 0;
@@ -2021,8 +2069,9 @@ async function ask(text, meta, extra, shown) {
   }
   HM.show(false);
   lastModel = meta.model;
-  chatUser(shown || text, meta.attachments);
-  history.push({ role: 'user', content: text });
+  const files = (meta.attachments || []).filter((f) => f && f.path).map((f) => ({ name: f.name, path: f.path, image: f.image === true }));
+  chatUser(meta.autoText ? '' : (shown || text), files);
+  history.push(files.length ? { role: 'user', content: text, attachments: files } : { role: 'user', content: text });
   reheat(0.15);
   PB.setBusy(true);
   const c = { id: newId(), el: null, seg: null, text: '', raf: 0, finished: false, thought: thoughtLine(), todo: null, delivered: new Set() };
@@ -2156,14 +2205,14 @@ function openChat(doc) {
   endCurrent();
   history.length = 0;
   delivered = [];
-  for (const m of doc.messages || []) history.push({ role: m.role, content: m.content });
+  for (const m of doc.messages || []) history.push(Array.isArray(m.attachments) && m.attachments.length ? { role: m.role, content: m.content, attachments: m.attachments } : { role: m.role, content: m.content });
   chatId = doc.id;
   session = doc.session || doc.id;
   lastModel = doc.model || null;
   logEl.textContent = '';
   const nodes = [];
   for (const m of history) {
-    if (m.role === 'user') { chatUser(m.content); nodes.push(null); continue; }
+    if (m.role === 'user') { chatUser(m.content, m.attachments || []); nodes.push(null); continue; }
     const el = document.createElement('div'); el.className = 'msg zen';
     logEl.appendChild(el);          // in the document first, so diagrams can measure the column
     renderMD(el, m.content);

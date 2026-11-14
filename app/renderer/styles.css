@@ -667,6 +667,14 @@
 .pb-chip-name { max-width: 150px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .pb-chip-x { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; opacity: .6; transition: opacity 120ms, background-color 120ms; }
 .pb-chip-x:hover { background: color-mix(in srgb, var(--ink) 10%, transparent); opacity: 1; }
+/* A picture in the prompt bar is a small tile with its thumbnail; in a message it is a thumbnail that opens on a click. */
+.pb-chip-img { height: 44px; padding: 3px 4px 3px 3px; gap: 8px; border-radius: 12px; }
+.pb-chip-img img { display: block; width: 38px; height: 38px; border-radius: 9px; object-fit: cover; }
+.pb-chip-img .pb-chip-name { max-width: 78px; }
+#pb[data-drop] .pb-field { outline: 2px dashed color-mix(in srgb, var(--ink) 35%, transparent); outline-offset: 4px; }
+.msg.me .att-pic { padding: 0; border: 0; background: none; cursor: pointer; line-height: 0; border-radius: 10px; }
+.msg.me .att-pic img { display: block; max-width: 240px; max-height: 170px; border-radius: 10px; }
+.msg.me .att-file { cursor: pointer; }
 .pb-type { position: relative; --fade-t: 0px; --fade-b: 0px; }
 .pb-input { position: relative; z-index: 2; display: block; width: 100%; padding: 0; border: 0; background: transparent; color: transparent; caret-color: var(--ink); font: inherit; font-size: 14px; line-height: 22px; resize: none; outline: none; overflow-wrap: anywhere; overflow-y: hidden; scroll-behavior: smooth; overscroll-behavior: contain;
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--fade-t), #000 calc(100% - var(--fade-b)), transparent 100%);

@@ -94,6 +94,8 @@ const isWorking = (a) => a.status === 'working';
 const isPending = (a) => a.status === 'working' || a.status === 'queued';
 const label = (a) => '“' + a.name + '”';
 const roleOf = (caller) => (caller === 'main' ? 'main' : (agents.get(caller) || {}).role || null);
+const isDescriber = (caller) => /^vision:\d+$/.test(String(caller));          // a model describing a picture for one that cannot see
+const imageTool = require('./harness/image-tools.cjs').def;
 const childrenOf = (caller) => [...agents.values()].filter((a) => a.parent === caller);
 const pendingChildren = (caller) => childrenOf(caller).filter(isPending);
 function isDescendant(a, caller) {
@@ -1312,6 +1314,8 @@ function withNotes(caller, a, name, result, extra) {
 
 // Every tool call of every agent lands here: the team tools run in the swarm, the rest in the harness.
 async function call(caller, name, args, signal) {
+  // A model that looks at a picture for another one (vision.cjs describe) may use view_image and nothing else.
+  if (isDescriber(caller)) return name === 'view_image' ? harness.call(caller, name, args, signal) : { error: 'The tool ' + name + ' is not available here.' };
   const role = roleOf(caller);
   if (!role) return { error: 'Unknown agent.' };
   name = String(name || '');
@@ -1367,7 +1371,7 @@ async function call(caller, name, args, signal) {
   return withNotes(caller, a, name, result, extra);
 }
 
-engine.setTools((caller) => (roleOf(caller) ? toolsOf(caller) : []), call);
+engine.setTools((caller) => (roleOf(caller) ? toolsOf(caller) : isDescriber(caller) ? [imageTool] : []), call);
 
 // For the lead at the start of a turn that does not remember the earlier ones.
 function stateNote() {

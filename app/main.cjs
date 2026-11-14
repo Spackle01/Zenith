@@ -167,7 +167,7 @@ ipcMain.on('settings:open', openSettings);
 ipcMain.handle('app:version', () => app.getVersion());
 
 // Updates: the button in the corner lights up by itself when a newer Zenith has been released (updater.cjs).
-// 0.0.12-a is written the way the releases are named: 0.0.12a.
+// 0.0.13-a is written the way the releases are named: 0.0.13a.
 const shownVersion = (v) => String(v || '').replace(/-(?=[a-z])/i, '');
 const updater = require('./updater.cjs').createUpdater({
   version: app.getVersion(),
@@ -572,6 +572,10 @@ const standingInstructions = require('./instructions.cjs');
 ipcMain.handle('instructions:get', (e) => (brainSender(e) ? standingInstructions.get() : ''));
 ipcMain.handle('instructions:set', (e, text) => (brainSender(e) && typeof text === 'string' ? standingInstructions.set(text) : false));
 standingInstructions.onChange((text) => broadcast('instructions:changed', text));
+
+// Files attached to a message (a button, a paste, a drop): saved into the project so that every agent can reach them (attachments.cjs).
+const fileAttachments = require('./attachments.cjs');
+ipcMain.handle('attachments:add', (e, f) => (brainSender(e) ? fileAttachments.add(wsPath(), f) : denied));
 
 // Chat history (saved conversations).
 const history = require('./history.cjs');

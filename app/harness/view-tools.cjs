@@ -12,6 +12,7 @@ const { BrowserWindow, session } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
+const vision = require('../vision.cjs');
 
 const WAIT_DEFAULT = 1500, WAIT_MAX = 15000;
 const LOAD_TIMEOUT = 20000, EVAL_TIMEOUT = 10000;
@@ -34,7 +35,7 @@ const defs = [{
       wait_ms: { type: 'integer', description: 'How long the page runs before it is read. Default 1500, max 15000.', minimum: 0, maximum: WAIT_MAX },
       width: { type: 'integer', description: 'Viewport width, default 1280.', minimum: 200, maximum: 2560 },
       height: { type: 'integer', description: 'Viewport height, default 800.', minimum: 200, maximum: 1600 },
-      screenshot: { type: 'boolean', description: 'Also save a PNG of the page; its path is returned.' },
+      screenshot: { type: 'boolean', description: 'Also take a picture of the page: it is saved as a PNG (its path is returned) and shown to you right after this call, or described to you if your model cannot see pictures. Use it to look at how the page really looks.' },
     },
     required: [],
     additionalProperties: false,
@@ -151,7 +152,7 @@ function createViewTools(options) {
     return { url: pathToFileURL(abs).href + (m[2] || ''), shown: path.relative(root, abs).split(path.sep).join('/') + (m[2] || '') };
   }
 
-  async function pageCheck(a, signal) {
+  async function pageCheck(a, signal, agent) {
     const t = typeof a.html === 'string' && a.html.trim() ? inline(a.html, a.base) : target(a.path);
     if (t.error) return t;
     const width = clamp(a.width, 200, 2560, 1280), height = clamp(a.height, 200, 1600, 800);
@@ -264,6 +265,13 @@ function createViewTools(options) {
             if (a.screenshot === true) {
               const file = path.join(spillDir(), 'page-' + Date.now() + '-' + (++seq) + '.png');
               try { fs.writeFileSync(file, img.toPNG()); out.screenshot = file; } catch (e) {}
+              // The agent that asked gets to see it (or a description of it).
+              if (agent) {
+                try {
+                  const p = await vision.prepare(img.toPNG());
+                  if (p.ok) { vision.push(agent, { name: 'screenshot of ' + t.shown, mediaType: p.mediaType, data: p.data, width: p.width, height: p.height, question: 'How does this page look? Name anything cut off, overlapping, unreadable, misaligned or empty.' }); out.screenshot_shown = true; }
+                } catch (e) { /* the numbers above are still true */ }
+              }
             }
           }
         } catch (e) {}
@@ -332,9 +340,9 @@ function createViewTools(options) {
       '\nMeasured: text outside the window or cut off, overlapping texts, contrast, very small text, pictures that fail or are stretched, sideways scrolling, empty views, console errors. Not measured: whether it looks good, and whether the content is right.';
   }
 
-  async function call(_agent, name, args, signal) {
+  async function call(agent, name, args, signal) {
     const a = args && typeof args === 'object' ? args : {};
-    if (name === 'page_check') return pageCheck(a, signal);
+    if (name === 'page_check') return pageCheck(a, signal, agent);
     if (name === 'page_audit') return pageAudit(a, signal);
     return { error: 'Unknown tool: ' + name };
   }

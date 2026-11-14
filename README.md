@@ -4,6 +4,7 @@ Zenith is a desktop app (Windows, Electron) that runs an **agent swarm**: you ta
 
 - **A team, not one agent.** The lead decides which managers a job needs (research, design, build, composition, review, …), starts them at once and keeps them in step. Managers hand pieces to workers. A shared blueprint, a board and per-agent file ownership keep the parts fitting together. See [docs/swarm.md](docs/swarm.md).
 - **Brain mode.** Each project gets an Obsidian-style vault of short linked Markdown notes that every agent reads and writes, drawn as a graph. It is also the team's todo list: task files in `Tasks/` that managers make and workers claim, tick and extend. See [docs/brain.md](docs/brain.md).
+- **Pictures.** Attach, paste or drop a picture into a message; every agent can look at picture files and page screenshots, and a model that cannot see gets a description from one that can. See [docs/vision.md](docs/vision.md).
 - **Design systems.** Eleven open-source design systems and 34 slide templates, each a full `DESIGN.md`; pick one with `/design` and the agents build from its real tokens. See [docs/designs.md](docs/designs.md).
 - **Providers, plugins, MCP.** Connect API providers and CLIs in Settings, spread subagents over all of them, add plugins and MCP servers. See [docs/providers.md](docs/providers.md).
 - **Updates.** The round arrow at the bottom left lights up when a newer release is published here and installs it. See [docs/updates.md](docs/updates.md).

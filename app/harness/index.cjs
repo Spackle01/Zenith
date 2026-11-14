@@ -6,6 +6,7 @@
 //   shell     shell, job_output, job_kill                (shell-tools; PowerShell/bash in the workspace; long runs become jobs)
 //   view      page_check, page_audit                     (view-tools; opens a page like the user will and reports what happens;
 //                                                         the audit measures every view for visual defects in one call)
+//   image     view_image                                 (image-tools; a picture file comes into the conversation: seen, or described for a model that cannot see)
 //   web       web_search, web_fetch, image_search        (web-tools; the public web: search, read, free pictures, downloads)
 //   plan      todo_write                                 (visible checklist for multi-step work; while Brain mode is on the brain's task lists replace it)
 //   goal      goal_update                                (only while a /goal runs)
@@ -23,6 +24,7 @@ const path = require('node:path');
 const { createFsTools } = require('./fs-tools.cjs');
 const { createShellTools } = require('./shell-tools.cjs');
 const { createViewTools } = require('./view-tools.cjs');
+const { createImageTools } = require('./image-tools.cjs');
 const { createWebTools } = require('./web-tools.cjs');
 const declared = require('./tools.cjs');
 const decisionTools = require('./decision-tools.cjs');
@@ -33,6 +35,7 @@ const brainTasks = require('../brain-tasks.cjs');
 const plugins = require('../plugins.cjs');
 const pluginTools = require('./plugin-tools.cjs');
 const designTools = require('./design-tools.cjs');
+const vision = require('../vision.cjs');
 
 const state = { root: null, access: 'turbo', approver: null, sink: () => {}, brain: false, work: 0, brainBase: 0 };
 const todos = new Map();   // agent -> [{content, status}]
@@ -55,6 +58,11 @@ const shell = createShellTools({
 });
 
 const view = createViewTools({ getRoot: () => state.root, spillDir });
+// view_image reads the workspace, the folder of the user's attachments and what Zenith writes for itself (page screenshots, pictures for a describer).
+const images = createImageTools({
+  getRoot: () => state.root,
+  extraRoots: () => [spillDir(), path.join(app.getPath('userData'), 'chat'), path.join(app.getPath('userData'), 'attachments')],
+});
 // In Ask access a request to the web waits for the user's Allow, like a shell command.
 const web = createWebTools({
   getRoot: () => state.root,
@@ -116,10 +124,10 @@ function defsFor(role, opts = {}) {
   if (opts.plan) {
     let planList = list.filter((d) => READ_ONLY.has(d.name));
     if (state.brain) planList = planList.concat(brainTools.defsFor(false));
-    return planList.concat(designTools.lookDefs, plugins.defs({ plan: true }), TODO);
+    return planList.concat(images.defs, designTools.lookDefs, plugins.defs({ plan: true }), TODO);
   }
   // In Brain mode the todo list is the brain's (brain_task), for every role: one list the whole team shares.
-  list = list.concat(shell.defs, view.defs, web.defs, plugins.defs(), state.brain ? [] : [TODO]);
+  list = list.concat(shell.defs, view.defs, images.defs, web.defs, plugins.defs(), state.brain ? [] : [TODO]);
   if (state.brain) list = list.concat(brainTools.defsFor(true));
   if (opts.decision) list = list.concat(decisionTools.defs);
   if (opts.grant) list = list.concat(decisionTools.grant);
@@ -152,6 +160,7 @@ function describe(name, args) {
     case 'job_kill': return 'Stopped job ' + cut(a.id, 12);
     case 'page_check': return a.html && !a.path ? 'Tried a page' : 'Checked ' + rel(String(a.path || '').split(/[?#]/)[0]);
     case 'page_audit': return 'Audited ' + rel(String(a.path || '').split(/[?#]/)[0]);
+    case 'view_image': return 'Looked at ' + (Array.isArray(a.paths) && a.paths.length > 1 ? a.paths.length + ' pictures' : rel(Array.isArray(a.paths) && a.paths.length ? a.paths[0] : a.path));
     case 'web_search': return 'Searched the web for ' + cut(a.query, 50);
     case 'image_search': return 'Looked for pictures of ' + cut(a.query, 50);
     case 'web_fetch': return a.save_as ? 'Saved ' + rel(a.save_as) : 'Read ' + cut(String(a.url || '').replace(/^https?:[/][/](www[.])?/, ''), 60);
@@ -209,6 +218,7 @@ async function call(agent, name, args, signal) {
     if (files.defs.some((d) => d.name === name)) return fit(await files.call(agent, name, args || {}));
     if (shell.defs.some((d) => d.name === name)) return fit(await shell.call(agent, name, args || {}, signal));
     if (view.defs.some((d) => d.name === name)) return fit(await view.call(agent, name, args || {}, signal));
+    if (images.defs.some((d) => d.name === name)) return fit(await images.call(agent, name, args || {}));
     if (web.defs.some((d) => d.name === name)) return fit(await web.call(agent, name, args || {}, signal));
     if (decisionTools.enabled() && decisionTools.defs.some((d) => d.name === name)) return fit(await decisionTools.call(name, args || {}));
     if (pluginTools.defs.some((d) => d.name === name)) {
@@ -318,7 +328,7 @@ module.exports = {
   setSink(fn) { state.sink = typeof fn === 'function' ? fn : () => {}; },
   setPluginHost(h) { pluginTools.setHost(h); },
   setDesignHost(h) { designTools.setHost(h); },
-  forget(agent) { files.forget(agent); todos.delete(agent); },
+  forget(agent) { files.forget(agent); todos.delete(agent); vision.forget(agent); },
   // An agent's checklist: in Brain mode what its task list in the brain says, else its todo_write list.
   todosOf: (agent) => {
     if (state.brain) { const t = brainTasks.todosOf(agent); if (t.length) return t; }
