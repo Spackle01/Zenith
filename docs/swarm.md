@@ -44,6 +44,7 @@ shape exists.
 | Rework says what was wrong and what good looks like; a part wrong three times is changed, never re-sent unchanged | `prompts.cjs` `TEAM`, `swarm.cjs` `promptFor` | the same brief sent again and again |
 | Agents that fail before their first step are counted; two in a row tell the lead to stop and report | `swarm.cjs` `finish`, `reportsMessage` | a lead re-delegating into a provider that is down |
 | Brain mode: the job's todo list is a task file in the brain, made by Zenith at `team_start`, closed with each agent's report | `brain-tasks.cjs`, `swarm.cjs` | a team that forgets what is open (see [brain.md](brain.md)) |
+| Keeping hands busy: "think ahead, start everything that can run in one step, never spawn one, wait, spawn the next" in the lead, manager and `subagent_spawn`/`subagent_wait` texts; the spawn result says how many of the caller's agents run and, in Brain mode, which items in its list nobody has; a `subagent_wait` with such items comes back at once (once per set of items, at most four times) instead of blocking; without the brain a second spawn that began beside nothing is pointed out | `prompts.cjs` `TEAM`, `PARALLEL`, `harness/tools.cjs`, `swarm.cjs` `idleNote`, `brain-tasks.cjs` `freeFor` | a team that works one agent at a time while pieces that could run sit unstarted |
 
 ## Deliberately not done
 

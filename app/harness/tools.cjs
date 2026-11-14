@@ -210,14 +210,14 @@ function subagentSubtools(role) {
   }, ['name', 'task', 'done_when']);
   return [
     { name: 'spawn', description: lead
-        ? 'Start one more manager, from a preset or of your own making (after the kick-off, when the job turns out to need it). It gets the plan, the team and the board like the others.'
-        : 'Hand one sizeable, independent piece of your work to a worker. It builds the piece in parallel with you and reports back to you. Start all pieces in the same step. The worker does not see your conversation: Zenith gives it your task, its checks, its files, the skills you pass on, the blueprint, the team, the board and the user\'s request.',
+        ? 'Start one more manager, from a preset or of your own making (after the kick-off, when the job turns out to need it). It gets the plan, the team and the board like the others. It returns at once and the manager works in the background: call it once per manager, all in the same step, never one, wait, next.'
+        : 'Hand one sizeable, independent piece of your work to a worker. It returns at once and the worker builds in parallel with you and with the other workers, then reports back to you. Call it once per piece, all in the same step, before you wait: spawn, wait, spawn is one at a time and wastes the team. A piece that needs another worker\'s result starts here too, with needs. The worker does not see your conversation: Zenith gives it your task, its checks, its files, the skills you pass on, the blueprint, the team, the board and the user\'s request.',
       params: lead ? managerProps(['name', 'task']) : worker() },
     { name: 'message', description: 'Steer a ' + kid + ': a correction, new information, an answer to its question. A running one reads it at its next step; a finished one picks the work up again with everything it knows.',
       params: S.obj({ agent, text: S.str('The message: specific, with file names and exact names where they matter.') }, ['agent', 'text']) },
     { name: 'status', description: 'See your ' + kid + 's: state, current step and running time. Omit agent to list all.',
       params: S.obj({ agent }) },
-    { name: 'wait', description: 'Wait for your ' + kid + 's. Returns as soon as a report or a message for you is in (not only when all are done), with the reports of those that finished and the state of the rest. Deal with what came in, then call it again.',
+    { name: 'wait', description: 'Wait for your ' + kid + 's. Returns as soon as a report or a message for you is in (not only when all are done), with the reports of those that finished and the state of the rest. Deal with what came in, then call it again. Start everything that can run before you wait: while one piece is being built, no other piece that could be built should be waiting for you.',
       params: S.obj({ agents: S.arr(agent, 'Wait only for these. Default: all of yours.'), timeout: S.int('Seconds, default 600.', { minimum: 5, maximum: 1800 }) }) },
     { name: 'result', description: 'Read a ' + kid + '\'s full report again.', params: S.obj({ agent }, ['agent']) },
     { name: 'stop', description: 'Stop a ' + kid + (lead ? ' (and its workers)' : '') + ' when its work is no longer needed or it is stuck.',

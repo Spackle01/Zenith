@@ -79,6 +79,9 @@ let mainSignal = null;
 let mainRequest = '';           // the user's message that started this turn, passed on word for word
 const mainInbox = [];           // [{ text, fyi }] for the lead
 const lead = { held: false };
+// Per caller (the lead is 'main'): how many spawns in a row began with nothing else running, and the free items it was last told about.
+const pace = new Map();         // caller -> { singles, key, told }
+const IDLE_TOLD = 4;            // how often one caller is stopped before waiting because work it could hand out is unstarted
 const waiters = new Set();
 const listeners = new Set();
 // Requests go through one door (app/scheduler.cjs), so that the swarm runs as fast as the providers
@@ -495,9 +498,9 @@ function promptFor(a, roster) {
   const grant = decision.available();
   if (a.delegate) {
     lines.push('# Your workers',
-      'Do the small things yourself. Hand every sizeable piece that can be built on its own to a worker with subagent_spawn, all pieces in the same step. A worker sees only its brief and the blueprint, not this conversation, so give it the objective, its boundary, its own files, the form of the result, 2 to 4 checks and the skills it needs (skills: [...]; ' +
-        (a.passSkills.length ? 'left out, it gets your standard set: ' + a.passSkills.join(', ') : 'left out, it gets none') + '). Two to five workers is normal, not one per file. needs: [...] starts a worker when someone else\'s result is in.',
-      'While they build, do your own share; then subagent_wait, check each report against its checks as it comes in, and send corrections to the same worker with subagent_message: what was wrong and what good looks like (it keeps what it knows). A worker that is stuck or comes back wrong a third time gets something changed (the piece split, more context, another model), never the same brief again. You answer for what your workers deliver.',
+      'Do the small things yourself. Hand every sizeable piece that can be built on its own to a worker with subagent_spawn. ' + P.PARALLEL + ' A worker sees only its brief and the blueprint, not this conversation, so give it the objective, its boundary, its own files, the form of the result, 2 to 4 checks and the skills it needs (skills: [...]; ' +
+        (a.passSkills.length ? 'left out, it gets your standard set: ' + a.passSkills.join(', ') : 'left out, it gets none') + '). Two to six workers is normal, not one per file.',
+      'Then subagent_wait, check each report against its checks as it comes in, and send corrections to the same worker with subagent_message: what was wrong and what good looks like (it keeps what it knows). A worker that is stuck or comes back wrong a third time gets something changed (the piece split, more context, another model), never the same brief again. You answer for what your workers deliver.',
       'Skills you can pass:\n' + library.skillList(null, { brain: harness.brainOn() }),
       ...(grant ? ['You have decision_ask: typed questions (noul = probability, choice, score) answered with no generation step, for your own bounded, repeated judgements. Workers start with it; pass decision: false for a piece that is pure building, writing or exploring, or change it later with decision_grant (use: false takes it back).'] : []),
       ...(roster ? [roster] : []));
@@ -866,6 +869,29 @@ const brief = (a, withReport) => {
   return o;
 };
 
+/* ---------- keeping hands busy ---------- */
+// A lead or manager that starts one agent, waits for it and only then starts the next turns a team into a queue. Zenith
+// cannot know what a job still holds, but the brain's list can: items in the caller's own list that nothing waits for
+// and nobody has are work that could be running. The caller is told when it spawns and again before it waits.
+const paceOf = (caller) => { let p = pace.get(caller); if (!p) pace.set(caller, p = { singles: 0, key: '', told: 0 }); return p; };
+function freeWork(caller) {
+  if (!harness.brainOn()) return [];
+  try { return tasks.freeFor(caller); } catch (e) { return []; }
+}
+const startHint = (caller, free) => 'Free to start now in [[' + free[0].file + ']], nobody has them: ' +
+  free.slice(0, 6).map((i) => i.id + ' ' + oneLine(i.text, 80)).join('; ') + (free.length > 6 ? '; … ' + (free.length - 6) + ' more' : '') +
+  '. What can run beside the others, start now: one ' + (caller === 'main' ? 'manager' : 'worker') + ' per piece, all in the same step, each told its items by number. What you do yourself, claim with brain_task.';
+// Said once per set of free items (and at most IDLE_TOLD times): before a wait that would leave them unstarted.
+function idleNote(caller) {
+  const free = freeWork(caller);
+  if (!free.length) return '';
+  const p = paceOf(caller);
+  const key = free.map((i) => i.id).join(',');
+  if (p.key === key || p.told >= IDLE_TOLD) return '';
+  p.key = key; p.told++;
+  return startHint(caller, free) + ' ' + pendingChildren(caller).length + ' at work now.';
+}
+
 const TOOLS = {
   async spawn(caller, args) {
     if (agents.size >= MAX_AGENTS) return { error: 'The team is full (' + MAX_AGENTS + ' agents in this chat). Reuse a finished one with subagent_message.' };
@@ -878,6 +904,9 @@ const TOOLS = {
       if (!n) return { error: 'Not started: nobody on the team is called "' + r + '" (needs). On the team: ' + ([...agents.values()].map((x) => x.id + ' ' + label(x)).join(', ') || 'nobody yet') + '.' };
       if (n.id !== caller && !needs.includes(n.id)) needs.push(n.id);
     }
+    const p = paceOf(caller);
+    const alone = !pendingChildren(caller).length;       // nothing of this caller's is running next to the new one
+    p.singles = alone ? p.singles + 1 : 0;
     const a = create(d.spec, needs);
     runlog.log('agent.create', { id: a.id, name: a.name, by: caller, preset: a.preset || undefined, needs: needs.length ? needs : undefined });
     // Brain mode: the manager's list gets the worker's line (or hands it the items it named), so the list is true from the start.
@@ -889,7 +918,12 @@ const TOOLS = {
       } catch (e) { listed = null; }
     }
     await release();
-    return listed ? { ...describe(a), task_list: '[[' + listed.name + ']] ' + listed.ids.join(', ') } : describe(a);
+    const out = listed ? { ...describe(a), task_list: '[[' + listed.name + ']] ' + listed.ids.join(', ') } : describe(a);
+    out.running = pendingChildren(caller).length;        // of this caller's agents, at work or queued
+    const free = freeWork(caller);
+    if (free.length) out.free = startHint(caller, free);
+    else if (alone && p.singles >= 2) out.note = 'Nothing else of yours was running when this one started, so it runs beside nothing. If other pieces can start without its result, start them now in this step (one spawn per piece; needs: [...] for one that has to wait for another).';
+    return out;
   },
 
   message(caller, args) {
@@ -923,7 +957,15 @@ const TOOLS = {
     const box = boxOf(caller);
     const unread = () => list.filter((a) => !isPending(a) && !a.reported);
     const open = () => list.filter(isPending);
-    if (!open().length && !unread().length && !(box && box.length)) return { all_finished: true, finished: [], note: 'Nobody is at work and there is no unread report.' };
+    if (!open().length && !unread().length && !(box && box.length)) {
+      const idle = idleNote(caller);
+      return { all_finished: true, finished: [], note: 'Nobody is at work and there is no unread report.' + (idle ? ' ' + idle : '') };
+    }
+    // About to wait while work that could run is not started: say so first, once, instead of blocking.
+    if (!unread().length && !urgent(box)) {
+      const idle = idleNote(caller);
+      if (idle) return { finished: [], at_work: open().map((a) => brief(a, false)), all_finished: false, note: 'Not waiting yet. ' + idle + ' Then call subagent_wait.' };
+    }
     const self = agents.get(caller);
     if (open().length) step(caller, 'Waiting for ' + open().map(label).join(', '));
     if (self) setActivity(self, 'waiting');
@@ -937,6 +979,10 @@ const TOOLS = {
     if (!out.all_finished) {
       out.note = (done.length ? 'Look at what came in' : got.length ? 'Deal with the messages' : 'Nobody has finished yet') +
         ', then call subagent_wait again for the ' + out.at_work.length + ' still to come.';
+      // A report came in and little is left running: this is the moment to start what the report unlocks.
+      const idle = done.length ? idleNote(caller) : '';
+      if (idle) out.note += ' ' + idle;
+      else if (done.length && out.at_work.length <= 1) out.note += ' Only ' + out.at_work.length + ' still at work: if a piece can start now without waiting for it, start it in this step.';
     }
     return out;
   },
@@ -1364,7 +1410,7 @@ module.exports = {
     module.exports.stopAll();
     for (const id of agents.keys()) harness.forget(id);
     harness.forget('main');
-    agents.clear(); mSeq = 0; mainInbox.length = 0;
+    agents.clear(); mSeq = 0; mainInbox.length = 0; pace.clear();
     team.plan = ''; team.structure = ''; team.structureBy = ''; team.version = 0; team.shared = []; team.board = []; team.posts = 0; team.barren = 0;
     tasks.reset();                 // the lists stay in the brain; a new chat starts a new job
     lead.held = false;

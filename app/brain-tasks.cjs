@@ -379,6 +379,16 @@ function openFor(agent) {
   return out;
 }
 
+// Work in the agent's own list that can start now and that nobody has: open, nothing it waits for, no owner.
+// A lead or manager that waits while such items exist leaves hands idle.
+function freeFor(agent) {
+  const ref = agent === 'main' ? state.master : state.byAgent.get(agent);
+  if (!ref || (agent !== 'main' && state.fileOwner.get(keyOf(ref)) !== agent)) return [];
+  const doc = load(ref);
+  if (!doc) return [];
+  return ready(doc.items).filter((it) => !it.owner).map((it) => ({ file: nameOf(ref.path), id: it.id, text: it.text }));
+}
+
 /* ---------- what agents see ---------- */
 
 const UI_STATUS = { open: 'pending', doing: 'in_progress', done: 'completed', blocked: 'pending', dropped: 'completed' };
@@ -661,7 +671,7 @@ module.exports = {
   FOLDER,
   setBrain(name) { state.brain = String(name || ''); },
   setHook, setAgents, forget, reset,
-  startJob, forWorker, begin, finish, resumed, openFor, todosOf, digest, brief, read, plan, act,
+  startJob, forWorker, begin, finish, resumed, openFor, freeFor, todosOf, digest, brief, read, plan, act,
   fileOf, find,
   // for tests
   parseDoc, serialize, ready, progress,

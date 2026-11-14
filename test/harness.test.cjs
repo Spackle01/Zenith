@@ -864,6 +864,105 @@ app.whenReady().then(async () => {
     /HEAD-LINE/.test(msgsT[2].content) && /3 passed, 0 failed/.test(msgsT[2].content) && /middle of an older tool output cut/.test(msgsT[2].content) && msgsT[2].content.length < long.length / 2,
     msgsT[2].content.length + ' ' + msgsT[2].content.slice(-80));
 
+  /* ---------- V. the team works side by side: no agent is started, waited for, and only then followed by the next ---------- */
+  console.log('\nV. several agents at work at once');
+  const lastAt = (who) => { const e = mock.log.filter((x) => x.who === who).pop(); return e ? e.t : 0; };
+  const leadStart = (name) => (r) => (r.step === 0
+    ? { calls: [c('team_start', { plan: 'One manager builds the parts with workers.', managers: [{ name, role: 'builder', task: 'Build the parts with workers.', done_when: ['the parts exist'], files: ['parts/'] }] })] }
+    : waitLoop(r, 'Built.'));
+  const part = (r) => {
+    const n = String(r.name).replace(/^Part /, '').toLowerCase();
+    return r.step === 0 ? { delay: n === 'one' ? 700 : 100, calls: [c('write', { path: 'parts/' + n + '.txt', content: n })] } : { text: 'Wrote parts/' + n + '.txt.' };
+  };
+  const spawnPart = (n, item) => c('subagent_spawn', { name: 'Part ' + n, task: 'Do ' + item + ' in the list.', done_when: ['parts/' + n.toLowerCase() + '.txt exists'], files: ['parts/' + n.toLowerCase() + '.txt'] });
+  chat.configure({ root: () => ws2 });
+  harness.setSink(chat.onHarnessEvent);
+
+  // Brain mode: the manager's list shows which pieces nobody has, when it spawns and again before it waits
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (r.who === 'lead') return leadStart('Part builder')(r);
+    if (r.name === 'Part builder') {
+      if (r.step === 0) return { calls: [c('brain_task', { action: 'add', items: [{ text: 'Part one' }, { text: 'Part two' }, { text: 'Part three' }] })] };
+      if (r.step === 1) return { calls: [spawnPart('one', 'T2')] };
+      if (r.step === 2) return { calls: [c('subagent_wait', { timeout: 30 })] };
+      if (r.step === 3) return { calls: [spawnPart('two', 'T3'), spawnPart('three', 'T4')] };
+      const w = json(r.last);
+      return w && w.all_finished === true ? { text: 'Built.' } : { calls: [c('subagent_wait', { timeout: 30 })] };
+    }
+    return /^Part /.test(r.name) ? part(r) : { text: 'unexpected agent' };
+  };
+  const evV = await turn([{ role: 'user', content: 'make three parts' }], 'session-v', { brain: true });
+  const builderTools = toolTexts('m1');
+  const firstSpawn = builderTools.map(json).find((x) => x && x.id === 'm1.w1');
+  const nudged = builderTools.filter((t) => /Not waiting yet/.test(t));
+  check('a manager that starts one worker is told what else is free, and how many run',
+    !errorOf(evV) && firstSpawn && firstSpawn.running === 1 && /T3 Part two/.test(firstSpawn.free || '') && /T4 Part three/.test(firstSpawn.free || '') && !/T2/.test(firstSpawn.free || ''),
+    errorOf(evV) + ' | ' + JSON.stringify(firstSpawn));
+  check('a wait with free items in the list comes back at once, once, saying so',
+    nudged.length === 1 && json(nudged[0]).all_finished === false && /Free to start now/.test(nudged[0]) && /T3, ?T4|T3 Part two; T4 Part three/.test(nudged[0]),
+    nudged.join(' || ') || 'no nudge');
+  check('the workers started after the nudge ran beside the first one, not after it',
+    firstAt('m1.w2') > 0 && firstAt('m1.w3') > 0 && firstAt('m1.w2') < lastAt('m1.w1') && firstAt('m1.w3') < lastAt('m1.w1'),
+    ['w1 ends ' + lastAt('m1.w1'), 'w2 starts ' + firstAt('m1.w2'), 'w3 starts ' + firstAt('m1.w3')].join(', '));
+  check('all three parts were built', ['one', 'two', 'three'].every((n) => file2('parts/' + n + '.txt') === n), ['one', 'two', 'three'].map((n) => file2('parts/' + n + '.txt')).join(','));
+
+  // a manager that waits again with the same items still free is not stopped a second time
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (r.who === 'lead') return leadStart('Part builder')(r);
+    if (r.name === 'Part builder') {
+      if (/still has open items/.test(r.last)) return { calls: [c('brain_task', { action: 'drop', ids: ['T3'], reason: 'not needed' })] };
+      if (r.step === 0) return { calls: [c('brain_task', { action: 'add', items: [{ text: 'Part one' }, { text: 'Part two' }] })] };
+      if (r.step === 1) return { calls: [spawnPart('one', 'T2')] };
+      if (r.step === 2 || r.step === 3) return { calls: [c('subagent_wait', { timeout: 30 })] };
+      return { text: 'Built.' };
+    }
+    return /^Part /.test(r.name) ? part(r) : { text: 'unexpected agent' };
+  };
+  const evV2 = await turn([{ role: 'user', content: 'make two parts' }], 'session-v2', { brain: true });
+  const nudges2 = toolTexts('m1').filter((t) => /Not waiting yet/.test(t));
+  const waits2 = toolTexts('m1').map(json).filter((x) => x && Array.isArray(x.finished) && x.finished.some((f) => f.id === 'm1.w1'));
+  check('the same free items are pointed out once; the next wait goes on to wait', !errorOf(evV2) && nudges2.length === 1 && waits2.length >= 1, errorOf(evV2) + ' | nudges ' + nudges2.length + ' | reports ' + waits2.length);
+  harness.setBrain(false);
+
+  // without the brain there is no list to read: a spawn that began with nothing else running is pointed out the second time
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (r.who === 'lead') return leadStart('Part builder')(r);
+    if (r.name === 'Part builder') {
+      if (r.step === 0) return { calls: [spawnPart('one', 'T9')] };
+      if (r.step === 1) return { calls: [c('subagent_wait', { timeout: 30 })] };
+      if (r.step === 2) return { calls: [spawnPart('two', 'T9')] };
+      const w = json(r.last);
+      return w && w.all_finished === true ? { text: 'Built.' } : { calls: [c('subagent_wait', { timeout: 30 })] };
+    }
+    return /^Part /.test(r.name) ? part(r) : { text: 'unexpected agent' };
+  };
+  const evV3 = await turn([{ role: 'user', content: 'make two parts one after the other' }], 'session-v3', { brain: false });
+  const spawns3 = toolTexts('m1').map(json).filter((x) => x && /^m1\.w\d$/.test(x.id || '') && x.running !== undefined);
+  check('a second spawn that started beside nothing is told so; the first, and a spawn beside another, are not',
+    !errorOf(evV3) && spawns3.length === 2 && !spawns3[0].note && /runs beside nothing/.test(spawns3[1].note || ''),
+    errorOf(evV3) + ' | ' + JSON.stringify(spawns3));
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (r.who === 'lead') return leadStart('Part builder')(r);
+    if (r.name === 'Part builder') {
+      if (r.step === 0) return { calls: [spawnPart('one', 'T9'), spawnPart('two', 'T9')] };
+      const w = json(r.last);
+      return w && w.all_finished === true ? { text: 'Built.' } : { calls: [c('subagent_wait', { timeout: 30 })] };
+    }
+    return /^Part /.test(r.name) ? part(r) : { text: 'unexpected agent' };
+  };
+  const evV4 = await turn([{ role: 'user', content: 'make two parts together' }], 'session-v4', { brain: false });
+  const spawns4 = toolTexts('m1').map(json).filter((x) => x && /^m1\.w\d$/.test(x.id || '') && x.running !== undefined);
+  check('workers started in one step get no reproach, and the second shows it has company', !errorOf(evV4) && spawns4.length === 2 && spawns4.every((x) => !x.note) && spawns4[1].running === 2, errorOf(evV4) + ' | ' + JSON.stringify(spawns4));
+  // the words that tell a model to do this
+  check('the lead\'s and the manager\'s instructions and the spawn tool say: plan ahead, start together, never one then wait then one',
+    /Think ahead and keep the team busy/.test(require('../app/harness/prompts.cjs').TEAM) && /never spawn one, wait for it, then spawn the next/.test(require('../app/harness/prompts.cjs').PARALLEL) &&
+    /call it once per piece, all in the same step/i.test(require('../app/harness/tools.cjs').forRole('manager', { delegate: true }).find((t) => t.name === 'subagent_spawn').description),
+    'prompts');
+
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   await mock.close();
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
