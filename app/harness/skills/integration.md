@@ -1,7 +1,7 @@
 ---
 id: integration
 title: Integration
-use: Assemble parts into a result that starts: wiring order, the first run, checking seams, sending back what does not fit.
+use: Assemble parts into a result that starts: wiring order, first run, seams
 sources: Zenith harness; obra/superpowers verification-before-completion (MIT)
 ---
 - Assemble as you go: wire each part in the moment it arrives instead of waiting for all of them. The first assembled run shows the real problems.

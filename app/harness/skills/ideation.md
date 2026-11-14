@@ -1,7 +1,7 @@
 ---
 id: ideation
 title: Ideation
-use: Find the concept, the structure and the extras that lift a result above what was asked, in minutes.
+use: Find the concept, the structure and the extras that lift a result, in minutes
 sources: obra/superpowers brainstorming (MIT); design-sprint and SCAMPER methods
 ---
 Your value is the idea nobody asked for but everybody wants once they see it. Work fast: the others are waiting for your direction.

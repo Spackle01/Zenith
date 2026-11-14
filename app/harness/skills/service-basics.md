@@ -1,7 +1,7 @@
 ---
 id: service-basics
 title: Service basics
-use: Structure a small backend service so that it starts, fails and stops cleanly, and prove that it runs.
+use: A small backend that starts, fails and stops cleanly, proven by a run
 sources: The Twelve-Factor App (12factor.net); goldbergyoni/nodebestpractices (CC BY-SA)
 ---
 - Layout: `routes` (HTTP only) → `services` (the rules of the application) → `data` (storage). Routes contain no rules; services know nothing of HTTP.

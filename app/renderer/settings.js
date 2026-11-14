@@ -271,7 +271,7 @@ const ST_BRANCH = (() => {
     '<path class="d" d="M ' + TRUNK + ' ' + (mid - r) + ' V ' + ROW + '"/></svg>';
 })();
 const stClosed = new Set();
-let stActive = null, stDrawn = '', stSeen = new Set();
+let stDrawn = '', stSeen = new Set();
 const stEl = (tag, cls) => { const e = document.createElement(tag); e.className = cls; return e; };
 function stRender(cat) {
   const sig = JSON.stringify(cat);

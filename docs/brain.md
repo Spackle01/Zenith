@@ -178,6 +178,67 @@ the kind of block (a heading's source is as large as the heading) and never chan
 and the selection stay exactly on the text. An empty line right below a paragraph, list, quote or table belongs
 to it while the caret is on it, so Enter never makes the page jump.
 
+## The brain is also the todo list
+
+While Brain mode is on there is no `todo_write`: the team's checklist is a note in the brain. A **task file** lives
+in `Tasks/` and is plain Markdown that Obsidian, the note window and every agent read the same way:
+
+```markdown
+Goal: Build the seahorse deck.
+Owner: m3 Build the deck
+- part of [[Make me a seahorse deck]]
+
+## Tasks
+- [x] T1 Slide 1: title and layout @m3.w1 → src/slides/01.html, page_check clean
+- [/] T2 Charts slide @m3.w2
+- [ ] T3 Speaker notes (after T1, T2)
+- [!] T4 Fonts do not load @m3.w4 → blocked: no network for the CDN
+
+## Log
+- 14:02 m3.w1 done T1
+```
+
+`[ ]` open, `[/]` being worked on, `[x]` done, `[!]` blocked, `[-]` dropped. `@owner` is an agent id (`m3`,
+`m3.w2`), `lead` or `user`; `(after T1)` says what comes first; `→ …` is the result or the reason. The file is the
+only state (no database), so the user can tick a box in the note window and the agents read the change. The
+boxes draw all five marks in the note window and in the chat.
+
+**Who makes the lists.** Zenith does, so it works even when a model forgets:
+
+- `team_start` makes the **job's list** (one line per manager, with its `(after …)` order, ticked by Zenith when the
+  manager finishes) and **one list per manager**, linked to the job's list, with the manager's Done-when checks as
+  its first items. The graph shows the tree: job list, manager lists, and the notes they link.
+- A manager **expands** its list with `brain_task add` (one item per piece that can be built alone) and gives each
+  worker its items by number in the task it passes to `subagent_spawn` ("Do T3 and T4"). A worker spawned without
+  numbers gets a line of its own. Workers claim, tick, block and add to the same list; an item added for a
+  teammate tells that teammate, and finishing an item tells the owner of what was waiting on it.
+- When an agent starts, its lines turn to `[/]`; when it ends, what it left open is closed with its report
+  (`[x]`), or blocked when it failed, was blocked or was stopped. An agent about to report with open items in its
+  list is sent back once (the same nag `todo_write` had); a lead that ends its turn with the job's list open is
+  sent back once, too (`BRAIN_OPEN` in `app/chat.cjs`).
+- A lead working alone (or in the one-agent mode) makes its own list with `brain_task_plan`.
+
+**Rules.** An agent changes its own items and the free ones; the keeper of a list (the lead, the manager) changes any;
+nobody takes an item from a teammate who is still at work. A list holds up to 60 items (then a second list,
+`part_of` the first); task files may be longer than notes (400 lines). Keeping a list is not "writing down what
+was learned": it does not satisfy the knowledge checkpoint. The digest in every prompt lists the job's lists
+with their progress and **earlier lists that still have open items**, so unfinished work is picked up again.
+
+The chat's checklist for the lead is the job's list; the swarm panel's count for a manager is its list.
+
+## The brain is always there
+
+With Brain mode on and a project open, Zenith makes the brain before the first agent starts
+(`app/brain-start.cjs`), named after the project folder, unless one exists:
+
+- **Coloured groups** for the kinds of notes: Tasks yellow, Project blue, Decisions green, Gotchas red, How-to
+  orange, Concepts purple, Sources cyan (an older brain only gains the Tasks colour; the user's own groups stay).
+- **A seed read from the workspace**, once: `Project/Layout` (the top level of the folder), `Project/Stack and
+  commands` (name, entry, scripts and dependencies from `package.json`, the other manifests present), and
+  `Project/Overview` (the opening of the README, AGENTS.md or ZENITH.md). Only what the files say; an empty
+  workspace gets no invented notes. Secrets are not read (`.env` and hidden files are skipped).
+- A turn that only plans (plan mode) never makes a brain.
+
 ## Rules the tools enforce
 
 - **Short.** A note is capped at 140 lines / 6000 characters; `brain_write` refuses a longer one and says to
@@ -199,8 +260,14 @@ to it while the caret is on it, so Enter never makes the page jump.
 | `brain_write` | One short note; `brain` names the brain (default: the selected one); `append` adds. |
 | `brain_new` | A new brain with a Home note. |
 | `brain_group` | Colours a folder of a brain (a group), or takes the group off. |
+| `brain_tasks` | The todo lists: items with state and owner, what is free to take, results. Your own list and the job's, or any list by name. |
+| `brain_task_plan` | Makes a task file (`Tasks/<name>.md`): a list for the job, an area or a phase, linked into the graph. |
+| `brain_task` | Works a list: `claim`, `done` (with the result), `block` (with the reason), `add`, `assign`, `reopen`, `drop`. The answer shows progress and what is free next. |
 
-Plan mode gets the three reading tools. Every role (lead, manager, worker) gets the same tools and rules.
+Plan mode gets the four reading tools (`brain_tasks` included). Every role (lead, manager, worker, and the one-agent
+mode) gets the same tools and rules, for API models and for the subscription CLIs (Claude Code, Codex), which reach
+them through the same tool list; each role also gets a short paragraph on how it uses the lists
+(`BY_ROLE` in `app/harness/brain-prompt.cjs`).
 
 ## What the agents are told
 
@@ -215,7 +282,7 @@ Plan mode gets the three reading tools. Every role (lead, manager, worker) gets 
 - **Build in groups**: every note in a folder, one folder per kind, each folder a coloured group.
 - A digest lists the project's brains, which is selected, their folders and latest notes.
 
-The lead and managers also get four skills in full (`app/harness/skills/`, shown in the manager library only
+Managers and the one-agent mode also get four skills in full (`app/harness/skills/`, shown in the manager library only
 while Brain mode is on); a worker gets the rules:
 
 - `brain-start`: when to make a brain, what to seed it with.
@@ -235,15 +302,18 @@ alone. (`BRAIN_CHECKPOINT` in `app/chat.cjs`.)
 ## Brain mode
 
 Brain mode is the switch under Subagents and Agent in the work-mode menu. It is a preference, not a mode of
-its own: turning it on from the menu opens the Brain pane. The next message carries `brain: true`; the harness
-adds the brain tools to lead, managers and workers, and the rules to their prompts. A job that is already
+its own: turning it on from the menu opens the Brain pane. The next message carries `brain: true`; Zenith makes the
+project's brain if there is none (see "The brain is always there"), and the harness adds the brain tools to lead,
+managers and workers, and the rules to their prompts. A job that is already
 running keeps the tools it started with. The state is kept in `localStorage` (`zenith-brain`).
 
 ## Code
 
 - `app/projects.cjs`: the project list, the active project, the selected brain per project.
 - `app/brain.cjs`: the vaults: names, notes, links, search, digest, index, graph, move.
-- `app/harness/brain-tools.cjs`, `app/harness/brain-prompt.cjs`: the five tools, the rules.
+- `app/harness/brain-tools.cjs`, `app/harness/brain-prompt.cjs`: the nine tools, the rules.
+- `app/brain-tasks.cjs`: the task files (parse, write, claim/done/block/add/assign, ownership, the job's and the managers' lists, a worker's line, closing an agent's lines, the digest and brief). `app/brain-start.cjs`: the brain that is always there (made, coloured, seeded). `swarm.cjs` calls them at `team_start`, `subagent_spawn`, agent start/finish and for the open-items nag; `chat.cjs` before each Brain-mode turn and for the closing checkpoint.
+- `test/brain-tasks.test.cjs`: task files, tools, ownership, bookkeeping and the bootstrap without Electron. Section **R** of `test/harness.test.cjs`: a real turn with a team, a worker and an unfinished list.
 - `app/renderer/brain.js`: the tree, the New Folder popover, the graph and its panel.
 - `app/renderer/note.html`, `note-window.js`, `note-window.css`: the page inside a note window: the files tree, the live editor (blocks that read, the block with the caret as source), the formatting tools. The tree's styles are the Brain pane's (`.bt-*` in `styles.css`).
 - `app/renderer/md.js`: `ZMD.split(text)` gives the blocks `ZMD.render` draws, as ranges of the text.

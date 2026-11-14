@@ -1,13 +1,23 @@
 {
   "name": "zenith",
   "productName": "Zenith",
-  "version": "0.0.10-a",
+  "version": "0.0.11-a",
   "private": true,
   "description": "Zenith V2: an agent swarm desktop app. Zen is its main agent.",
+  "author": "Spackle",
+  "license": "UNLICENSED",
+  "homepage": "https://github.com/Spackle01/Zenith",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Spackle01/Zenith.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Spackle01/Zenith/issues"
+  },
   "main": "app/main.cjs",
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/design-docs.test.cjs test/updater.test.cjs test/markdown.test.cjs test/markdown-obsidian.test.cjs test/brain.test.cjs test/providers.test.cjs test/wires.test.cjs test/scheduler.test.cjs test/plugin-store.test.cjs test/plugin-runtime.test.cjs && electron test/plugin-integration.test.cjs && electron test/harness.test.cjs && electron test/wires-live.test.cjs",
+    "test": "node --test test/design-docs.test.cjs test/updater.test.cjs test/markdown.test.cjs test/markdown-obsidian.test.cjs test/brain.test.cjs test/brain-tasks.test.cjs test/providers.test.cjs test/wires.test.cjs test/scheduler.test.cjs test/plugin-store.test.cjs test/plugin-runtime.test.cjs && electron test/plugin-integration.test.cjs && electron test/harness.test.cjs && electron test/wires-live.test.cjs",
     "dist": "electron-builder --win nsis --x64 && node scripts/check-arch.cjs",
     "postinstall": "node node_modules/electron/install.js"
   },
@@ -46,7 +56,8 @@
       "shortcutName": "Zenith",
       "deleteAppDataOnUninstall": false,
       "artifactName": "Zenith-Setup-${version}.${ext}"
-    }
+    },
+    "copyright": "Copyright (c) 2026 Spackle"
   },
   "devDependencies": {
     "electron": "45.2.3",

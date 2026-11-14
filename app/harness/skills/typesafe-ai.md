@@ -1,7 +1,7 @@
 ---
 id: typesafe-ai
 title: TypeSafe / Jev decision models
-use: Build with a System One decision model (TypeSafe Jev): judgments as typed questions, the decision in code, state and criteria that survive audit.
+use: Build with a decision model (TypeSafe Jev): typed judgements, the decision in code
 sources: TypeSafe skill https://github.com/typesafe-ai/skills/blob/main/skills/typesafe-ai/SKILL.md (MIT); docs.typesafe.ai
 ---
 

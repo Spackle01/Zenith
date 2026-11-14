@@ -129,7 +129,7 @@ app.whenReady().then(async () => {
   check('its brief carries the plan, the board and the request', deckBrief.includes(PLAN) && /CONCEPT: a dive log/.test(deckBrief) && deckBrief.includes(REQUEST), deckBrief.slice(-600));
   const deckSys = sysOf(deck);
   check('a manager works by its preset and skills, plus the one the lead added', /the Composition Manager/.test(deckSys) && /You answer for the whole fitting together/.test(deckSys) && /## Skill: Structure and contract/.test(deckSys) && /## Skill: Slide decks/.test(deckSys) && /## Skill: Motion/.test(deckSys), deckSys.slice(0, 500));
-  check('and is told which skills it can pass on', /You can pass any of these/.test(deckSys) && /- visual-qa:/.test(deckSys) && /your standard set: clean-code/.test(deckSys), deckSys.slice(deckSys.indexOf('# Your workers'), deckSys.indexOf('# Your workers') + 500));
+  check('and is told which skills it can pass on', /Skills you can pass:/.test(deckSys) && /- visual-qa:/.test(deckSys) && /your standard set: clean-code/.test(deckSys), deckSys.slice(deckSys.indexOf('# Your workers'), deckSys.indexOf('# Your workers') + 500));
   const wa = sysOf(deck + '.w1'), wb = sysOf(deck + '.w2');
   check('a worker gets the skills its manager passed on', /a worker of/.test(wa) && /## Skill: Slide decks/.test(wa) && /## Skill: Motion/.test(wa) && !/## Skill: Structure and contract/.test(wa), wa.slice(0, 400));
   check('without a choice a worker gets the manager\'s standard set', /## Skill: Clean code/.test(wb) && !/## Skill: Slide decks/.test(wb), wb.slice(0, 400));
@@ -635,7 +635,7 @@ app.whenReady().then(async () => {
 
   const sysOn = harness.brainPrompt({ full: true });
   check('the brain instructions carry the brains, the moments to read and write, and the four skills',
-    /Brain mode is on/.test(sysOn) && /Brains in this project \(2\): Auth \(\d+ notes?\), Billing/.test(sysOn) && /Read first: when you get the task/.test(sysOn) && /Write as you work/.test(sysOn) && /Build in groups/.test(sysOn) && /groups: Decisions \(green\)/.test(sysOn) &&
+    /Brain mode is on/.test(sysOn) && /Brains in this project \(2\): Auth \(\d+ notes?\), Billing/.test(sysOn) && /Read first, when you get the task/.test(sysOn) && /Write as you work/.test(sysOn) && /coloured group in the graph/.test(sysOn) && /groups: Decisions \(green\)/.test(sysOn) &&
     ['Start a brain', 'Write a brain note', 'Link and organise the brain', 'Keep the brain useful'].every((t) => sysOn.includes('## Skill: ' + t)) && !/Tag the brain/.test(sysOn),
     sysOn.slice(0, 300));
   check('a worker gets the rules without the full skill library',
@@ -704,6 +704,110 @@ app.whenReady().then(async () => {
     !errorOf(evQ2) && leadQ2 && !/Brain mode is on/.test(leadQ2.sys) && !leadQ2.tools.some((n) => n.startsWith('brain_')),
     leadQ2 ? leadQ2.sys.slice(-200) + ' TOOLS ' + leadQ2.tools.join(',') : 'no request');
   harness.setBrain(false);
+
+  /* ---------- R. the brain is the todo list: always there, a list per job and manager, every agent works in it ---------- */
+  console.log('\nR. the brain as the team\'s todo list');
+  const ws2 = path.join(tmp, 'ws2');
+  fs.mkdirSync(ws2, { recursive: true });
+  fs.writeFileSync(path.join(ws2, 'README.md'), '# Seahorse deck\n\nA deck about seahorses.\n');
+  fs.writeFileSync(path.join(ws2, 'package.json'), JSON.stringify({ name: 'deck', scripts: { start: 'node index.js' } }));
+  fs.writeFileSync(path.join(ws2, 'index.js'), '');
+  chat.configure({ root: () => ws2 });
+  harness.setSink(chat.onHarnessEvent);       // an earlier section collected the harness's events itself
+  const file2 =(rel) => { try { return fs.readFileSync(path.join(ws2, rel), 'utf8'); } catch (e) { return null; } };
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (r.who === 'lead') {
+      if (r.step === 0) return { calls: [c('team_start', { plan: 'One manager builds the deck with a worker.', managers: [
+        { name: 'Deck builder', role: 'builder', task: 'Build the deck with one worker.', done_when: ['deck.html exists'], files: ['deck.html'] }] })] };
+      return waitLoop(r, 'The deck is built.');
+    }
+    if (r.name === 'Deck builder') {
+      if (r.step === 0) return { calls: [c('brain_tasks', {})] };
+      if (r.step === 1) return { calls: [c('brain_task', { action: 'add', items: [{ text: 'Write the title slide' }, { text: 'Write the facts slide', after: ['T2'] }] })] };
+      if (r.step === 2) return { calls: [c('subagent_spawn', { name: 'Slide writer', task: 'Do T2 and T3 in the list.', done_when: ['slides.html exists'], files: ['slides.html'] })] };
+      if (/^Done T1/.test(String(r.last))) return { text: 'Built the deck.' };
+      const w = json(r.last);
+      if (w && w.all_finished === true) return { calls: [c('brain_task', { action: 'done', ids: ['T1'], result: 'slides.html written by the worker' })] };
+      return { calls: [c('subagent_wait', { timeout: 30 })] };
+    }
+    if (r.name === 'Slide writer') {
+      if (r.step === 0) return { calls: [c('brain_task', { action: 'claim', ids: ['T2', 'T3'] })] };
+      if (r.step === 1) return { calls: [c('write', { path: 'slides.html', content: '<h1>Seahorses</h1>' })] };
+      if (r.step === 2) return { calls: [c('brain_task', { action: 'done', ids: ['T2'], result: 'slides.html has the title slide' })] };
+      return { text: 'Wrote slides.html.' };
+    }
+    return { text: 'unexpected agent' };
+  };
+  const evR = await turn([{ role: 'user', content: 'make me a seahorse deck' }], 'session-r', { brain: true });
+  const brainDir = fs.existsSync(path.join(ws2, 'Brains')) ? fs.readdirSync(path.join(ws2, 'Brains'))[0] : '';
+  const leadR = mock.log.filter((e) => e.who === 'lead')[0];
+  const builderR = mock.log.find((e) => e.name === 'Deck builder');
+  const writerR = mock.log.find((e) => e.name === 'Slide writer');
+  check('Brain mode makes the brain itself: coloured groups and a seed read from the project',
+    !errorOf(evR) && !!brainDir && /Make the deck|Seahorse deck|deck/i.test(file2('Brains/' + brainDir + '/Project/Overview.md') || '') &&
+    /`index\.js`/.test(file2('Brains/' + brainDir + '/Project/Layout.md') || '') && /npm run start/.test(file2('Brains/' + brainDir + '/Project/Stack and commands.md') || '') &&
+    /"color": "yellow"/.test(file2('Brains/' + brainDir + '/.zenith/graph.json') || '') && evR.some((e) => e.type === 'step' && /Made the brain/.test(e.text || '')),
+    errorOf(evR) + ' | ' + brainDir + ' | ' + evR.filter((e) => e.type === 'step').map((e) => e.text).join(' / '));
+  check('every role has the task tools and none has todo_write',
+    leadR && builderR && writerR && [leadR, builderR, writerR].every((e) => ['brain_tasks', 'brain_task', 'brain_task_plan'].every((n) => e.tools.includes(n)) && !e.tools.includes('todo_write')),
+    [leadR, builderR, writerR].map((e) => e && e.tools.filter((n) => /task|todo/.test(n)).join(',')).join(' | '));
+  check('the prompts say the brain is the todo list, in the role\'s own words',
+    leadR && /The brain is the todo list; there is no todo_write/.test(leadR.sys) && /You are the lead\. team_start makes the job/.test(leadR.sys) && !/keep a todo_write checklist/.test(leadR.sys) &&
+    builderR && /Your list was made for you/.test(builderR.sys) && writerR && /Your items are in your manager's list/.test(writerR.sys),
+    leadR ? leadR.sys.slice(-300) : 'no lead');
+  const jobFiles = fs.existsSync(path.join(ws2, 'Brains', brainDir, 'Tasks')) ? fs.readdirSync(path.join(ws2, 'Brains', brainDir, 'Tasks')) : [];
+  const jobName = jobFiles.find((f) => /seahorse deck/i.test(f)) || '';
+  const jobText = file2('Brains/' + brainDir + '/Tasks/' + jobName) || '';
+  const listText = file2('Brains/' + brainDir + '/Tasks/Deck builder.md') || '';
+  check('team_start made the job\'s list and the manager\'s list before anyone started',
+    /make me a seahorse deck/i.test(jobText) && /\[\[Deck builder\]\]/.test(jobText) && /- part of \[\[Make me a seahorse deck\]\]/.test(listText) && /Goal: Build the deck with one worker/.test(listText),
+    jobFiles.join(',') + ' | ' + jobText.slice(0, 400));
+  check('the manager\'s brief names its list, its items and how to use them',
+    builderR && /# The team.s task list/.test(builderR.messages[0].content) && /\[\[Deck builder\]\]/.test(builderR.messages[0].content) && /T1 deck\.html exists @m1/.test(builderR.messages[0].content),
+    builderR ? builderR.messages[0].content.slice(0, 800) : 'no manager');
+  check('the manager added to the list and the worker was given the items it was told to take',
+    /- \[x\] T2 Write the title slide @m1\.w1 → slides\.html has the title slide/.test(listText) && /T3 Write the facts slide @m1\.w1 \(after T2\)/.test(listText),
+    listText);
+  check('a worker\'s brief carries its list and its items; claiming took them before the work began',
+    writerR && /T2 Write the title slide @m1\.w1/.test(writerR.messages[0].content) && /\[\[Deck builder\]\]/.test(writerR.messages[0].content) && toolTexts('m1.w1').some((t) => /^Took T2, T3/.test(t)),
+    writerR ? writerR.messages[0].content.slice(0, 700) : 'no worker');
+  check('what an agent left open is closed with its report, and the manager\'s tick shows',
+    /- \[x\] T3 Write the facts slide @m1\.w1.* → Wrote slides\.html/.test(listText) && /- \[x\] T1 deck\.html exists @m1 → slides\.html written by the worker/.test(listText) && /- \[x\] T1 \[\[Deck builder\]\].*@m1 → /.test(jobText),
+    listText + ' || ' + jobText);
+  const todos = evR.filter((e) => e.type === 'todo');
+  check('the lead\'s checklist in the chat is the job\'s list in the brain',
+    todos.length > 0 && todos[todos.length - 1].todos.length === 1 && todos[todos.length - 1].todos[0].status === 'completed' && /Deck builder/.test(todos[todos.length - 1].todos[0].content),
+    JSON.stringify(todos.slice(-2)));
+  const snap = swarm.list().find((a) => a.id === 'm1');
+  check('the swarm panel counts the manager\'s list', snap && snap.todo === '3/3', snap ? snap.todo : 'no manager');
+  check('keeping a task list is not mistaken for writing down what was learned', !mock.log.some((e) => /Brain checkpoint/.test((e.messages[e.messages.length - 1] || {}).content || '')));
+
+  // a lead that ends its turn with an item still open is sent back to close it once
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (/Task list checkpoint/.test(r.last)) return /^Done T2/.test(String(r.last)) ? { text: 'ok' } : { calls: [c('brain_task', { action: 'done', ids: ['T1', 'T2'], result: 'checked' })] };
+    if (r.step === 0) return { calls: [c('brain_task_plan', { name: 'Two steps', goal: 'Do both.', items: [{ text: 'First step' }, { text: 'Second step' }] })] };
+    if (r.step === 1) return { calls: [c('brain_task', { action: 'claim', ids: ['T1'] })] };
+    return { text: 'Finished.' };
+  };
+  const evS = await turn([{ role: 'user', content: 'do two things' }], 'session-s', { brain: true, work: 'agent' });
+  const nudgeS = mock.log.filter((e) => /Task list checkpoint/.test((e.messages[e.messages.length - 1] || {}).content || ''));
+  const twoSteps = file2('Brains/' + brainDir + '/Tasks/Two steps.md') || '';
+  check('a turn that ends with open items is sent back once, and the list ends ticked',
+    !errorOf(evS) && nudgeS.length === 1 && /- \[x\] T1 First step @lead → checked/.test(twoSteps) && /- \[x\] T2 Second step @lead → checked/.test(twoSteps),
+    errorOf(evS) + ' | nudges ' + nudgeS.length + ' | ' + twoSteps);
+  chat.configure({ root: () => ws });
+  harness.setBrain(false);
+
+  /* ---------- S. a turn that breaks before its first request ends with an error, not with a chat stuck on "thinking" ---------- */
+  console.log('\nS. a turn that cannot start');
+  const goodRoster = catalog.roster;
+  catalog.roster = async () => { throw new Error('the model list is not reachable'); };
+  swarm.reset(); mock.reset();
+  const evT = await Promise.race([turn([{ role: 'user', content: 'build me something' }], 'session-t', {}), sleep(8000).then(() => null)]);
+  catalog.roster = goodRoster;
+  check('a failure before the turn\'s own handling ends the job with its message', evT !== null && /not reachable/.test(errorOf(evT)), evT === null ? 'the turn never ended' : errorOf(evT));
 
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   await mock.close();

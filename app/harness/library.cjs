@@ -122,8 +122,7 @@ module.exports = {
   },
   // What the lead chooses from.
   presetList() {
-    return module.exports.presets().map((p) => '- ' + p.id + ' — ' + p.title + mark(p) + ': ' + p.use +
-      (p.skills.length ? ' Skills: ' + p.skills.join(', ') + '.' : '')).join('\n');
+    return module.exports.presets().map((p) => '- ' + p.id + ' — ' + p.title + mark(p) + ': ' + p.use).join('\n');
   },
   // What the lead chooses from. Brain skills only appear while Brain mode is on;
   // an id passed explicitly (a preset, a manager) is always honoured.

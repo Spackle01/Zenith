@@ -90,7 +90,7 @@ async function call(name, args, ctx) {
   if (name === 'design_get') {
     const r = await host.get(a.name, a.section);
     if (!r || !r.ok) return { error: (r && r.error) || 'That design could not be read.' };
-    const { ok, ...rest } = r;
+    const { ok: _ok, ...rest } = r;
     return rest;
   }
   if (name === 'design_use') {

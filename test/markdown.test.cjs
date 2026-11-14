@@ -77,6 +77,12 @@ test('lists nest, count and tick', () => {
   const tasks = out('- [x] done\n- [ ] open');
   assert.match(tasks, /<span class="md-task on"/);
   assert.match(tasks, /<span class="md-task"/);
+  // the brain's todo lists use three more marks: being worked on, blocked, dropped
+  const marks = out('- [/] doing @m1\n- [!] stuck → blocked: no network\n- [-] gone\n- [ ] open');
+  assert.match(marks, /<span class="md-task doing"[^>]*><\/span>doing @m1/);
+  assert.match(marks, /<span class="md-task blocked"[^>]*><\/span>stuck/);
+  assert.match(marks, /<span class="md-task dropped"[^>]*><\/span>gone/);
+  assert.equal((marks.match(/md-li-task/g) || []).length, 4);
 });
 
 test('tables with alignment and column names for the stacked view', () => {

@@ -71,9 +71,18 @@ clay.css publishes no licence, so no code of it is shipped: the claymorphism ent
 
 DM Sans and IBM Plex Mono are licensed under the SIL Open Font License; see `app/renderer/fonts/OFL-*.txt`.
 
+## Team coordination rules
+
+The rules the lead, managers and workers are given (`app/harness/prompts.cjs`, `app/swarm.cjs`) are written for Zenith. They draw on the following; no code was copied, and the rules were rewritten and cut down to what Zenith needs.
+
+- AtomicBot-ai/atomic-agent, `src/tools/fusion/` and `src/agent/policies/fusion-orchestrator-mode.ts`, `starter-skills/verify-work` (MIT, Copyright (c) 2026 Atomic Bot), https://github.com/AtomicBot-ai/atomic-agent: what a worker's brief carries, workers that never ask and do not poll for a sibling's file, reworking by saying what was wrong, stopping when no worker ran, "never report working without a command that proves it".
+- obra/superpowers, `subagent-driven-development` and `dispatching-parallel-agents` (MIT, Copyright (c) 2025 Jesse Vincent), https://github.com/obra/superpowers: self-contained briefs, report statuses, a stuck agent is never retried unchanged, review by a fresh reader.
+- Anthropic, "How we built our multi-agent research system" (2025), https://www.anthropic.com/engineering/multi-agent-research-system: what a delegation needs (objective, output form, boundary), scaling effort to the job.
+- Fourney et al., "Magentic-One: A Generalist Multi-Agent System for Solving Complex Tasks" (2024), https://arxiv.org/abs/2411.04468: a plan the team revises when progress stalls.
+
 ## One-agent mode
 
-The one-agent work mode in `app/chat.cjs` (`SOLO`) is modelled on the system prompt of DeepSeek Harness (MIT, Copyright (c) 2026 DeepSeek), https://github.com/deepseek-ai/deepseek-harness: the same shape of identity line, look-before-you-change, todo checklist, smallest change, verify and report rules, without its team or delegation instructions. The wording is Zenith's own, adapted rather than copied.
+The one-agent work mode in `app/harness/prompts.cjs` (`SOLO`) is modelled on the system prompt of DeepSeek Harness (MIT, Copyright (c) 2026 DeepSeek), https://github.com/deepseek-ai/deepseek-harness: the same shape of identity line, look-before-you-change, todo checklist, smallest change, verify and report rules, without its team or delegation instructions. The wording is Zenith's own, adapted rather than copied.
 
 ## Brain skills and the graph view
 

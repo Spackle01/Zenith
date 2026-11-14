@@ -5,6 +5,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+// Logs what would otherwise open Electron's raw error box, and brings a crashed window back.
+require('./crash-guard.cjs').install();
+// Taskbar grouping and notifications on Windows follow the installer's app id.
+if (process.platform === 'win32') app.setAppUserModelId('app.zenith.desktop');
+
 // zenith:// serves a workspace file to a chat message (images in an answer, a picture a
 // manager made). It reads files only, and only from the workspace or the home folder.
 protocol.registerSchemesAsPrivileged([
@@ -162,7 +167,7 @@ ipcMain.on('settings:open', openSettings);
 ipcMain.handle('app:version', () => app.getVersion());
 
 // Updates: the button in the corner lights up by itself when a newer Zenith has been released (updater.cjs).
-// 0.0.10-a is written the way the releases are named: 0.0.10a.
+// 0.0.11-a is written the way the releases are named: 0.0.11a.
 const shownVersion = (v) => String(v || '').replace(/-(?=[a-z])/i, '');
 const updater = require('./updater.cjs').createUpdater({
   version: app.getVersion(),

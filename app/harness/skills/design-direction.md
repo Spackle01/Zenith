@@ -1,7 +1,7 @@
 ---
 id: design-direction
 title: Design direction
-use: Choose a look with a point of view before any code, and keep the result from reading as machine-made.
+use: Choose a look with a point of view and avoid the machine-made tells
 sources: anthropics/skills frontend-design (Apache-2.0); pbakaus/impeccable (Apache-2.0); zarazhangrui/frontend-slides (MIT)
 ---
 Decide the look before anyone writes code. A design without a decision behind it comes out as the average of everything, and that average is what people recognise as machine-made.

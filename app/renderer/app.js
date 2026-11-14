@@ -118,8 +118,6 @@ if (updApi) {
 const rgba = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
 const rand = (a, b) => a + Math.random() * (b - a);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const angDiff = (a, b) => { let d = a - b; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return d; };
-const pad = n => String(n).padStart(2, '0');
 const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // Slash commands in a message read as commands, not as prose.
 const CHAT_CMD = /(^|[\s(>])(\/(?:design-creator|design|goal|loop|plan|compact|new|clear|stop|plugin)\b)/gi;
@@ -137,23 +135,11 @@ function bezier(x1, y1, x2, y2) {
   };
 }
 
-/* ---------- files ---------- */
-const files = new Set([
-  'package.json', 'README.md', 'tsconfig.json',
-  'src/main/app.ts', 'src/main/window.ts', 'src/main/ipc.ts',
-  'src/swarm/main-agent.ts', 'src/swarm/manager.ts', 'src/swarm/worker.ts', 'src/swarm/pheromone.ts', 'src/swarm/scheduler.ts',
-  'src/ui/files-panel.tsx', 'src/ui/swarm-view.tsx', 'src/ui/chat-panel.tsx', 'src/ui/theme.css',
-  'src/providers/router.ts', 'src/providers/models.ts',
-]);
-const fresh = new Set();
 let selectedPath = null;
 
 /* ---------- swarm state (force graph) ---------- */
 const S = { main: null, managers: [], workers: [], sites: [] };
 let swarmList = [];   // latest snapshot of the real subagents (main process)
-let mgrSeq = 0, wkSeq = 0;
-const MANAGER_MODELS = ['GPT-Sol', 'Sonnet'];
-const WORKER_MODELS = ['DeepSeek Flash', 'GPT-Terra', 'Haiku', 'DeepSeek Flash', 'GPT-Terra'];
 const REPEL = { main: 320, manager: 150, site: 60, worker: 30 };
 
 function mkNode(o, near, dist = 30) {
@@ -163,48 +149,12 @@ function mkNode(o, near, dist = 30) {
     vx: 0, vy: 0, fx: null, fy: null, a: 0, out: false, h: 1,
   });
 }
-S.main = mkNode({ role: 'main', name: 'Opus', model: 'Opus', r: 8 });
+S.main = mkNode({ role: 'main', name: 'Zen', model: 'Zen', r: 8 });
 S.main.x = 0; S.main.y = 0; S.main.a = 1;
 
 const SIM = { alpha: 1, target: 0, decay: 0.0228, keep: 0.6 };
 const reheat = v => { SIM.alpha = Math.max(SIM.alpha, v); };
 
-function spawnManager(task, paths, nWorkers, initialProgress = 0) {
-  const m = mkNode({
-    role: 'manager', id: ++mgrSeq, name: `manager-${pad(mgrSeq)}`, model: MANAGER_MODELS[(mgrSeq - 1) % MANAGER_MODELS.length],
-    task, state: 'active', sites: [], r: 5,
-  }, S.main, 90);
-  S.managers.push(m);
-  paths.forEach(p => {
-    if (!files.has(p)) { files.add(p); fresh.add(p); }
-    const s = mkNode({ role: 'site', path: p, manager: m, progress: initialProgress ? rand(initialProgress * 0.5, initialProgress) : 0, done: false, r: 3.5 }, m, 50);
-    m.sites.push(s); S.sites.push(s);
-  });
-  for (let i = 0; i < nWorkers; i++) spawnWorker(m);
-  reheat(0.7);
-  BM.openFor(m.name);
-  return m;
-}
-
-function spawnWorker(m) {
-  const w = mkNode({
-    role: 'worker', id: ++wkSeq, name: `worker-${pad(wkSeq)}`, model: WORKER_MODELS[(wkSeq - 1) % WORKER_MODELS.length],
-    manager: m, site: null, trips: 0, r: 2.4, next: rand(1, 3.5),
-  }, m, 20);
-  S.workers.push(w);
-  w.site = chooseSite(m, w);
-}
-
-function chooseSite(m, self) {
-  const open = m.sites.filter(s => !s.done);
-  if (!open.length) return null;
-  let best = null, bc = Infinity;
-  for (const s of open) {
-    const c = S.workers.filter(w => w !== self && w.site === s).length + Math.random() * 1.6;
-    if (c < bc) { bc = c; best = s; }
-  }
-  return best;
-}
 
 const allNodes = () => [S.main, ...S.managers, ...S.sites, ...S.workers];
 function allLinks() {
@@ -473,7 +423,7 @@ function draw(dt) {
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   if (!paused) update(dt);
-  if (window.BrainGraph && BrainGraph.active()) BrainGraph.frame(ctx, { cv, W, H, DPR, CX, CY, dt });
+  if (window.BrainGraph && window.BrainGraph.active()) window.BrainGraph.frame(ctx, { cv, W, H, DPR, CX, CY, dt });
   else draw(dt);
   if (GLB) GLB.render();
   requestAnimationFrame(frame);
@@ -848,7 +798,7 @@ function resolveDesign(arg, list) {
   const starts = list.filter(named).sort((a, b) => b.name.length - a.name.length);
   const hit = starts[0] || list.filter((d) => String(d.name).toLowerCase().includes(lower)).sort((a, b) => a.name.length - b.name.length)[0];
   if (!hit) return null;
-  const rest = named(hit) ? raw.slice(hit.name.length).replace(/^[\s—–:,\-]+/, '').trim() : '';
+  const rest = named(hit) ? raw.slice(hit.name.length).replace(/^[\s—–:,-]+/, '').trim() : '';
   return { design: hit, rest };
 }
 
@@ -1535,21 +1485,6 @@ function chatUser(text, attachments = []) {
   const el = document.createElement('div'); el.className = 'msg me';
   el.innerHTML = markCmds(esc(text).replace(/\n/g, '<br>')) + (attachments.length ? `<div class="files-att">${attachments.map(f => `<span>${esc(f)}</span>`).join('')}</div>` : '');
   logEl.appendChild(el); scroll();
-}
-let typer = null;
-function chatZen(text, instant) {
-  const el = document.createElement('div'); el.className = 'msg zen';
-  logEl.appendChild(el);
-  if (instant) { el.textContent = text; scroll(); return Promise.resolve(true); }
-  return new Promise(res => {
-    let i = 0;
-    typer = { stop: () => { clearTimeout(typer.t); typer = null; res(false); } };
-    const step = () => {
-      i = Math.min(text.length, i + 3); el.textContent = text.slice(0, i); scroll();
-      if (i < text.length) typer.t = setTimeout(step, 16); else { typer = null; res(true); }
-    };
-    step();
-  });
 }
 const toastsEl = document.getElementById('toasts');
 const TOAST_MS = 4800, TOAST_MAX = 4;

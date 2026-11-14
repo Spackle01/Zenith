@@ -1,7 +1,7 @@
 ---
 id: ui-craft
 title: Interface craft
-use: The details of states, focus, feedback and wording that make an interface feel finished.
+use: States, focus, feedback and wording that make an interface feel finished
 sources: vercel-labs/web-interface-guidelines; pbakaus/impeccable (Apache-2.0)
 ---
 - Keyboard: every action can be reached by keyboard; a visible focus ring (`:focus-visible`) that is never removed.

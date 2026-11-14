@@ -309,7 +309,7 @@ window.ZMD = (() => {
     let order = 0;
     const nodeOf = (token) => {
       const t = String(token).trim();
-      const m = /^([^\[\](){}]+?)\s*(?:\[([^\]]*)\]|\(([^)]*)\)|\{([^}]*)\})\s*$/.exec(t);
+      const m = /^([^[\](){}]+?)\s*(?:\[([^\]]*)\]|\(([^)]*)\)|\{([^}]*)\})\s*$/.exec(t);
       const id = m ? m[1].trim() : t;
       const label = m ? (m[2] != null ? m[2] : m[3] != null ? m[3] : m[4] != null ? m[4] : id) : id;
       const shape = m && m[4] != null ? 'diamond' : m && m[3] != null ? 'round' : 'box';
@@ -629,9 +629,9 @@ window.ZMD = (() => {
       g.items.push(it);
     }
     const itemHtml = (it) => {
-      const task = /^\[([ xX])\]\s+(.*)$/.exec(it.text);
+      const task = /^\[([ xX/!-])\]\s+(.*)$/.exec(it.text);
       const head = task
-        ? '<span class="md-task' + (task[1].toLowerCase() === 'x' ? ' on' : '') + '" aria-hidden="true"></span>' + inline(task[2])
+        ? '<span class="md-task' + ({ x: ' on', '/': ' doing', '!': ' blocked', '-': ' dropped' }[task[1].toLowerCase()] || '') + '" aria-hidden="true"></span>' + inline(task[2])
         : inline(it.text);
       const nested = it.body.some((l) => ITEM.test(l));
       const rest = it.body.filter((l) => l.trim());

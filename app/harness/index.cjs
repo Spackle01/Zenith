@@ -7,9 +7,10 @@
 //   view      page_check, page_audit                     (view-tools; opens a page like the user will and reports what happens;
 //                                                         the audit measures every view for visual defects in one call)
 //   web       web_search, web_fetch, image_search        (web-tools; the public web: search, read, free pictures, downloads)
-//   plan      todo_write                                 (visible checklist for multi-step work)
+//   plan      todo_write                                 (visible checklist for multi-step work; while Brain mode is on the brain's task lists replace it)
 //   goal      goal_update                                (only while a /goal runs)
-//   brain     brain_search, brain_read, brain_list, brain_write, brain_new, brain_group   (only while Brain mode is on; reads also in plan mode)
+//   brain     brain_search, brain_read, brain_list, brain_write, brain_new, brain_group, brain_tasks, brain_task_plan, brain_task
+//             (only while Brain mode is on; the reading tools also in plan mode; brain_task* is the team's todo list, brain-tasks.cjs)
 //   team      team_start, subagent_*, blueprint_write, board_*, team_message   (tools.cjs declares them, swarm.cjs runs them)
 // Manager presets and skills are not tools but files: library.cjs reads them from presets/ and skills/.
 // Access "ask" asks the user before every shell command; "turbo" runs without asking.
@@ -28,6 +29,7 @@ const decisionTools = require('./decision-tools.cjs');
 const brain = require('../brain.cjs');
 const brainTools = require('./brain-tools.cjs');
 const brainPrompt = require('./brain-prompt.cjs');
+const brainTasks = require('../brain-tasks.cjs');
 const plugins = require('../plugins.cjs');
 const pluginTools = require('./plugin-tools.cjs');
 const designTools = require('./design-tools.cjs');
@@ -116,7 +118,8 @@ function defsFor(role, opts = {}) {
     if (state.brain) planList = planList.concat(brainTools.defsFor(false));
     return planList.concat(designTools.lookDefs, plugins.defs({ plan: true }), TODO);
   }
-  list = list.concat(shell.defs, view.defs, web.defs, plugins.defs(), TODO);
+  // In Brain mode the todo list is the brain's (brain_task), for every role: one list the whole team shares.
+  list = list.concat(shell.defs, view.defs, web.defs, plugins.defs(), state.brain ? [] : [TODO]);
   if (state.brain) list = list.concat(brainTools.defsFor(true));
   if (opts.decision) list = list.concat(decisionTools.defs);
   if (opts.grant) list = list.concat(decisionTools.grant);
@@ -161,6 +164,22 @@ function describe(name, args) {
     case 'brain_new': return 'Made the brain ' + cut(a.name, 40);
     case 'brain_group': return (a.remove === true ? 'Took off the group ' : 'Coloured ') + cut(a.folder, 30) + (a.remove === true ? '' : ' ' + cut(a.color, 12));
     case 'brain_list': return 'Browsed the brain';
+    case 'brain_tasks': return 'Read the task list' + (a.file ? ' ' + cut(a.file, 30) : '');
+    case 'brain_task_plan': return 'Made the task list ' + cut(a.name, 40);
+    case 'brain_task': {
+      const ids = (Array.isArray(a.ids) ? a.ids : String(a.ids || '').split(/[,\s]+/)).map((x) => String(x).trim()).filter(Boolean).slice(0, 4).join(', ');
+      const n = Array.isArray(a.items) ? a.items.length : a.text ? 1 : 0;
+      switch (a.action) {
+        case 'claim': return 'Took ' + (ids || 'a task');
+        case 'done': return 'Ticked ' + (ids || 'a task');
+        case 'block': return 'Blocked ' + (ids || 'a task');
+        case 'add': return 'Added ' + (n || 'a') + ' task' + (n === 1 || !n ? '' : 's');
+        case 'assign': return 'Gave ' + (ids || 'tasks') + ' to ' + cut(a.owner, 20);
+        case 'reopen': return 'Reopened ' + (ids || 'a task');
+        case 'drop': return 'Dropped ' + (ids || 'a task');
+        default: return 'Worked the task list';
+      }
+    }
     case 'todo_write': return null;
     case 'present': return 'Handed over ' + (Array.isArray(a.files) ? a.files.length : 1) + (Array.isArray(a.files) && a.files.length === 1 ? ' file' : ' files');
     case 'goal_update': return a.status === 'complete' ? 'Goal complete' : 'Goal blocked';
@@ -290,13 +309,20 @@ module.exports = {
   brainStats: () => ({ work: state.work, wrote: brain.writeCount() - state.brainBase }),
   brainOn: () => state.brain,
   brainPrompt: (opts) => (state.brain ? brainPrompt.text(opts) : ''),
+  brainTasks,
   setAccess(a) { state.access = a === 'ask' ? 'ask' : 'turbo'; },
   setApprover(fn) { state.approver = fn; },
   setSink(fn) { state.sink = typeof fn === 'function' ? fn : () => {}; },
   setPluginHost(h) { pluginTools.setHost(h); },
   setDesignHost(h) { designTools.setHost(h); },
   forget(agent) { files.forget(agent); todos.delete(agent); },
-  todosOf: (agent) => todos.get(agent) || [],
+  // An agent's checklist: in Brain mode what its task list in the brain says, else its todo_write list.
+  todosOf: (agent) => {
+    if (state.brain) { const t = brainTasks.todosOf(agent); if (t.length) return t; }
+    return todos.get(agent) || [];
+  },
+  // The lead's checklist in the chat follows the job's list in the brain.
+  pushTodos() { if (state.brain) state.sink({ type: 'todo', agent: 'main', todos: brainTasks.todosOf('main') }); },
   killJobs() { shell.killAll(); },
   jobs: () => shell.jobs(),
 };

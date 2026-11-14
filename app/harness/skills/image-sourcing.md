@@ -1,7 +1,7 @@
 ---
 id: image-sourcing
 title: Image sourcing
-use: Find freely licensed pictures that fit the layout, store them in the workspace and credit them correctly.
+use: Find, store and credit freely licensed pictures that fit the layout
 sources: Wikimedia Commons API; Creative Commons licence terms
 ---
 - Use image_search: it returns freely licensed pictures from Wikimedia Commons with size, author and licence. Search for the precise subject; the scientific or official name often finds the best pictures.

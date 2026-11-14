@@ -1,7 +1,7 @@
 ---
 id: debugging
 title: Debugging
-use: Find the cause of a fault before changing anything, and fix it where it starts.
+use: Find the cause before changing anything and fix it where it starts
 sources: obra/superpowers systematic-debugging (MIT)
 ---
 No fix without a cause. A change that makes the symptom disappear without explaining it will come back.

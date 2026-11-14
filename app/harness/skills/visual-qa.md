@@ -1,7 +1,7 @@
 ---
 id: visual-qa
 title: Visual checks by measurement
-use: Find visual defects without seeing the page: overflow, overlap, contrast, broken pictures, empty views, misplaced 3D parts.
+use: Find visual defects without seeing: overflow, overlap, contrast, broken pictures, misplaced 3D
 sources: WCAG 2.2 contrast definition; vercel-labs/web-interface-guidelines; pbakaus/impeccable (Apache-2.0)
 ---
 You cannot see the page, but the page can tell you where everything is.

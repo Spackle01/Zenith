@@ -1,7 +1,7 @@
 ---
 id: web-research
 title: Web research
-use: Find facts quickly and reliably: plan the questions, search wide then narrow, read real sources, confirm what matters.
+use: Find facts fast and reliably: plan, search wide then narrow, read real sources
 sources: Anthropic engineering, "How we built our multi-agent research system" (2025)
 ---
 - Plan before searching: write the three to six questions the job needs answered. One question, one line of search.

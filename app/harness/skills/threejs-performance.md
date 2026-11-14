@@ -1,7 +1,7 @@
 ---
 id: threejs-performance
 title: three.js performance
-use: Keep a 3D scene smooth: draw calls, instancing, texture sizes, lights, and what to measure.
+use: A smooth 3D scene: draw calls, instancing, texture sizes, lights
 sources: discoverthreejs.com tips and tricks; emalorenzo/three-agent-skills (MIT)
 ---
 Budget first, then build: a scene that is smooth on an ordinary laptop stays under about 100 draw calls and 200,000 triangles; a phone gets half.

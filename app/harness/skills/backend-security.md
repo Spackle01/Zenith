@@ -1,7 +1,7 @@
 ---
 id: backend-security
 title: Backend security
-use: The checks every endpoint must pass before it is done: access, input, limits, secrets, configuration.
+use: The checks every endpoint passes: access, input, limits, secrets, configuration
 sources: OWASP API Security Top 10 (2023); OWASP Cheat Sheet Series
 ---
 Go through these for each endpoint before it is called done.

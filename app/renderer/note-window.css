@@ -161,6 +161,13 @@
 .lp .md-task { position: absolute; left: -1.5em; top: .3em; width: .95em; height: .95em; margin: 0; border: 1px solid var(--nw-faint); border-radius: 4px; background: transparent; cursor: pointer; }
 .lp .md-task.on { border-color: var(--nw-accent); background: var(--nw-accent); }
 .lp .md-task.on::after { content: ""; position: absolute; left: .29em; top: .08em; width: .24em; height: .5em; border: solid #fff; border-width: 0 2px 2px 0; border-radius: 0; transform: rotate(45deg); }
+/* the other marks of a task list: [/] being worked on, [!] blocked, [-] dropped (the brain's todo lists) */
+.lp .md-task.doing { border-color: var(--nw-accent); background: linear-gradient(90deg, var(--nw-accent) 50%, transparent 50%); }
+.lp .md-task.blocked { border-color: #d9605a; }
+.lp .md-task.blocked::before { content: ""; position: absolute; left: 50%; top: 17%; width: 1.5px; height: 40%; background: #d9605a; transform: translateX(-50%); }
+.lp .md-task.blocked::after { content: ""; position: absolute; left: 50%; bottom: 15%; width: 2px; height: 2px; border-radius: 50%; background: #d9605a; transform: translateX(-50%); }
+.lp .md-task.dropped { opacity: .55; }
+.lp .md-task.dropped::after { content: ""; position: absolute; left: 22%; right: 22%; top: 50%; height: 1.5px; background: var(--nw-faint); }
 .lp .md-q { margin: 1em 0; padding: 0 0 0 1em; border-left: 2px solid var(--nw-accent); color: inherit; }
 .lp .md-q .md-p:last-child { margin-bottom: 0; }
 .lp .md-hr { height: 0; margin: 2em 0; border: 0; border-top: 2px solid var(--nw-line); background: none; }

@@ -6,6 +6,7 @@
 // writing goes to the brain the user has selected.
 
 const brain = require('../brain.cjs');
+const tasks = require('../brain-tasks.cjs');
 
 const S = {
   str: (description, extra) => ({ type: 'string', description, ...(extra || {}) }),
@@ -79,11 +80,55 @@ const GROUP = {
   }, ['folder']),
 };
 
+// The todo list lives in the brain: Tasks/<list>.md, a Markdown checklist (brain-tasks.cjs). One for the job
+// (the lead's), one for each manager; workers claim, tick and extend their manager's.
+const TASKS = {
+  name: 'brain_tasks',
+  description: 'Read the team\'s todo lists in the brain (Tasks/): each item with its state, who has it, what is free to take now, and the result of the finished ones. Read it when you start, before you pick the next piece and before you report. Without file you get your own list and the job\'s; with file any list, including unfinished lists from earlier work.',
+  parameters: S.obj({
+    file: S.str('A task file by name, like Deck look. Leave out for your own list and the job\'s.'),
+    show: S.str('open (default: what is not finished), mine (only your items) or all.', { enum: ['open', 'mine', 'all'] }),
+  }),
+};
+
+const TASK_PLAN = {
+  name: 'brain_task_plan',
+  description: 'Make a task file in the brain (Tasks/<name>.md): a todo list the team coordinates on. One line per piece of work, each something that can be checked off ("Slide 3 shows the chart and loads without console errors"). A manager makes the list its workers claim, tick and extend; a lead working without a team makes the list of the job. team_start already makes the job\'s list and one per manager, so use this for a list of your own: an area, a phase, a job done alone. The list is linked into the brain and shows in the graph.',
+  parameters: S.obj({
+    name: S.str('What the list covers, short: the job or the area. It becomes the file name.'),
+    goal: S.str('One line: what is done when every item is ticked.'),
+    items: S.arr('The pieces of work, in order. Up to 60.', S.obj({
+      text: S.str('The item, one imperative line.'),
+      owner: S.str('Who takes it: an agent id like m1.w2, lead or user. Leave out for an item anyone can claim.'),
+      after: S.arr('Item numbers that must be done first, like ["T1"].', S.str('An item number.')),
+    }, ['text'])),
+    part_of: S.str('The task file this list belongs to (default: your own list or the job\'s).'),
+  }, ['name', 'items']),
+};
+
+const TASK = {
+  name: 'brain_task',
+  description: 'Work the todo list in the brain. claim: take items before you start them (others see you have them). done: tick items you have checked, with the result (a path, a command that passed). block: you cannot go on; say what is in the way. add: put in the items the work shows are missing; anyone may, that is how the list grows. assign: give items to a teammate (they are told). reopen: put a finished item back. drop: take an item off, with the reason. The answer shows the progress and what is free to take next. Without file it works on your own list.',
+  parameters: S.obj({
+    action: S.str('claim, done, block, add, assign, reopen or drop.', { enum: ['claim', 'done', 'block', 'add', 'assign', 'reopen', 'drop'] }),
+    ids: S.arr('Item numbers, like ["T2","T3"] (claim, done, block, assign, reopen, drop).', S.str('An item number.')),
+    result: S.str('done: what proves it (a path, a command that passed). block, drop: the reason. reopen: what is wrong.'),
+    text: S.str('add: one new item, one imperative line.'),
+    items: S.arr('add: several new items at once.', S.obj({
+      text: S.str('The item.'),
+      owner: S.str('An agent id like m1.w2, lead or user; leave out for an item anyone can claim.'),
+      after: S.arr('Item numbers that must be done first.', S.str('An item number.')),
+    }, ['text'])),
+    owner: S.str('assign: who gets the items (an agent id like m1.w2, lead or user). add with text: who takes the new item.'),
+    file: S.str('The task file by name. Leave out for your own list.'),
+  }, ['action']),
+};
+
 function defsFor(write) {
-  return write ? [SEARCH, READ, LIST, WRITE, NEW, GROUP] : [SEARCH, READ, LIST];
+  return write ? [SEARCH, READ, LIST, TASKS, WRITE, NEW, GROUP, TASK_PLAN, TASK] : [SEARCH, READ, LIST, TASKS];
 }
 
-const NAMES = new Set([SEARCH.name, READ.name, LIST.name, WRITE.name, NEW.name, GROUP.name]);
+const NAMES = new Set([SEARCH.name, READ.name, LIST.name, WRITE.name, NEW.name, GROUP.name, TASKS.name, TASK_PLAN.name, TASK.name]);
 
 const NO_PROJECT = 'No project is open, so there are no brains. Ask the user to create a project with New Folder.';
 const label = (r) => '[' + r.brain + '] ' + r.path;
@@ -134,12 +179,15 @@ function whereIs(notePath, named) {
   return { brain: hits[0] || selected || '' };
 }
 
-async function call(_agent, name, args) {
+async function call(agent, name, args) {
   const a = args || {};
   if (!NAMES.has(name)) return { error: 'Unknown brain tool.' };
   if (!brain.root()) return { error: NO_PROJECT };
   try {
     if (name === 'brain_list') return listText(a);
+    if (name === 'brain_tasks') return tasks.read(agent, a);
+    if (name === 'brain_task_plan') return tasks.plan(agent, a);
+    if (name === 'brain_task') return tasks.act(agent, a);
     if (name === 'brain_new') {
       const r = brain.createBrain(a.name, { purpose: a.purpose });
       if (!r.ok) return { error: r.error + (r.id ? ' Use it as brain: “' + r.id + '”.' : '') };

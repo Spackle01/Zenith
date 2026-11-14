@@ -1,7 +1,7 @@
 ---
 id: fact-sheet
 title: Fact sheet
-use: Hand research over in a form others can build from without asking back: facts with sources, ordered for use.
+use: Hand research over as facts with sources, in the order they will be used
 sources: Anthropic engineering, "How we built our multi-agent research system" (2025)
 ---
 Research is useful to the others only in a form they can build from without asking back. Write it as a file (for example `content/research.md`), not as a long message.

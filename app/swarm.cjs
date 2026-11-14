@@ -49,6 +49,8 @@ const catalog = require('./catalog.cjs');
 const decision = require('./decision.cjs');
 const library = require('./harness/library.cjs');
 const runlog = require('./harness/runlog.cjs');
+const tasks = require('./brain-tasks.cjs');
+const P = require('./harness/prompts.cjs');
 const { createScheduler } = require('./scheduler.cjs');
 
 const MAX_AGENTS = 60;          // per chat
@@ -66,7 +68,8 @@ const LEAD_LINES = 60, LEAD_CHARS = 4000;   // a new file this large is building
 const CHECK_TOOLS = new Set(['shell', 'page_check', 'page_audit']);
 
 const agents = new Map();       // id -> agent
-const team = { plan: '', structure: '', structureBy: '', version: 0, shared: [], board: [], posts: 0 };
+const team = { plan: '', structure: '', structureBy: '', version: 0, shared: [], board: [], posts: 0, barren: 0 };
+const BARREN_LIMIT = 2;         // agents in a row that fail before their first step
 let mSeq = 0;
 let mainModel = null;
 let mainSink = null;            // (text) => void, steps for the main chat's thought line
@@ -96,7 +99,6 @@ function isDescendant(a, caller) {
 }
 const seconds = (a) => (a.runAt ? Math.round(((a.endedAt || Date.now()) - a.runAt) / 1000) : 0);
 const oneLine = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
-const titleOf = (a) => (a.presetTitle ? a.presetTitle : a.role === 'worker' ? 'worker' : 'manager');
 const whoIs = (caller) => { if (caller === 'main') return 'the lead'; const a = agents.get(caller); return a ? a.id + ' ' + label(a) : String(caller); };
 const viaCli = (caller) => { const m = caller === 'main' ? mainModel : (agents.get(caller) || {}).model; return Boolean(m && m.group === 'subs'); };
 const toolsOf = (caller) => {
@@ -217,6 +219,28 @@ function waitForSettled(list, ms, quietMs, inbox, signal) {
     if (signal) signal.addEventListener('abort', aborted, { once: true });
     check();
   });
+}
+
+/* ---------- the brain's task lists (brain-tasks.cjs): who is at work, and what to tell whom ---------- */
+const listName = (ref) => String((ref && ref.path) || '').replace(/^.*\//, '').replace(/\.md$/i, '');
+tasks.setAgents({
+  alive: (id) => { if (id === 'main' || id === 'user') return true; const a = agents.get(id); return Boolean(a && isPending(a)); },
+  resolve: (ref) => { const a = findIn([...agents.values()], ref); return a ? a.id : ''; },
+});
+tasks.setHook((ev) => {
+  if (ev.type === 'changed') { harness.pushTodos(); changed(); return; }
+  if (!ev.to || ev.to === 'user' || ev.to === ev.by) return;
+  if (ev.type === 'assigned') mail(ev.to, 'Note from Zenith: ' + whoIs(ev.by) + ' gave you ' + ev.id + ' in [[' + listName(ev.ref) + ']]: ' + oneLine(ev.text, 160) + '. brain_task claim it when you start it.', true);
+  else if (ev.type === 'ready') mail(ev.to, 'Note from Zenith: ' + ev.id + ' in [[' + listName(ev.ref) + ']] can be taken now (' + ev.because.join(', ') + ' done): ' + oneLine(ev.text, 160), true);
+});
+const managerSpec = (a) => ({ id: a.id, name: a.name, title: a.presetTitle, task: a.task, done: a.done, needs: a.needs });
+// The lists of a job: made when the team starts (the lead's, one per manager); a worker's line when it is spawned.
+function listsFor(made) {
+  if (!harness.brainOn() || !made.length) return null;
+  let job = null;
+  try { job = tasks.startJob({ request: mainRequest, plan: team.plan, managers: made.map(managerSpec) }); } catch (e) { job = null; }
+  if (job) for (const a of made) { const f = job.files[a.id]; if (f) a.taskFile = f.name; }
+  return job;
 }
 
 /* ---------- mail ---------- */
@@ -407,7 +431,9 @@ function briefFor(a) {
   if (bp) out.push('', bp);
   const ho = handover(a);
   if (ho) out.push('', ho);
-  const waiting = [...agents.values()].filter((o) => o.status === 'queued' && o.needs.includes(a.id));
+  const tb = harness.brainOn() ? tasks.brief(a.id) : '';
+  if (tb) out.push('', tb);
+  const waiting =[...agents.values()].filter((o) => o.status === 'queued' && o.needs.includes(a.id));
   if (waiting.length) out.push('', '# Waiting for you', waiting.map((o) => o.id + ' ' + label(o) + (o.presetTitle ? ' (' + o.presetTitle + ')' : '')).join(', ') +
     (a.architect ? ' start the moment you publish the structure with blueprint_write. Do that first.' : ' start when you have finished, and get your report as their hand-over. Put into it what they need.'));
   const mates = teamLines(a);
@@ -445,55 +471,35 @@ function announce() {
 }
 
 /* ---------- prompts ---------- */
-const REPORT = 'Finish with a short report, no preamble and at most 400 words: (1) each Done-when item: done and how you checked it, or not done and why; (2) what others need from you, exactly as you built it: file paths, names, signatures, positions, sizes, and anything that differs from the blueprint; (3) the files you changed. ' +
-  'The reader has the files; it does not need your reasoning. ' +
-  'If you could not finish, start the report with "BLOCKED:" and name the kind in one word — ambiguous (the brief could be read two ways), missing (a file, value or result is not there), conflict (two facts disagree), failing (a check keeps failing). Then say exactly what is missing, so whoever reads it can answer without asking again.';
-const QUICK = 'Be quick: read only what you need, put independent tool calls into the same step, write a file in one go (a very long one in two or three pieces with write and append: true), and do not polish beyond your Done-when items.';
-const CHECK = 'Check your work with the cheapest thing that proves it: a syntax check (for JavaScript: node --check file.js), a short run, page_check for a page, one page_audit for how all its views look. To try your part on its own in a browser, give page_check the few lines of html directly (html) instead of writing a test page. Check once, not over and over; thorough testing of the whole is the Kritik Manager\'s job. Leave no temporary files behind. ' +
-  'Do not review your own work in the abstract ("is this good?"): run the check. If a check fails twice on the same thing, stop repairing it, say so in your report and let its owner decide.';
-const TEAM_RULES = [
-  '- The blueprint in your brief is binding. Use its names, numbers, coordinate system and meeting points exactly, and read the shared files for values instead of inventing your own: your part must fit the others without anyone adjusting it afterwards.',
-  '- When you fix something others build on (a position, a size, a name, a signature, a data shape, a file that is ready), post it at once with board_post, so that the whole team builds on the same fact. Never change such a thing silently.',
-  '- When the fact you post is one value the team may revise later (a size, a colour, a signature), give it a key: a later post under the same key replaces it and everyone is told, so nobody builds on a stale version.',
-  '- Notes from Zenith, the board, teammates and the lead arrive between your steps (sometimes at the end of a tool result). Read them and adapt your work to them.',
-  '- You need something in a file you do not own: team_message its owner (your brief lists who owns what) or the lead. Do not edit it and do not work around it.',
-  '- You need a teammate\'s result that is not there yet: first do everything that does not depend on it, then team_wait for that teammate; it returns with their report the moment they finish. Never wait with a shell command or by reading a file again and again.',
-];
 function promptFor(a, roster) {
   const boss = a.parent === 'main' ? 'the lead' : whoIs(a.parent);
   const lines = [];
   if (a.role === 'manager') {
     lines.push('You are ' + label(a) + ' (' + a.id + '), ' + (a.presetTitle ? 'the ' + a.presetTitle : 'a manager') + ' on a team in Zenith. The other managers work on their parts of the same job at the same time, in the same workspace. The first message is your brief from the lead.');
-    lines.push(a.presetBody || 'You answer for your part of the job being done completely and well: plan it, build the small things yourself, hand sizeable pieces to workers, check what comes back, and report.');
-    lines.push('Act first, plan as you go: your first step is a tool call made within seconds (the direction, the numbers, the split or the first file that others are waiting for), not a complete plan worked out in your head. Whatever others build on goes onto the board before you start on your own part.');
+    lines.push(a.presetBody || 'You answer for your part being done completely and well: plan it, build the small things yourself, hand sizeable pieces to workers, check what comes back, and report.');
+    lines.push('Act first: your first step is a tool call made within seconds (the direction, the numbers, the split or the first file others are waiting for), not a plan worked out in your head. What others build on goes on the board before your own part.');
   } else {
-    lines.push('You are ' + label(a) + ' (' + a.id + '), a worker of ' + boss + ' on a team in Zenith. Other workers and managers build other pieces of the same job at the same time, in the same workspace. The first message is your brief.',
-      'Build your piece yourself and completely, inside your own files, until every Done-when item holds.');
+    lines.push('You are ' + label(a) + ' (' + a.id + '), a worker of ' + boss + ' on a team in Zenith. Other workers and managers build other pieces of the same job at the same time, in the same workspace. The first message is your brief. Build your piece yourself and completely, inside your own files, until every Done-when item holds.');
   }
   const skills = library.skillText(a.skills);
-  if (skills) lines.push('# Your skills\nWork by these; they are what makes your result better than a first attempt.\n\n' + skills);
-  lines.push('# Working in the team', ...TEAM_RULES, '- ' + QUICK, '- ' + CHECK);
-  if (a.decision && decision.available()) {
-    lines.push('# Decision model',
-      'You have decision_ask: typed questions (noul = probability, choice from a list, score on a rubric) answered in a fraction of a second, with no generation step. Use it for the bounded judgements inside your piece (which item is which, does this pass, sort and label these, yes/no gates) instead of reasoning each one out: one judgement per question, several questions in one call, and the rule in your own code. Read a noul above 0.7 as yes, below 0.3 as no, and send the band between somewhere explicit. It writes no text, so it cannot build or explain.');
-  }
+  if (skills) lines.push('# Your skills\n' + skills);
+  lines.push('# Working in the team', P.RULES);
+  const grant = decision.available();
   if (a.delegate) {
     lines.push('# Your workers',
-      'Do the small things yourself. Hand every sizeable piece that can be built on its own to a worker with subagent_spawn, all pieces in the same step, each with its own files, an exact task and 2 to 4 checks; two to five workers is normal. They get the blueprint and the board automatically.',
-      'Pass each worker the skills its piece needs with skills: [...]. ' + (a.passSkills.length ? 'Left out, a worker gets your standard set: ' + a.passSkills.join(', ') + '. ' : '') + 'You can pass any of these:\n' + library.skillList(null, { brain: harness.brainOn() }),
-      'A worker that must have someone else\'s finished result first gets needs: [...] and starts by itself when that result is in. While workers build, do your own share; then subagent_wait, check each report against its checks as it comes in, and send corrections to the same worker with subagent_message (it keeps what it knows). You answer for what your workers deliver.' +
-      (decision.available() ? ' Workers start with the decision model (decision_ask); pass decision: false for a piece that is pure building, writing or exploration. You can change it later with decision_grant.' : '') +
-      (roster ? '\n' + roster : ''));
+      'Do the small things yourself. Hand every sizeable piece that can be built on its own to a worker with subagent_spawn, all pieces in the same step. A worker sees only its brief and the blueprint, not this conversation, so give it the objective, its boundary, its own files, the form of the result, 2 to 4 checks and the skills it needs (skills: [...]; ' +
+        (a.passSkills.length ? 'left out, it gets your standard set: ' + a.passSkills.join(', ') : 'left out, it gets none') + '). Two to five workers is normal, not one per file. needs: [...] starts a worker when someone else\'s result is in.',
+      'While they build, do your own share; then subagent_wait, check each report against its checks as it comes in, and send corrections to the same worker with subagent_message: what was wrong and what good looks like (it keeps what it knows). A worker that is stuck or comes back wrong a third time gets something changed (the piece split, more context, another model), never the same brief again. You answer for what your workers deliver.',
+      'Skills you can pass:\n' + library.skillList(null, { brain: harness.brainOn() }),
+      ...(grant ? ['You have decision_ask: typed questions (noul = probability, choice, score) answered with no generation step, for your own bounded, repeated judgements. Workers start with it; pass decision: false for a piece that is pure building, writing or exploring, or change it later with decision_grant (use: false takes it back).'] : []),
+      ...(roster ? [roster] : []));
+  } else if (a.decision && grant) {
+    lines.push('# Decision model', 'You have decision_ask: typed questions (noul = probability, choice, score) answered with no generation step, for the bounded judgements inside your piece (which item is which, does this pass, yes/no gates). One judgement per question, several in one call, the rule in your own code; read a noul above 0.7 as yes, below 0.3 as no, and send the band between somewhere explicit. It writes no text, so it cannot build or explain.');
   }
   if (a.reopen) lines.push('You may send work back: a team_message to someone who has finished brings them back to fix what you name. Zenith tells you when they are done; check their fix then.');
-  if (a.delegate && decision.available()) {
-    lines.push('# Decision model',
-      'You have decision_ask: typed questions to a fast decision model (noul = probability, choice from a list, score on a rubric), answered in a fraction of a second without a generation step. Use it for your own bounded, repeated judgements (triage, routing, checking a list against rules) instead of reasoning them out.',
-      'Hand it to a worker with decision_grant when its piece is many small judgements; take it back with use:false. A grant can be given at any step and changes its next step. Do not give it to every worker: building, writing and exploring need no decision model, and a worker that would call it once does not need it either. When in doubt, give it.');
-  }
-  const brainText = harness.brainPrompt({ full: a.role === 'manager' });
+  const brainText = harness.brainPrompt({ full: a.role === 'manager', role: a.role });
   if (brainText) lines.push(brainText);
-  lines.push(REPORT, harness.environment());
+  lines.push(P.REPORT, harness.environment());
   const notes = harness.projectNotes();
   if (notes) lines.push(notes);
   return lines.join('\n');
@@ -503,15 +509,26 @@ function reportsMessage(list) {
   const fresh = list.filter((a) => !isPending(a) && !a.reported);
   if (!fresh.length) return '';
   for (const a of fresh) a.reported = true;
-  return 'Reports from your subagents:\n\n' + fresh.map((a) => {
+  const text = 'Reports from your subagents:\n\n' + fresh.map((a) => {
     const checks = checksOf(a);
     return '### ' + a.id + ' ' + label(a) + (a.presetTitle ? ', ' + a.presetTitle : '') + ' (' + a.status + ', ' + seconds(a) + ' s, ' +
       (checks ? checks + ' check' + (checks === 1 ? '' : 's') + ' run' : 'no check run') + ')\n' + (a.status === 'failed' ? 'Failed: ' + a.error : (a.report || '(no report)'));
   }).join('\n\n');
+  // Agents that fail before their first step are not a briefing problem: another start fails the same way.
+  return team.barren >= BARREN_LIMIT
+    ? text + '\n\nNothing has run: the last ' + team.barren + ' agents failed before their first step. Do not start more; tell the user what the errors above say (a provider at its limit or unreachable, a missing key or CLI) and what they need to fix.'
+    : text;
 }
 // A list that still has open items sends the agent back to them once, unless it reported BLOCKED.
 function openItemsNote(a) {
   if (a.blocked || a.nags >= 1) return '';
+  if (harness.brainOn()) {
+    const left = tasks.openFor(a.id);
+    if (!left.length) return '';
+    a.nags++;
+    return 'Your task list in the brain still has open items:\n' + left.slice(0, 12).map((i) => '- ' + i.id + ' ' + oneLine(i.text, 120) + ' (' + i.file + ')').join('\n') +
+      '\nTick what is done with brain_task (done, with the result), block what is stuck with the reason, or drop what is not needed. If one cannot be done, say so in a report that starts with "BLOCKED:".';
+  }
   const open = harness.todosOf(a.id).filter((t) => t.status !== 'completed');
   if (!open.length) return '';
   a.nags++;
@@ -549,6 +566,7 @@ async function start(a) {
   const swapped = await assignModel(a);
   if (a.status !== 'working') return;        // stopped meanwhile
   if (!a.model) { finish(a, 'failed', 'No model is available.'); return; }
+  if (harness.brainOn()) tasks.begin(a.id);       // its lines in the lists turn to "being worked on" before the brief reads them
   a.messages = [{ role: 'user', content: briefFor(a) }];
   step('main', 'Started ' + label(a) + (a.presetTitle ? ' · ' + a.presetTitle : '') + ' · ' + (a.model.name || a.model.id) + ' · ' + a.effort);
   runlog.log('agent.start', { id: a.id, name: a.name, by: a.parent, preset: a.preset || undefined, model: a.model.provider + '/' + a.model.id, effort: a.effort, level: a.level, files: a.files, skills: a.skills, needs: a.needs.length ? a.needs : undefined, blueprint: team.version, swapped: swapped || undefined });
@@ -573,6 +591,7 @@ function release() {
 function finish(a, status, error) {
   a.status = status; a.activity = ''; a.endedAt = Date.now();
   lastSettleAt = Date.now();          // a burst of finishes that follow closely is handed over together
+  if (status === 'failed' && !a.calls) team.barren++; else if (a.calls) team.barren = 0;
   if (error !== undefined) a.error = error;
   runlog.log('agent.' + status, { id: a.id, name: a.name, model: a.model ? a.model.provider + '/' + a.model.id : '', secs: seconds(a), calls: a.calls, error: a.error || undefined });
   const result = status === 'failed' ? 'It failed: ' + oneLine(a.error, 300) : oneOrCut(a.report, HANDOVER_MAX) || '(no report)';
@@ -589,6 +608,8 @@ function finish(a, status, error) {
     }
   }
   a.reopenedBy = '';
+  // The lists in the brain stay true even when the agent forgot to tick: what it owned is closed with its report.
+  if (harness.brainOn()) { try { tasks.finish(a.id, status, status === 'failed' ? a.error : a.report); } catch (e) { /* the list is a record, never a reason to fail */ } }
   changed();
   release();
 }
@@ -687,6 +708,7 @@ function resume(a) {
   const news = catchUp(a);
   if (news) a.inbox.unshift({ text: news, fyi: true });
   a.error = ''; a.nags = 0;
+  if (harness.brainOn()) { try { tasks.resumed(a.id); } catch (e) { /* a record only */ } }
   run(a);
 }
 
@@ -721,6 +743,7 @@ function stopAgent(a, why) {
   a.status = 'stopped'; a.activity = ''; a.endedAt = Date.now(); a.error = why || '';
   try { a.abort && a.abort.abort(); } catch (e) {}
   runlog.log('agent.stopped', { id: a.id, name: a.name, secs: seconds(a), why: a.error || undefined });
+  if (harness.brainOn()) { try { tasks.finish(a.id, 'stopped', why || 'stopped'); } catch (e) { /* see finish */ } }
   changed();
   release();
 }
@@ -849,8 +872,16 @@ const TOOLS = {
     }
     const a = create(d.spec, needs);
     runlog.log('agent.create', { id: a.id, name: a.name, by: caller, preset: a.preset || undefined, needs: needs.length ? needs : undefined });
+    // Brain mode: the manager's list gets the worker's line (or hands it the items it named), so the list is true from the start.
+    let listed = null;
+    if (harness.brainOn()) {
+      try {
+        if (caller === 'main') listsFor([a]);
+        else { listed = tasks.forWorker(caller, { id: a.id, name: a.name, task: a.task, needs }); if (listed) a.taskFile = listed.name; }
+      } catch (e) { listed = null; }
+    }
     await release();
-    return describe(a);
+    return listed ? { ...describe(a), task_list: '[[' + listed.name + ']] ' + listed.ids.join(', ') } : describe(a);
   },
 
   message(caller, args) {
@@ -981,9 +1012,12 @@ async function teamStart(caller, args) {
   }
   step('main', 'Team of ' + made.length + ' · ' + made.map((a) => (a.presetTitle || a.name).replace(/ Manager$/, '')).join(', '));
   runlog.log('team.start', { blueprint: team.version, plan_chars: team.plan.length, managers: made.map((a) => ({ id: a.id, name: a.name, preset: a.preset, needs: a.needs })) });
+  // Brain mode: the job's list and one list per manager exist before anyone starts, so every brief names its own.
+  const job = listsFor(made);
   await release();
   return {
-    blueprint: 'v' + team.version, managers: made.map(describe),
+    blueprint: 'v' + team.version, managers: made.map((a) => (a.taskFile ? { ...describe(a), task_list: '[[' + a.taskFile + ']]' } : describe(a))),
+    ...(job ? { task_lists: 'The job\'s list is [[' + job.master.name + ']] (a line per manager, ticked when the manager finishes); each manager has a list of its own that its workers claim, tick and extend. brain_tasks shows them.' } : {}),
     note: 'The team is at work. Call subagent_wait now; it returns with each report and message as it comes in. Those still queued start by themselves.',
   };
 }
@@ -1323,7 +1357,8 @@ module.exports = {
     for (const id of agents.keys()) harness.forget(id);
     harness.forget('main');
     agents.clear(); mSeq = 0; mainInbox.length = 0;
-    team.plan = ''; team.structure = ''; team.structureBy = ''; team.version = 0; team.shared = []; team.board = []; team.posts = 0;
+    team.plan = ''; team.structure = ''; team.structureBy = ''; team.version = 0; team.shared = []; team.board = []; team.posts = 0; team.barren = 0;
+    tasks.reset();                 // the lists stay in the brain; a new chat starts a new job
     lead.held = false;
     usage.main.in = 0; usage.main.out = 0; usage.main.requests = 0;
     decisionCalls.main = 0;

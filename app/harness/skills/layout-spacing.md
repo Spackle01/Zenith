@@ -1,7 +1,7 @@
 ---
 id: layout-spacing
 title: Layout and spacing
-use: Arrange a view so that hierarchy, grouping and alignment are clear, with one spacing scale.
+use: Clear hierarchy, grouping and alignment on one spacing scale
 sources: pbakaus/impeccable (Apache-2.0); vercel-labs/web-interface-guidelines
 ---
 - One spacing scale for everything, from a 4 px base: 4, 8, 12, 16, 24, 32, 48, 64, 96, 128. No other values.

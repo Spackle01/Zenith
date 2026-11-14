@@ -1,7 +1,7 @@
 ---
 id: threejs-assembly
 title: 3D assembly and placement
-use: Make parts built by different agents sit exactly where they belong: shared space, anchors, pivots, and measuring the result.
+use: Parts built by different agents sit exactly right: space, anchors, pivots, measuring
 sources: discoverthreejs.com (transformations, scene graph); three.js manual (MIT)
 ---
 Parts built by different people fit only if they agree on where things are. Decide it once, in numbers, and measure the result.

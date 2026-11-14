@@ -1,7 +1,7 @@
 ---
 id: typography
 title: Typography
-use: Typefaces, sizes, line lengths and the small typographic details that make text look set, not typed.
+use: Typefaces, sizes, line lengths and details that make text look set, not typed
 sources: pbakaus/impeccable (Apache-2.0); vercel-labs/web-interface-guidelines; anthropics/skills frontend-design (Apache-2.0)
 ---
 - Families: one or two. A second family only for a role the first cannot fill (a serif for display, a sans for text). Open families with character: Fraunces, Newsreader, Instrument Serif, Playfair Display, Cormorant (serif); Manrope, Outfit, Sora, Plus Jakarta Sans, Work Sans, DM Sans, Archivo, Syne (sans); JetBrains Mono, IBM Plex Mono (only for real code or data).

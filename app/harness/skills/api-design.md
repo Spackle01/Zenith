@@ -1,7 +1,7 @@
 ---
 id: api-design
 title: API design
-use: Design an HTTP API others can build against: resources, status codes, one error shape, validation, pagination, versioning.
+use: Design an HTTP API others build against: resources, errors, validation, paging
 sources: Microsoft REST API Guidelines; Zalando RESTful API Guidelines; OWASP API Security Top 10 (2023)
 ---
 - Resources are nouns and methods mean what they say: `GET /orders`, `POST /orders`, `GET /orders/{id}`, `PATCH /orders/{id}`, `DELETE /orders/{id}`. Verbs in paths only for real actions (`POST /orders/{id}/cancel`).

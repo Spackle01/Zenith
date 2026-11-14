@@ -1,7 +1,7 @@
 ---
 id: open-design-resources
 title: Open design resources
-use: Free, openly licensed fonts, icons, pictures and libraries, and how to ship them with a piece.
+use: Free fonts, icons, pictures and libraries, and how to ship them
 sources: Google Fonts and Fontsource (OFL); Lucide (ISC); Phosphor, Tabler, Heroicons (MIT); Wikimedia Commons; Radix Colors, Open Props (MIT); GSAP; three.js (MIT)
 ---
 Free material that lifts a piece above the default look. Read the licence line before you ship and credit where the licence asks for it.

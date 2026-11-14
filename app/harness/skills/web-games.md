@@ -1,7 +1,7 @@
 ---
 id: web-games
 title: Browser games
-use: The loop, state, input, collisions and feedback that make a browser game work and feel right.
+use: Loop, state, input, collisions and feedback for a browser game
 sources: Zenith harness; common game-loop practice (fixed order update, delta time)
 ---
 - One loop: `requestAnimationFrame` (or `renderer.setAnimationLoop`) → `dt = min(seconds since the last frame, 0.05)` → update → render. Everything that moves is multiplied by dt, so speed does not depend on the frame rate.

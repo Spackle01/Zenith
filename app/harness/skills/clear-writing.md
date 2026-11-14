@@ -1,7 +1,7 @@
 ---
 id: clear-writing
 title: Clear writing
-use: Write text that says the thing plainly and exactly, without the usual machine tone.
+use: Say it plainly and exactly, without the machine tone
 sources: plainlanguage.gov guidelines; Google developer documentation style guide
 ---
 - Say the thing. Lead with the point; cut the warm-up, the announcement of what you are about to say, and the closing remark.

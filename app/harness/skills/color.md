@@ -1,7 +1,7 @@
 ---
 id: color
 title: Colour
-use: Build a small palette by role, with checked contrast, that belongs to the subject.
+use: A small role-based palette with checked contrast that belongs to the subject
 sources: pbakaus/impeccable (Apache-2.0); vercel-labs/web-interface-guidelines; WCAG 2.2
 ---
 - Define roles, not swatches: canvas, surface, text, muted text, line, accent, and only if needed success, warning and danger. Four to six named colours cover a whole piece.

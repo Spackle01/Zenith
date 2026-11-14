@@ -1,7 +1,7 @@
 ---
 id: clean-code
 title: Clean code
-use: Write a part that fits the contract, is easy to read and change, and is checked before it is reported.
+use: Write a part that fits its contract, reads easily and is checked before it is reported
 sources: Zenith harness; goldbergyoni/nodebestpractices (CC BY-SA)
 ---
 - Read the contract and the shared file first and use their names and values exactly. A part that invents its own numbers does not fit.

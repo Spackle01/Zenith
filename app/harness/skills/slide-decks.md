@@ -1,7 +1,7 @@
 ---
 id: slide-decks
 title: Slide decks
-use: Build a presentation that runs in the browser: a scaled stage, one message per slide, navigation, and motion with purpose.
+use: A browser presentation: scaled stage, one message per slide, navigation, motion
 sources: zarazhangrui/frontend-slides (MIT); assertion-evidence slide structure; reveal.js conventions (MIT)
 ---
 A deck in the browser: `index.html` (styles and scripts may sit in files next to it), opened by double-click.

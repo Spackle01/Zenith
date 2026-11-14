@@ -1,7 +1,7 @@
 ---
 id: structure-and-contract
 title: Structure and contract
-use: Split a build into parts that fit: the form of the result, one shared file of values, a skeleton, and an exact contract per part.
+use: Split a build into parts that fit: shared values, skeleton, exact contracts
 sources: Zenith harness; Anthropic engineering, "How we built our multi-agent research system" (2025)
 ---
 Parts fit only when what they share is written down before they are built. Write that down, quickly and exactly, and leave everything else to the builders.

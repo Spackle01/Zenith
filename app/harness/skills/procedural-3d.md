@@ -1,7 +1,7 @@
 ---
 id: procedural-3d
 title: Procedural shapes and materials
-use: Model and texture things in code so that they look real: profiles, variation, PBR materials and canvas textures.
+use: Model and texture in code: profiles, variation, PBR materials, canvas textures
 sources: three.js manual (MIT); discoverthreejs.com
 ---
 Shapes and surfaces made in code look real when they have the irregularity of real things.

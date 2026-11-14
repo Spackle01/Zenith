@@ -38,8 +38,11 @@ shape exists.
 | Checks counted; reports marked "no check run" | `swarm.cjs` `call`, `brief` | self-certified "done" |
 | Repeated identical tool call called out at 3 and 5 | `swarm.cjs` `call` | silent loops that burn minutes |
 | `done_when` required for workers and custom managers | `swarm.cjs` `draft` | vague briefs (the largest failure bucket) |
-| Typed `BLOCKED:` reasons (ambiguous / missing / conflict / failing) | `swarm.cjs` `REPORT` | fix-twice-then-guess instead of asking |
-| Team-size rules and budget awareness in the lead prompt | `chat.cjs` `TEAM` | 50-subagent over-decomposition |
+| `BLOCKED:` only for something missing, a conflict or a failing check; an ambiguity is assumed and reported (nobody answers a worker) | `harness/prompts.cjs` `REPORT`, `RULES` | agents that stop to ask a question nobody reads |
+| Team-size rules and budget awareness in the lead prompt | `harness/prompts.cjs` `TEAM` | 50-subagent over-decomposition |
+| Rework says what was wrong and what good looks like; a part wrong three times is changed, never re-sent unchanged | `prompts.cjs` `TEAM`, `swarm.cjs` `promptFor` | the same brief sent again and again |
+| Agents that fail before their first step are counted; two in a row tell the lead to stop and report | `swarm.cjs` `finish`, `reportsMessage` | a lead re-delegating into a provider that is down |
+| Brain mode: the job's todo list is a task file in the brain, made by Zenith at `team_start`, closed with each agent's report | `brain-tasks.cjs`, `swarm.cjs` | a team that forgets what is open (see [brain.md](brain.md)) |
 
 ## Deliberately not done
 

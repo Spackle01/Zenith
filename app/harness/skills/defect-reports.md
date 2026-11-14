@@ -1,7 +1,7 @@
 ---
 id: defect-reports
 title: Defect reports
-use: Report a defect so that its owner can fix it without asking back, route it to the right agent, and write the final verdict.
+use: Report a defect so its owner can fix it without asking back; write the final verdict
 sources: Google engineering practices (code review); obra/superpowers verification-before-completion (MIT)
 ---
 A defect report is good when its reader can fix the problem without asking a question.

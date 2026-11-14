@@ -744,6 +744,12 @@
 .md-task { display: inline-block; width: 11px; height: 11px; margin-right: 7px; border: 1px solid var(--line-3); border-radius: 3px; vertical-align: -1px; position: relative; }
 .md-task.on { background: var(--ink); border-color: var(--ink); }
 .md-task.on::after { content: ""; position: absolute; left: 2px; top: 2.5px; width: 5px; height: 2.5px; border-left: 1.4px solid var(--bg); border-bottom: 1.4px solid var(--bg); transform: rotate(-45deg); }
+.md-task.doing { border-color: var(--ink); background: linear-gradient(90deg, var(--ink) 50%, transparent 50%); }
+.md-task.blocked { border-color: #d9605a; }
+.md-task.blocked::before { content: ""; position: absolute; left: 4px; top: 2px; width: 1.4px; height: 4px; background: #d9605a; }
+.md-task.blocked::after { content: ""; position: absolute; left: 4px; top: 7px; width: 1.4px; height: 1.4px; background: #d9605a; }
+.md-task.dropped { opacity: .55; }
+.md-task.dropped::after { content: ""; position: absolute; left: 2px; right: 2px; top: 4.5px; height: 1.4px; background: var(--fg-3); }
 .md-q { margin: 0 0 9px; padding: 1px 0 1px 11px; border-left: 2px solid var(--line-2); color: var(--fg-2); }
 .md-hr { height: 1px; margin: 14px 0; border: 0; background: var(--line-2); }
 .md-table-wrap { margin: 0 0 10px; overflow-x: auto; }

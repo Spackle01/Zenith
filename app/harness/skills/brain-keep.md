@@ -1,15 +1,12 @@
 ---
 id: brain-keep
 title: Keep the brain useful
-use: When to read and when to write the brain during a job, how to keep it true, and what never goes in.
+use: When to read and write the brain and the todo list, and what never goes in
 brain: true
 sources: breferrari/obsidian-mind (named triggers, say what came back); Karpathy, "LLM Wiki" (ingest, query, lint; file good answers back); kepano (keep agent content in its own vault)
 ---
-- Read first, at these moments: you get a task; you are about to change a file or area you have not touched in this job; you are about to decide between options; you are about to ask the user something; an error shows up twice. brain_search the nouns (feature, file, error text, library), read the best hit, and say which notes you used in your plan or first message. If nothing comes back, write "nothing recorded" and go on.
-- Write at these moments, in the same step as the work, not at the end: a decision is made (what and why); a fact is verified; a command or procedure works; something surprising cost time; a source decides a question; you learn how a part is built. It takes one brain_write.
-- A good answer is a note too. If you worked out a comparison, a root cause or a how-to for the user, file it so the next agent does not rework it.
-- Before you finish: list what you did, check each lasting thing is in a note, and that the notes link to each other. Fix the dead links the tool reported.
-- Lint as you pass through a topic: a note that contradicts the new fact is corrected or marked `superseded by [[…]]`; two notes saying the same thing become one; a term that appears in three notes without a note of its own gets one; a claim you can see is stale is updated.
-- Update instead of duplicate; append: true for logs and tables. Search before you create.
-- Never write: secrets, keys, tokens, personal data, full transcripts, your own reasoning, or a copy of the code or README. For something already in the code, write where to look and what surprised you.
-- Brain mode is for the project's knowledge. Do not put the user's private notes into it, and do not edit the brain with write or edit: only the brain tools keep it valid.
+- The todo list is in the brain (`Tasks/`): brain_tasks reads it; brain_task claims an item before you start it, ticks it done with the result, blocks it with the reason and adds what turns up. A list says what is being done, a note says what is now true: a decision, a verified fact or a gotcha you meet while ticking is a note, not a longer result.
+- Read first, at these moments: you get a task; you are about to change an area you have not touched in this job; decide between options; ask the user something; an error shows up twice. brain_search the nouns (feature, file, error text, library), read the best hit and say which notes you used, or "nothing recorded".
+- Write in the same step as the work, not at the end: a decision (what and why), a verified fact, a command that worked, a surprise that cost time, a source that decided a question, how a part is built. A good answer you worked out for the user is a note too.
+- Before you finish, check each lasting thing is in a note and the notes link to each other. Passing through a topic: correct or mark `superseded by [[…]]` a note the new fact contradicts, merge two notes that say the same, give a term used in three notes its own note.
+- Never write secrets, keys, tokens, personal data, transcripts, your own reasoning or a copy of the code (say where to look and what surprised you). Edit the brain only with the brain tools: they keep it valid.

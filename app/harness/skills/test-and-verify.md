@@ -1,7 +1,7 @@
 ---
 id: test-and-verify
 title: Test and verify
-use: Check a finished result against what was promised, with evidence from real runs instead of assumptions.
+use: Check a result against what was promised, with evidence from real runs
 sources: obra/superpowers verification-before-completion (MIT); anthropics/skills webapp-testing (Apache-2.0)
 ---
 No claim without evidence from a fresh run. "Should work" is not a finding, and neither is another agent's report.

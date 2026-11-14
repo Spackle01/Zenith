@@ -506,12 +506,16 @@ function read(id, notePath) {
   };
 }
 
+// A task file (Tasks/…) is a working list, not a note: it may be as long as an index.
+const isTaskNote = (rel) => /^tasks\//i.test(String(rel));
+
 function checkLength(relPath, body) {
   const text = String(body || '');
   const lines = text ? text.split('\n').length : 0;
-  const index = isIndexNote(relPath);
+  const index = isIndexNote(relPath) || isTaskNote(relPath);
   const maxChars = index ? MAX_INDEX_CHARS : MAX_CHARS, maxLines = index ? MAX_INDEX_LINES : MAX_LINES;
-  const advice = index ? 'Move a section into a folder index (Folder/Index.md) and link it from here.' : 'Split it into notes that each answer one thing.';
+  const advice = isTaskNote(relPath) ? 'Split the list: make a second task file for another area and link it from this one.'
+    : index ? 'Move a section into a folder index (Folder/Index.md) and link it from here.' : 'Split it into notes that each answer one thing.';
   if (text.length > maxChars) return 'Too long: ' + text.length + ' characters (the cap is ' + maxChars + '). ' + advice;
   if (lines > maxLines) return 'Too long: ' + lines + ' lines (the cap is ' + maxLines + '). ' + advice;
   return '';
@@ -734,6 +738,26 @@ function groups(id) {
   return { ok: true, brain: ctx.name, groups: groupsOf(ctx).groups };
 }
 
+// The folders every brain grows into, each with a colour that means something, so the graph can be read
+// by colour from the first note: a new brain gets all of them, an older one only the Tasks group (the
+// colours the user or an agent already chose are left alone, and a group the user took off stays off).
+const KIND_GROUPS = [['Tasks', 'yellow'], ['Project', 'blue'], ['Decisions', 'green'], ['Gotchas', 'red'], ['How-to', 'orange'], ['Concepts', 'purple'], ['Sources', 'cyan']];
+function ensureKindGroups(id) {
+  const ctx = ctxOf(id);
+  if (!ctx) return { ok: false, error: 'That brain does not exist.', groups: [] };
+  const first = !readSettings(ctx).exists;
+  const s = groupsOf(ctx);
+  let changed = false;
+  for (const [folder, color] of first ? KIND_GROUPS : KIND_GROUPS.slice(0, 1)) {
+    const query = folderQuery(folder);
+    if (s.ignored.includes(lower(query)) || s.groups.some((g) => lower(g.query) === lower(query)) || s.groups.length >= MAX_GROUPS) continue;
+    s.groups.push({ query, color: s.groups.some((g) => g.color === color) && !first ? nextColor(s.groups) : color });
+    changed = true;
+  }
+  if (changed && saveSettings(ctx, s)) notify({ op: 'groups', brain: ctx.name });
+  return { ok: true, brain: ctx.name, groups: s.groups, changed };
+}
+
 function write(input) {
   const i = input || {};
   let ctx = ctxOf(i.brain);
@@ -784,7 +808,7 @@ function write(input) {
     return { ok: false, error: 'The note could not be written: ' + ((e && e.message) || 'unknown error') };
   }
   cache.delete(abs);
-  writes++;
+  if (!i.bookkeeping) writes++;      // keeping a task list is not writing down what was learned
   let indexed = null, dead = [], newGroup = null;
   if (!existed) newGroup = ensureFolderGroup(ctx, relPath);
   if (i.autoLink) {
@@ -985,7 +1009,7 @@ module.exports = {
   brainsRoot, brainNames, brains, resolveName, freshName,
   createBrain, renameBrain, removeBrain, moveBrain,
   list, read, write, create, remove, mkdir, search, digest, graph, deadLinks,
-  groups, saveGroups, setGroup, removeGroup, groupName,
+  groups, saveGroups, setGroup, removeGroup, groupName, ensureKindGroups, KIND_GROUPS, isTaskNote,
   writeCount: () => writes,
   // For tests and the UI: the exact normalisations in use.
   tagOf, tagsOf, safeNote, safeFolder, brainName, splitText, fileNameOf,

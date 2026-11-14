@@ -98,7 +98,7 @@
       if (/^\s*((\*\s*){3,}|(-\s*){3,}|(_\s*){3,})$/.test(line)) { out.push('<span class="hl-hr">' + hlEsc(line) + '</span>'); continue; }
       const q = /^(\s*>\s?)(.*)$/.exec(line);
       if (q) { out.push('<span class="hl-quotemark">' + hlEsc(q[1]) + '</span><span class="hl-quote">' + hlInline(q[2]) + '</span>'); continue; }
-      const li = /^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?(.*)$/.exec(line);
+      const li = /^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX/!-]\]\s+)?(.*)$/.exec(line);
       if (li) {
         out.push(hlEsc(li[1]) + '<span class="hl-list">' + hlEsc(li[2]) + '</span>' + hlEsc(li[3]) +
           (li[4] ? '<span class="hl-task">' + hlEsc(li[4]) + '</span>' : '') + hlInline(li[5]));
@@ -795,7 +795,7 @@
       } else if (e.key === 'Enter' && !e.shiftKey) {
         const v = ta.value;
         const ls = v.lastIndexOf('\n', s - 1) + 1;
-        const m = /^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?(.*)$/.exec(v.slice(ls, s));
+        const m = /^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX/!-]\]\s+)?(.*)$/.exec(v.slice(ls, s));
         if (!m) return;
         e.preventDefault();
         if (!m[5].trim()) { replaceRange(ls, s, '', ls, ls); return; }
@@ -839,7 +839,8 @@
       const b = blocks[i];
       const text = src.slice(b.from, b.to);
       let k = -1;
-      const next = text.replace(/^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s)/gm, (m, a, c, d) => (++k === nth ? a + (c === ' ' ? 'x' : ' ') + d : m));
+      // A click ticks an open, started or blocked box and clears a done or dropped one.
+      const next = text.replace(/^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX/!-])(\]\s)/gm, (m, a, c, d) => (++k === nth ? a + (c === ' ' || c === '/' || c === '!' ? 'x' : ' ') + d : m));
       if (next === text) return;
       commit(src.slice(0, b.from) + next + src.slice(b.to), active >= 0 ? caret : -1, active >= 0 ? selEnd : -1, { place: active >= 0, step: true });
     }

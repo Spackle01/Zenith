@@ -1,7 +1,7 @@
 ---
 id: threejs-scene
 title: three.js scene set-up
-use: Renderer, camera framing, light and colour settings that make a three.js scene look right from the first frame.
+use: Renderer, camera, light and colour so a scene looks right from the first frame
 sources: discoverthreejs.com tips and tricks; emalorenzo/three-agent-skills (MIT); three.js manual (MIT)
 ---
 - Units and axes: 1 unit = 1 metre, +Y up, +X right, +Z toward the viewer; the ground is y = 0 and the piece stands around the origin. Write this at the top of the shared file. Never scale a whole scene to "fix" a size.
