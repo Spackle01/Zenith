@@ -52,6 +52,7 @@ shape exists.
 | A question put to an agent that it leaves unanswered sends it back once before it reports; when it ends without answering, the asker is told | `brain-talk.cjs` `unanswered`, `swarm.cjs` `unansweredNote`, `closeAsks` | an agent that waits for an answer that will never come |
 | A thread of six entries that nobody has settled is shown to the lead once; a full thread goes on in a new one | `brain-talk.cjs` `ESCALATE`, `MAX_ENTRIES` | two managers that disagree for ever, a discussion that grows past reading |
 | What the user writes by hand (a line in a thread, a rewrite of the plan) reaches the team a moment after the note is saved | `brain.cjs` `onWrite`, `swarm.cjs` `adoptPlan`, `deliverHand` | a user who can read the team's thinking and cannot take part in it |
+| The plan ends with "Re-plan when:" conditions; a worker that meets one, or fails a check twice, tells the lead at once and goes on with what does not depend on it; the lead rewrites the plan instead of resending the instruction (from Antigravity's Orchestrator, see [antigravity.md](antigravity.md)) | `prompts.cjs` `TEAM`, `RULE.replan` | a worker that works around a broken plan, or reports the problem only after it has spent its time on it |
 
 ## Deliberately not done
 

@@ -15,6 +15,7 @@ app.setPath('userData', path.join(tmp, 'userData'));
 process.env.ZENITH_IDLE_MS = '2500';
 process.env.ZENITH_RETRIES = '100,200,300';
 process.env.ZENITH_CLI_IDLE_MS = '1500';
+process.env.ZENITH_VISION_IDLE_MS = '400';  // how long the hidden window that draws svg/gif/webp pictures stays after its last use
 process.env.ZENITH_HAND_MS = '100';         // how long the swarm lets a hand-made change to a thread or the plan settle before it tells the team
 app.on('window-all-closed', () => {});
 
@@ -963,6 +964,16 @@ app.whenReady().then(async () => {
     /Think ahead and keep the team busy/.test(require('../app/harness/prompts.cjs').TEAM) && /never spawn one, wait for it, then spawn the next/.test(require('../app/harness/prompts.cjs').PARALLEL) &&
     /call it once per piece, all in the same step/i.test(require('../app/harness/tools.cjs').forRole('manager', { delegate: true }).find((t) => t.name === 'subagent_spawn').description),
     'prompts');
+  // Antigravity's Orchestrator hands control back when its plan stops holding: the plan names when, the workers say so at once
+  {
+    const P = require('../app/harness/prompts.cjs');
+    const plain = P.rulesFor(false), talking = P.rulesFor(true);
+    check('the plan names when it must be rethought, and a worker says so at once in the mode it is in (team_message, or the thread in Brain mode)',
+      /"Re-plan when:"/.test(P.TEAM) && /rewrite it with blueprint_write/.test(P.TEAM) &&
+      /"Re-plan when:"[^\n]*team_message/.test(plain) && /"Re-plan when:"[^\n]*thread "Plan" \(brain_talk/.test(talking) && !/team_message/.test(talking) &&
+      !/let its owner decide/.test(plain),
+      'prompts');
+  }
 
   /* ---------- W. pictures: attached by the user, looked at by an agent, described for a model that cannot see ---------- */
   console.log('\nW. pictures');
@@ -996,6 +1007,17 @@ app.whenReady().then(async () => {
   check('an svg and a gif are drawn into a png; something that is not a picture is refused',
     pSvg.ok && pSvg.mediaType === 'image/png' && pSvg.width === 1024 && pSvg.height === 512 && pGif.ok && pGif.mediaType === 'image/png' && pGif.width === 1 && /not a picture/.test(pText.error || ''),
     JSON.stringify([pSvg.error, pSvg.width, pSvg.height, pGif.error, pGif.width, pText.error]));
+  // The hidden window that draws them must not outlive its use: a window nobody sees keeps the app running after the main
+  // window is closed, holding the single-instance lock, so that the next start of Zenith ends at once (found on the user's PC).
+  const { BrowserWindow: BW } = require('electron');
+  const windowsOpen = () => BW.getAllWindows().filter((w) => !w.isDestroyed()).length;
+  const during = windowsOpen();
+  check('the hidden window that draws an svg or a gif exists while it is used', vision.windowCount() === 1 && during >= 1, 'windows ' + during);
+  await sleep(900);                                                  // ZENITH_VISION_IDLE_MS is 400 here
+  check('and closes by itself a little after its last use, so no invisible window keeps the app alive', vision.windowCount() === 0 && windowsOpen() === during - 1, 'converter ' + vision.windowCount() + ', windows ' + windowsOpen() + ' of ' + during);
+  await vision.prepare(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10"/></svg>'));
+  vision.dispose();
+  check('and goes with the main window (dispose), at once', vision.windowCount() === 0 && windowsOpen() === during - 1, 'windows ' + windowsOpen());
 
   // attaching: saved in the project, named, checked again before use
   const a1 = attachments.add(ws3, { name: 'pic.png', data: PNG1 });

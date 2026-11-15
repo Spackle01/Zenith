@@ -21,6 +21,7 @@ const path = require('node:path');
 const providers = require('./providers.cjs');
 const wires = require('./wires.cjs');
 const clis = require('./clis.cjs');
+const agy = require('./agy.cjs');
 const plugins = require('./plugins.cjs');
 const vision = require('./vision.cjs');
 
@@ -128,9 +129,9 @@ function transcript(messages) {
   return 'Conversation so far:\n\n' + prior + '\n\nLatest message:\n\n' + last.content;
 }
 
-function spawnCli(bin, args, env) {
+function spawnCli(bin, args, env, cwd) {
   let cmd = bin, argv = args;
-  const opts = { cwd: workDir(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...(env || {}) } };
+  const opts = { cwd: cwd || workDir(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...(env || {}) } };
   if (WIN && /\.(cmd|bat)$/i.test(bin)) {
     const q = (a) => (a === '' ? '""' : /[\s"&|<>^]/.test(a) ? '"' + a.replace(/"/g, '""') + '"' : a);
     cmd = process.env.ComSpec || 'cmd.exe';
@@ -582,6 +583,94 @@ async function runCodex(o) {
   });
 }
 
+/* ---------- Antigravity CLI (agy) ---------- */
+// What is known about agy and why it is started this way is in app/agy.cjs. Each turn gets its own scratch workspace
+// with the custom agent (the system prompt, no tools of its own) and the MCP config of Zenith's tool bridge; the
+// prompt goes in over stdin and the answer comes back as stream-json. A later turn resumes the conversation by id.
+async function runAgy(o) {
+  const bin = clis.pathOf('agy');
+  if (!bin) throw new Error('Antigravity is not connected.');
+  const slug = await clis.agySlug(o.model.id, o.effort);
+  const resume = resumeOf(o);
+  const work = path.join(workDir(), 'agy-' + process.pid + '-' + (++fileSeq));
+  const cleanup = [() => { try { fs.rmSync(work, { recursive: true, force: true }); } catch (e) {} }];
+  const withTools = Boolean(o.tools && o.tools.length);
+  let input;
+  try {
+    fs.mkdirSync(path.join(work, '.agents', 'agents'), { recursive: true });
+    const sys = withTools
+      ? o.sys + '\n\nYour tools are the Zenith tools (the MCP server "zenith"). You have nothing else: no shell, no file or browser tools of your own, no built-in subagents; subagents only exist through Zenith\'s subagent tools.'
+      : o.sys;
+    fs.writeFileSync(path.join(work, '.agents', 'agents', agy.AGENT + '.md'), agy.agentFile(sys));
+    if (withTools) {
+      const b = await bridgeRun(o.caller);
+      cleanup.push(b.cleanup);
+      fs.writeFileSync(path.join(work, '.agents', 'mcp_config.json'), JSON.stringify(agy.mcpConfig({
+        command: b.node, args: [b.script, b.run], tools: o.tools.map((t) => t.name), timeoutSeconds: TOOL_TIMEOUT_S,
+      })));
+    }
+    input = resume ? o.resumeInput : transcript(o.messages);
+  } catch (e) { cleanup.forEach((f) => f()); throw e; }
+  const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--model', slug, '--agent', agy.AGENT,
+    '--disable-slash-commands', '--settings', JSON.stringify(agy.settings())];
+  if (resume) args.push('--conversation', resume);
+  return new Promise((resolve, reject) => {
+    const child = spawnCli(bin, args, null, work);
+    const onAbort = () => killTree(child);
+    o.signal.addEventListener('abort', onAbort, { once: true });
+    let out = '', got = false, lastStep = null, failed = null, err = '', dead = false, conversation = resume || '', usage = null;
+    const watch = watchCli(o, child, () => { dead = true; });
+    const text = agy.textFilter((t, step) => {
+      if (step !== lastStep) { if (got) { out += '\n\n'; o.onText('\n\n'); } lastStep = step; }
+      got = true; out += t; o.onText(t);
+    });
+    lines(child.stdout, (l) => {
+      watch.alive();
+      const ev = agy.parseLine(l);
+      if (!ev) return;
+      if (ev.type === 'init') { if (ev.conversation) conversation = ev.conversation; o.onThink(); }
+      else if (ev.type === 'text') text.push(ev);
+      else if (ev.type === 'tool') { if (ev.state === 'ACTIVE') o.onThink(); }
+      else if (ev.type === 'result') {
+        text.end();
+        if (ev.conversation) conversation = ev.conversation;
+        usage = ev.usage;
+        if (!got && ev.response && ev.status === 'SUCCESS') { got = true; out = ev.response.replace(/^\[N\]\s*/, '').trim(); o.onText(out); }
+        if (ev.status !== 'SUCCESS' && !(got && ev.status === 'WAITING')) failed = short(ev.error || 'Antigravity ended with status ' + (ev.status || 'unknown').toLowerCase() + '.');
+        settle('result');
+      }
+    });
+    // The turn is over with the result event: closing stdin lets agy shut down on its own.
+    let settled = false;
+    function settle(code) {
+      if (settled) return;
+      settled = true;
+      o.signal.removeEventListener('abort', onAbort);
+      watch.stop();
+      if (code === 'result') { try { child.stdin.end(); } catch (e) {} setTimeout(() => killTree(child), EXIT_GRACE).unref(); }
+      if (o.signal.aborted) return reject(new Aborted());
+      if (dead) return reject(new Error('Antigravity stopped responding.'));
+      if (failed) return reject(new Error(failed));
+      if (!got) return reject(new Error(short(err) || 'Antigravity exited (' + code + ').'));
+      if (o.onUsage) {
+        const u = usage || {};
+        o.onUsage(u.total_tokens ? { in: (u.input_tokens || 0) + (u.cache_read_tokens || 0), out: u.output_tokens || 0 } : { in: estimate(input.length + o.sys.length), out: estimate(out.length) });
+      }
+      keepSession(o, conversation);
+      resolve(out);
+    }
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
+    child.on('error', () => { failed = 'Antigravity could not be started.'; });
+    child.on('close', (code) => {
+      cleanup.forEach((f) => f());
+      settle(code);
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.write(JSON.stringify({ event: 'user', message: { content: input } }) + '\n');
+  });
+}
+
 /* o: { model:{group,provider,id}, sys, messages:[{role,content}], caller, tools:[{name,description,parameters}]|null,
         session, signal, onText(t), onThink(), callTool(name,args), inbox()->[string],
         replay: true when the text is not shown live (a broken stream may then be replayed),
@@ -603,6 +692,7 @@ function turn(o) {
   }
   if (m.group === 'subs' && m.provider === 'claude-code') return withSession(runClaude, full);
   if (m.group === 'subs' && m.provider === 'codex') return withSession(runCodex, full);
+  if (m.group === 'subs' && m.provider === 'agy') return withSession(runAgy, full);
   return Promise.reject(new Error('Unknown model.'));
 }
 

@@ -14,7 +14,7 @@ const path = require('node:path');
 const providers = require('./providers.cjs');
 const clis = require('./clis.cjs');
 
-const NAMES = { deepseek: 'DeepSeek', 'opencode-go': 'OpenCode Go', 'claude-code': 'Claude Code', codex: 'Codex' };
+const NAMES = { deepseek: 'DeepSeek', 'opencode-go': 'OpenCode Go', 'claude-code': 'Claude Code', codex: 'Codex', agy: 'Antigravity' };
 const LEVELS = ['low', 'medium', 'high'];
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -78,9 +78,22 @@ const CLAUDE = {
   haiku: ['low', 'fast Claude: simple, well-specified jobs'],
 };
 
+// Antigravity's models by what Google says each is for (antigravity.google/docs/models): the Gemini 4 planners (Carbon, Argon)
+// reason deepest, Hydrogen is the fast executor, the Orchestrator pairs a planner with Hydrogen, Flash is the cheap one.
+const AGY = [
+  [/orchestrator/, ['high', 'planner and executor in one agent: a Gemini 4 planner plans, reviews and repairs the plan, fast Gemini 4 Hydrogen carries it out; a strong default for multi-file work']],
+  [/gemini-4-(carbon|argon)/, ['high', 'Gemini 4 planner-class model: deepest reasoning, architecture, tricky debugging, review']],
+  [/gemini-4-hydrogen/, ['low', 'fast Gemini 4 executor: everyday coding, scaffolding, tests and bulk work']],
+  [/flash/, ['low', 'fast and cheap Gemini: simple, well-specified jobs']],
+  [/claude-opus/, ['high', 'Claude Opus through Antigravity: deep reasoning, complex code, review']],
+  [/claude-sonnet/, ['medium', 'Claude Sonnet through Antigravity: balanced everyday coding and writing']],
+  [/gpt-oss/, ['medium', 'open-weights GPT model: general coding and writing']],
+];
+
 // Zenith's own guess at a model's level and strengths (used for the notes, and for the levels while none are set).
 function profile(provider, m) {
   if (provider === 'claude-code' && CLAUDE[m.id]) return CLAUDE[m.id];
+  if (provider === 'agy') { const hit = AGY.find(([re]) => re.test(String(m.id).toLowerCase())); if (hit) return hit[1]; }
   const d = String(m.description || '');
   const id = m.id.toLowerCase();
   if (/older|previous|legacy|deprecated/i.test(d)) return ['medium', d.replace(/\.$/, ''), true];
@@ -116,7 +129,7 @@ async function raw() {
 
 /* ---------- usage limits ---------- */
 // A provider whose model answered "limit reached" is left out of subagent picks until the limit resets.
-const LIMIT_RE = /hit your .{0,30}limit|usage limit|quota|insufficient (?:balance|credit|funds)/i;   // lasts until it resets
+const LIMIT_RE = /hit your .{0,30}limit|usage limit|quota|resource.?exhausted|(?:weekly|five.?hour|5.?hour) limit|insufficient (?:balance|credit|funds)/i;   // lasts until it resets
 const BUSY_RE = /rate.?limit|too many requests|\(429\)/i;                                              // short-lived
 const limited = new Map();               // provider -> until (ms)
 function isLimited(provider) {

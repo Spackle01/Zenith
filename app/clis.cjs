@@ -1,6 +1,6 @@
 'use strict';
 
-// Subscription connections: locally installed coding CLIs (Claude Code, Codex).
+// Subscription connections: locally installed coding CLIs (Claude Code, Codex, Antigravity).
 // "Connect" finds the binary and reads its version; "Update" runs the CLI's own
 // `update` command. Nothing here runs a model yet.
 
@@ -28,7 +28,15 @@ const CLIS = {
       ? [path.join(appData, 'npm', 'codex.cmd'), path.join(home, '.local', 'bin', 'codex.exe'), path.join(localAppData, 'Programs', 'codex', 'codex.exe')]
       : [path.join(home, '.local', 'bin', 'codex'), '/usr/local/bin/codex', '/opt/homebrew/bin/codex'],
   },
+  // Antigravity CLI (Google). Its installer puts agy.exe in %LOCALAPPDATA%\agy\bin and ~/.local/bin/agy elsewhere.
+  agy: {
+    bin: 'agy',
+    known: () => WIN
+      ? [path.join(localAppData, 'agy', 'bin', 'agy.exe'), path.join(home, '.local', 'bin', 'agy.exe')]
+      : [path.join(home, '.local', 'bin', 'agy'), '/usr/local/bin/agy', '/opt/homebrew/bin/agy'],
+  },
 };
+const agy = require('./agy.cjs');
 
 const file = () => path.join(app.getPath('userData'), 'clis.json');
 function load() {
@@ -102,8 +110,18 @@ async function loggedIn(id, bin) {
     const r = await run(bin, ['login', 'status'], 20000);
     return r.code === 0 && /logged in/i.test(r.out) && !/not logged in/i.test(r.out);
   }
+  if (id === 'agy') {
+    // agy has no status command; `agy models` asks the account for its models, so a list means signed in.
+    const r = await run(bin, ['models'], 45000);
+    const list = r.code === 0 ? agy.parseModels(r.out) : [];
+    if (list.length) agyModels = list;
+    return list.length > 0;
+  }
   return false;
 }
+
+// The parsed `agy models` of the last successful call (the slug of a model and effort comes from it).
+let agyModels = null;
 
 // Last verification per CLI (false = missing, broken or signed out). Unknown until checked.
 const live = {};
@@ -152,7 +170,19 @@ async function models(id) {
         .map((m) => ({ id: m.slug, name: m.display_name || m.slug, description: typeof m.description === 'string' ? m.description : '', efforts: Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels.map((l) => l && l.effort).filter((x) => typeof x === 'string') : null }));
     } catch (err) { return []; }
   }
+  if (id === 'agy') {
+    const r = await run(e.path, ['models'], 45000);
+    const fresh = r.code === 0 ? agy.parseModels(r.out) : [];
+    if (fresh.length) agyModels = fresh;
+    return (fresh.length ? fresh : agyModels || []).map((m) => ({ id: m.id, name: m.name, description: '', efforts: m.efforts }));
+  }
   return null;
+}
+
+// The slug agy is started with for a model id (as listed) and an effort; waits for the model list when none is known yet.
+async function agySlug(id, effort) {
+  if (!agyModels) await models('agy');
+  return agy.slugFor(agyModels, id, effort);
 }
 
 async function connect(id) {
@@ -194,4 +224,4 @@ function pathOf(id) {
   return e && e.path && isFile(e.path) && live[id] !== false ? e.path : null;
 }
 
-module.exports = { list, connect, update, verifyAll, models, pathOf };
+module.exports = { list, connect, update, verifyAll, models, pathOf, agySlug };

@@ -53,17 +53,30 @@ const ready = (mediaType, buf, width, height, from) => ({
 });
 
 // Formats Electron's nativeImage does not decode are drawn by Chromium itself, in one hidden window kept for it.
+// A hidden window counts as a window: while one is left, Electron never says "all windows are closed", so an app whose
+// main window was closed would go on running with nothing to see and hold its single-instance lock, and the next start of
+// Zenith would end at once. So the window goes away a little after its last use (and with the main window: dispose()).
+const IDLE_MS = Number(process.env.ZENITH_VISION_IDLE_MS) || 30000;      // longer than the 20 s a conversion may take
 let converter = null;
+let idleTimer = 0;
+function dispose() {
+  clearTimeout(idleTimer); idleTimer = 0;
+  const w = converter;
+  converter = null;
+  try { if (w && !w.isDestroyed()) w.destroy(); } catch (e) { /* it is going away anyway */ }
+}
+const touch = () => { clearTimeout(idleTimer); idleTimer = setTimeout(dispose, IDLE_MS); if (idleTimer.unref) idleTimer.unref(); };
 async function hiddenWindow() {
-  if (converter && !converter.isDestroyed()) return converter;
+  if (converter && !converter.isDestroyed()) { touch(); return converter; }
   const w = new BrowserWindow({
     show: false, width: 64, height: 64, focusable: false, skipTaskbar: true,
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, spellcheck: false, session: session.fromPartition('zenith-vision') },
   });
   w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  await w.loadURL('about:blank');
   w.on('closed', () => { if (converter === w) converter = null; });
   converter = w;
+  touch();
+  try { await w.loadURL('about:blank'); } catch (e) { dispose(); throw e; }
   return w;
 }
 async function viaCanvas(buf, type) {
@@ -79,7 +92,8 @@ async function viaCanvas(buf, type) {
   let r;
   try {
     r = await Promise.race([w.webContents.executeJavaScript(code, true), new Promise((_ok, no) => setTimeout(() => no(new Error('took too long')), 20000))]);
-  } catch (e) { return { error: 'The picture could not be read: ' + ((e && e.message) || e) + '.' }; }
+  } catch (e) { touch(); return { error: 'The picture could not be read: ' + ((e && e.message) || e) + '.' }; }
+  touch();
   if (!r || !r.ok) return { error: 'The picture could not be read' + (r && r.error ? ' (' + r.error + ')' : '') + '.' };
   const m = /^data:([^;]+);base64,(.*)$/.exec(r.url);
   if (!m) return { error: 'The picture could not be converted.' };
@@ -279,4 +293,6 @@ module.exports = {
   canSee, learn, guess,
   push, take, forget,
   describe, describers, blind,
+  dispose,            // the hidden window that draws svg, gif, webp, bmp and avif: closed when the main window is, and after 30 s of no use
+  windowCount: () => (converter && !converter.isDestroyed() ? 1 : 0),
 };

@@ -108,6 +108,13 @@ function createWindow() {
     win = null;
     for (const w of [...noteWins.values()]) if (!w.isDestroyed()) w.close();
     try { require('./chat.cjs').cancelAll(); } catch (e) {}
+    try { require('./vision.cjs').dispose(); } catch (e) {}
+    // A window nobody can see (a helper that was not closed) would keep the app alive for good, holding the single-instance
+    // lock, so that the next start of Zenith ends at once and never shows up. With no window to look at the app is over.
+    setTimeout(() => {
+      if (win && !win.isDestroyed()) return;                                   // the user started it again meanwhile
+      if (!BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isVisible())) app.quit();
+    }, 3000);
   });
 }
 
@@ -167,7 +174,7 @@ ipcMain.on('settings:open', openSettings);
 ipcMain.handle('app:version', () => app.getVersion());
 
 // Updates: the button in the corner lights up by itself when a newer Zenith has been released (updater.cjs).
-// 0.0.14-a is written the way the releases are named: 0.0.14a.
+// 0.0.15-a is written the way the releases are named: 0.0.15a.
 const shownVersion = (v) => String(v || '').replace(/-(?=[a-z])/i, '');
 const updater = require('./updater.cjs').createUpdater({
   version: app.getVersion(),
@@ -695,8 +702,10 @@ if (!single) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (!win) return;
+    // A copy that has lost its window (it is on its way out) opens a new one: starting Zenith always shows Zenith.
+    if (!win || win.isDestroyed()) { if (app.isReady()) createWindow(); return; }
     if (win.isMinimized()) win.restore();
+    win.show();
     win.focus();
   });
   app.whenReady().then(async () => {

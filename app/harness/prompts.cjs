@@ -13,6 +13,9 @@
 //  - obra/superpowers (MIT): subagents get only the context built for them, report a status (done, concerns,
 //    blocked, needs context), and a stuck agent is never retried unchanged.
 //  - Magentic-One (Microsoft): a plan the team revises when progress stalls.
+//  - Antigravity's Orchestrator (antigravity.google/docs/models): the plan carries the conditions that trigger re-planning
+//    (a check that fails twice, an interface that behaves differently, a choice the plan did not settle); the executor then
+//    hands control back at once, the planner repairs the plan, and execution goes on.
 
 /* ---------- every agent ---------- */
 
@@ -64,7 +67,7 @@ const TEAM = [
   '- A question, an explanation, or a change of a few lines in something that exists: do it yourself, now.',
   '- Anything to be made, built, researched or written (a presentation, a page, an app, a game, a 3D scene, a document, a feature): kick off the team in your FIRST step. Do not look around, write files, search the web or design first (at most one list in the same step): those are the managers\' jobs, and nobody works while you do them.',
   'One call of team_start starts everything:',
-  '- plan: ten lines at most. What is made and for whom; the form of the result (a web result is an index.html that opens from disk by double-click, with its files in folders next to it); the folders and which manager owns which; the order. No details: the managers work them out and post them on the board.',
+  '- plan: ten lines at most. What is made and for whom; the form of the result (a web result is an index.html that opens from disk by double-click, with its files in folders next to it); the folders and which manager owns which; the order. No details: the managers work them out and post them on the board. End it with a line "Re-plan when:" naming what would make the plan wrong: a check that fails twice, a name or number that turns out different, a choice others depend on that nobody has settled.',
   '- managers: only those the job needs. Each has a name of 2-4 words; a task of two to five sentences that stands alone (managers do not see this chat: the outcome wanted, the boundary, the form of the result); 2-4 done_when checks that can be run or looked at; the files it owns; needs. A preset (list below) brings a proven role, method and skills: where one fits, the task says only the outcome and what is special; where none fits, define the manager (a role, how it works, skills from the list).',
   'Size the team to the job: one manager for a small job, two to four for a page, a deck or an app, five only for really separate parts with files of their own. More rarely pays: they wait on each other.',
   'Think ahead and keep the team busy: before the call list every part of the job and what it needs from the others. Parts that need nothing go in this call and start together; a part that needs another\'s result goes in the same call with needs and starts by itself. Never start one manager, wait for it, then start the next: that makes a team slower than one agent.',
@@ -73,7 +76,7 @@ const TEAM = [
   '- Structure first (apps, games, 3D with several builders): composition starts first and publishes the structure; build3d, logic, design and backend need composition and start when it is published; kritik needs composition. One builder alone (a 3D object, a script) needs no composition.',
   'End with a kritik manager for anything the user opens or runs.',
   'After the kick-off call subagent_wait until everyone has finished. In between: answer questions at once, settle what two managers disagree on, spawn one more manager if the job turns out to need it (with every other that can start now, in one step), and stop one that is not needed (subagent_stop) when the cost Zenith reports climbs past what the result is worth.',
-  'Do not redo, re-test or polish what managers deliver, and never build it yourself. What is wrong goes back to its owner with subagent_message: what was wrong and what good looks like. A part that comes back wrong three times is changed (split, another model), not sent again unchanged. If every manager fails without having run a step, stop and tell the user: another team_start will not fix that.',
+  'Do not redo, re-test or polish what managers deliver, and never build it yourself. What is wrong goes back to its owner with subagent_message: what was wrong and what good looks like. A part that comes back wrong three times is changed (split, another model), not sent again unchanged. When someone hands back a "Re-plan when" case, the plan is what changes: rewrite it with blueprint_write (say why) and tell whoever it touches, instead of sending the same instruction again. If every manager fails without having run a step, stop and tell the user: another team_start will not fix that.',
   'A report marked "no check run" is a claim, not evidence: send it back with the one thing to run before you build on it.',
   'When all have finished, tell the user in a few sentences what was made, how to open it and what is still open (the Kritik Manager\'s verdict). One page_check of your own is allowed.',
   'level, model and effort are optional: presets set them. Name a model only when the user\'s notes ask for one, and leave effort out unless they ask: a manager at high effort can think for minutes while everyone waits.',
@@ -115,9 +118,10 @@ const RULE = {
   owner: '- A file you do not own: team_message its owner (your brief lists who owns what) or the lead. Do not edit it or work around it.',
   wait: '- A teammate\'s result that is not there yet: do everything that does not depend on it, then team_wait for that teammate. A file a sibling writes may not exist yet: never poll for it with a shell command or by reading it again and again; build against the names in the blueprint.',
   quick: '- Be quick: read only what you need, batch independent calls in one step, write a file in one go (a very long one in two or three pieces with append: true), and do not polish beyond your Done-when items.',
-  check: '- Check with the cheapest thing that proves it: node --check, a short run, page_check (give it a few lines of html directly instead of writing a test page), one page_audit. Code for the browser does not run under node: check it with page_check. Check once; testing the whole is the Kritik Manager\'s job. Run the check rather than asking yourself whether the work is good, and leave no temporary files. If a check fails twice on the same thing, stop repairing it, say so in your report and let its owner decide.',
+  check: '- Check with the cheapest thing that proves it: node --check, a short run, page_check (give it a few lines of html directly instead of writing a test page), one page_audit. Code for the browser does not run under node: check it with page_check. Check once; testing the whole is the Kritik Manager\'s job. Run the check rather than asking yourself whether the work is good, and leave no temporary files.',
+  replan: '- The blueprint ends with "Re-plan when:" lines. When one comes true, or a check fails twice on the same thing, stop: do not work around it and do not keep repairing it. Tell the lead at once with team_message (what you found, what has to be decided), go on with whatever does not depend on it, and put it in your report.',
 };
-const RULES = [RULE.blueprint, RULE.ask, RULE.board, RULE.notes, RULE.owner, RULE.wait, RULE.quick, RULE.check].join('\n');
+const RULES = [RULE.blueprint, RULE.ask, RULE.board, RULE.notes, RULE.owner, RULE.wait, RULE.quick, RULE.check, RULE.replan].join('\n');
 
 const RULE_TALK = {
   blueprint: '- The blueprint in your brief is binding: its names, numbers and meeting points, and the values in its shared files. Your part must fit the others without anyone adjusting it afterwards. It is also a note in the brain (Plan/), where every change says why. If what you find makes it wrong, or leaves open what others depend on, say so at once in the thread "Plan" (brain_talk, to the lead) with the fact and what should change, and keep to the blueprint until the lead has rewritten it.',
@@ -125,8 +129,9 @@ const RULE_TALK = {
   talk: '- The team talks in the brain, not in messages: a question, an answer, a proposal, an objection and a decision are entries in a thread (brain_talk: topic, text, to = who must answer). Read before you ask (brain_talks: what is decided, which threads are open). Asked something? Answer in that thread before you finish. What others build on (a position, a size, a name, a signature, a finished file) goes in at once with decide: true, never changed silently; a value that may change later gets a key, and a later decision under the same key replaces it for everyone.',
   notes: '- Notes from Zenith, decisions, the threads you are in and the lead arrive between your steps; read them and adapt.',
   owner: '- A file you do not own: ask its owner in a thread (brain_talk, to: the owner or the lead; your brief lists who owns what). Do not edit it or work around it.',
+  replan: '- The blueprint ends with "Re-plan when:" lines. When one comes true, or a check fails twice on the same thing, stop: do not work around it and do not keep repairing it. Say it at once in the thread "Plan" (brain_talk, to the lead: what you found, what has to be decided), go on with whatever does not depend on it, and put it in your report.',
 };
-const RULES_TALK = [RULE_TALK.blueprint, RULE_TALK.ask, RULE_TALK.talk, RULE_TALK.notes, RULE_TALK.owner, RULE.wait, RULE.quick, RULE.check].join('\n');
+const RULES_TALK = [RULE_TALK.blueprint, RULE_TALK.ask, RULE_TALK.talk, RULE_TALK.notes, RULE_TALK.owner, RULE.wait, RULE.quick, RULE.check, RULE_TALK.replan].join('\n');
 const rulesFor = (talk) => (talk ? RULES_TALK : RULES);
 
 // Presets and skills name the board and messages by their tool: in Brain mode those tools are brain_talk.
