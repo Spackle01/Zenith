@@ -26,6 +26,14 @@ const BY_ROLE = {
   solo: 'You work alone: make your list first with brain_task_plan (3 to 8 items), claim each item before you start it, tick it with the result once checked, and add what turns up. Do not end your answer with an item open and no reason.',
 };
 
+// The team talks in the brain: threads, the plan as a note, decisions. In place of the board and messages, so each role says
+// how it uses them (the rules every agent shares are in prompts.cjs, RULES_TALK).
+const TALK_BY_ROLE = {
+  main: 'The team talks in the brain, and so do you: no board, no team_message. Managers ask each other and you in threads (brain_talk) and decide what others build on (decide: true); brain_talks shows what is open. Answer what is put to you in its thread; when two managers disagree, decide it there. The blueprint is also the note Plan/<job> plan and must say what is true now: when a report, a thread or a failed check shows it is wrong, rewrite it before you direct anyone (blueprint_write, note = what changed and why), then tell what moves: the owners\' lists (brain_task add, reopen, drop). What is wrong in a manager\'s result goes back as brain_task reopen with what was wrong, and subagent_message.',
+  manager: 'The team talks in the brain: threads (brain_talk, brain_talks) instead of a board and messages. First step: brain_talks. What your part decides for others (the numbers your workers and the other managers need) goes in with decide: true before you build on it. Your workers ask you in a thread: answer there, and decide what they cannot. A change to your plan is a change to your list (brain_task add, drop); a change to the whole job goes to the lead in the thread "Plan", with the fact and what should change.',
+  worker: 'The team talks in the brain, in threads (brain_talk, brain_talks), not in messages. When your brief leaves open something others have settled or must settle, read brain_talks first (the answer may be there), then ask your manager or the owner in a thread and keep working on what does not depend on the answer. What you fix that others build on goes in with decide: true.',
+};
+
 function text(opts) {
   if (!brain.root()) {
     return RULES + '\n\nNo project is open, so there are no brains; ask the user to create one with New Folder first.';
@@ -34,6 +42,7 @@ function text(opts) {
   const parts = [RULES];
   const role = o.solo ? 'solo' : o.role;
   if (BY_ROLE[role]) parts.push(BY_ROLE[role]);
+  if (!o.solo && TALK_BY_ROLE[role]) parts.push(TALK_BY_ROLE[role]);
   const digest = brain.digest();
   if (digest) parts.push(digest);
   const todo = tasks.digest();

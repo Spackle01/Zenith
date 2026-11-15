@@ -233,8 +233,9 @@ test('the brain is always there: made, coloured by kind and seeded with what the
   assert.match(overview, /A small atlas of seahorse species\./);
   assert.doesNotMatch(overview, /badge/);
   const groups = JSON.parse(fs.readFileSync(path.join(dir, '.zenith', 'graph.json'), 'utf8')).groups;
-  assert.deepEqual(groups.slice(0, 3).map((g) => g.color), ['yellow', 'blue', 'green']);
+  assert.deepEqual(groups.slice(0, 5).map((g) => g.color), ['yellow', 'yellow', 'pink', 'blue', 'green']);
   assert.ok(groups.some((g) => /Tasks/.test(g.query) && g.color === 'yellow'));
+  assert.ok(groups.some((g) => /Plan/.test(g.query)) && groups.some((g) => /Talk/.test(g.query) && g.color === 'pink'), 'the plan and the talk are groups of their own');
   // the second turn finds it, changes nothing, and seeds nothing again
   const again = start.ensure();
   assert.equal(again.created, false);
@@ -242,7 +243,7 @@ test('the brain is always there: made, coloured by kind and seeded with what the
   assert.equal(brain.list(r.brain).count, 4);
 });
 
-test('an empty project gets a brain with no invented notes; an older brain only gains the Tasks colour', () => {
+test('an empty project gets a brain with no invented notes; an older brain only gains the team\'s own colours (Tasks, Plan, Talk)', () => {
   project();
   const r = start.ensure();
   assert.equal(r.ok, true);
@@ -259,6 +260,7 @@ test('an empty project gets a brain with no invented notes; an older brain only 
   const tasksGroup = groups.find((g) => /Tasks/.test(g.query));
   assert.ok(tasksGroup && tasksGroup.color !== 'yellow', 'the Tasks group takes a colour that is free');
   assert.equal(groups.find((g) => /Notes/.test(g.query)).color, 'yellow');
+  assert.ok(groups.some((g) => /Plan/.test(g.query)) && groups.some((g) => /Talk/.test(g.query)), 'the plan and the talk get colours that are free');
   assert.ok(!groups.some((g) => /Decisions/.test(g.query)), 'an older brain keeps its own groups');
 });
 

@@ -12,7 +12,8 @@
 //   goal      goal_update                                (only while a /goal runs)
 //   brain     brain_search, brain_read, brain_list, brain_write, brain_new, brain_group, brain_tasks, brain_task_plan, brain_task
 //             (only while Brain mode is on; the reading tools also in plan mode; brain_task* is the team's todo list, brain-tasks.cjs)
-//   team      team_start, subagent_*, blueprint_write, board_*, team_message   (tools.cjs declares them, swarm.cjs runs them)
+//   team      team_start, subagent_*, blueprint_write, board_*, team_message   (tools.cjs declares them, swarm.cjs runs them;
+//             with Brain mode on, brain_talk and brain_talks replace board_* and team_message: the team talks in the brain)
 // Manager presets and skills are not tools but files: library.cjs reads them from presets/ and skills/.
 // Access "ask" asks the user before every shell command; "turbo" runs without asking.
 // Ideas adapted from DeepSeek Harness and dsh-superagent (both MIT).
@@ -137,7 +138,8 @@ function defsFor(role, opts = {}) {
   // one for the user (/design-creator): a worker builds, it does not invent styles.
   list = list.concat(designTools.readDefs);
   if (role === 'main' || role === 'manager') list = list.concat(designTools.defs.filter((d) => d.name === 'design_save'));
-  if (!opts.solo) list = list.concat(declared.forRole(role, opts));
+  // With Brain mode on and a project open the team talks in the brain (brain_talk), not through the board and messages.
+  if (!opts.solo) list = list.concat(declared.forRole(role, { ...opts, brainTalk: state.brain && Boolean(brain.root()) }));
   if (role === 'main' && opts.goal) list.push(GOAL);
   return list;
 }
@@ -321,6 +323,7 @@ module.exports = {
   },
   brainStats: () => ({ work: state.work, wrote: brain.writeCount() - state.brainBase }),
   brainOn: () => state.brain,
+  talkOn: () => state.brain && Boolean(brain.root()),      // the team talks in the brain (brain_talk) instead of through the board and messages
   brainPrompt: (opts) => (state.brain ? brainPrompt.text(opts) : ''),
   brainTasks,
   setAccess(a) { state.access = a === 'ask' ? 'ask' : 'turbo'; },

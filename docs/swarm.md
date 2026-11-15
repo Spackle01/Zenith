@@ -1,7 +1,9 @@
 # The swarm: how the team runs, and why it is built this way
 
 Zenith's swarm is a lead agent, managers from presets, and their workers — all in one workspace, all
-talking through a blueprint, a fact board and direct messages. This note records the coordination
+talking through a blueprint, a fact board and direct messages. With Brain mode on they talk in the brain
+instead: the blueprint is a note, the conversation is threads, the facts are decisions in those threads
+(see [brain.md](brain.md), "The team talks in the brain"). This note records the coordination
 mechanisms and the evidence behind them, so a later change can be judged against the reason the current
 shape exists.
 
@@ -45,6 +47,11 @@ shape exists.
 | Agents that fail before their first step are counted; two in a row tell the lead to stop and report | `swarm.cjs` `finish`, `reportsMessage` | a lead re-delegating into a provider that is down |
 | Brain mode: the job's todo list is a task file in the brain, made by Zenith at `team_start`, closed with each agent's report | `brain-tasks.cjs`, `swarm.cjs` | a team that forgets what is open (see [brain.md](brain.md)) |
 | Keeping hands busy: "think ahead, start everything that can run in one step, never spawn one, wait, spawn the next" in the lead, manager and `subagent_spawn`/`subagent_wait` texts; the spawn result says how many of the caller's agents run and, in Brain mode, which items in its list nobody has; a `subagent_wait` with such items comes back at once (once per set of items, at most four times) instead of blocking; without the brain a second spawn that began beside nothing is pointed out | `prompts.cjs` `TEAM`, `PARALLEL`, `harness/tools.cjs`, `swarm.cjs` `idleNote`, `brain-tasks.cjs` `freeFor` | a team that works one agent at a time while pieces that could run sit unstarted |
+| The team talks in the brain: one tool to say something (`brain_talk`, a thread per topic in `Talk/`), one to read (`brain_talks`); a decision is also the board's keyed fact; the blueprint is the note `Plan/<job> plan` with a change log | `brain-talk.cjs`, `brain-plan.cjs`, `swarm.cjs` `brainTalk`, `planNote`, `harness/tools.cjs` `forRole` | three overlapping ways to tell a teammate something, none of them kept: questions asked twice, answers nobody else sees, a plan that exists only in memory |
+| A rewrite of the blueprint must say what changed and why (`note`), and goes into the plan note's change log | `swarm.cjs` `blueprintWrite`, `brain-plan.cjs` | a team that re-plans silently, so nobody can tell which plan a part was built against |
+| A question put to an agent that it leaves unanswered sends it back once before it reports; when it ends without answering, the asker is told | `brain-talk.cjs` `unanswered`, `swarm.cjs` `unansweredNote`, `closeAsks` | an agent that waits for an answer that will never come |
+| A thread of six entries that nobody has settled is shown to the lead once; a full thread goes on in a new one | `brain-talk.cjs` `ESCALATE`, `MAX_ENTRIES` | two managers that disagree for ever, a discussion that grows past reading |
+| What the user writes by hand (a line in a thread, a rewrite of the plan) reaches the team a moment after the note is saved | `brain.cjs` `onWrite`, `swarm.cjs` `adoptPlan`, `deliverHand` | a user who can read the team's thinking and cannot take part in it |
 
 ## Deliberately not done
 

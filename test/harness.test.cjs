@@ -15,6 +15,7 @@ app.setPath('userData', path.join(tmp, 'userData'));
 process.env.ZENITH_IDLE_MS = '2500';
 process.env.ZENITH_RETRIES = '100,200,300';
 process.env.ZENITH_CLI_IDLE_MS = '1500';
+process.env.ZENITH_HAND_MS = '100';         // how long the swarm lets a hand-made change to a thread or the plan settle before it tells the team
 app.on('window-all-closed', () => {});
 
 let passed = 0, failed = 0;
@@ -1120,6 +1121,138 @@ app.whenReady().then(async () => {
   check('a picture counts by a fixed amount, and an old one is the first thing dropped when the history is compacted',
     engine.sizeOf(msgsX) < 20000 && engine.compact(msgsX, true) && !sawPicture(msgsX) && /a\.png/.test(JSON.stringify(msgsX[1])) && /look at them again with view_image/.test(JSON.stringify(msgsX[1])),
     engine.sizeOf(msgsX) + ' ' + JSON.stringify(msgsX[1]).slice(0, 200));
+
+  /* ---------- X. the team talks in the brain: threads, a plan that is rewritten with its reason, what the user writes by hand ---------- */
+  console.log('\nX. the team talks in the brain');
+  const brainMod = require('../app/brain.cjs');
+  const plansMod = require('../app/brain-plan.cjs');
+  const ws4 = path.join(tmp, 'ws4');
+  fs.mkdirSync(ws4, { recursive: true });
+  chat.configure({ root: () => ws4 });
+  harness.setSink(chat.onHarnessEvent);
+  const brainOf4 = () => (fs.existsSync(path.join(ws4, 'Brains')) ? fs.readdirSync(path.join(ws4, 'Brains'))[0] : '');
+  const note4 = (rel) => { try { return brainMod.read(brainOf4(), rel).body; } catch (e) { return ''; } };
+  const file4 = (rel) => { try { return fs.readFileSync(path.join(ws4, rel), 'utf8'); } catch (e) { return null; } };
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (r.who === 'lead') {
+      const w = json(r.last);
+      if (r.step === 0) return { calls: [c('team_start', { plan: 'A page: Look picks the look, Page builds it.', managers: [
+        { preset: 'design', name: 'Look', task: 'Pick the look.', done_when: ['look.css exists'], files: ['look.css'] },
+        { name: 'Page', role: 'builder', task: 'Build the page.', done_when: ['index.html exists'], files: ['index.html'] },
+      ] })] };
+      // a question put to the lead arrives with the wait; the lead answers in the thread, to a manager that may have finished
+      if (w && Array.isArray(w.messages) && w.messages.some((m) => /Talk · \[\[Title slide\]\]/.test(m))) return { calls: [c('brain_talk', { topic: 'Title slide', text: 'Yes, add a title slide.', to: 'Page', decide: true, key: 'title.slide' })] };
+      return waitLoop(r, 'The page is built.');
+    }
+    const heardTalk = (re) => r.messages.some((m) => m.role === 'user' && re.test(String(m.content)));
+    if (r.name === 'Look') {
+      if (/have not answered/.test(r.last)) return { calls: [c('brain_talk', { topic: 'Fonts', text: 'System UI sans-serif.', to: 'Page', decide: true, key: 'font' })] };
+      if (/^In \[\[Fonts\]\]/.test(r.last)) return { text: 'Answered the font question.' };
+      if (r.step === 0) return { delay: 500, calls: [c('brain_talks', {})] };
+      if (r.step === 1) return heardTalk(/Talk · \[\[Accent colour\]\] · m2/) ? { calls: [c('brain_talk', { topic: 'Accent colour', text: 'The accent is #7c5cff.', to: 'Page', decide: true, key: 'accent.colour' })] } : { text: 'nothing was asked' };
+      if (r.step === 2) return { calls: [c('write', { path: 'look.css', content: ':root { --accent: #7c5cff; }\n' })] };
+      return { text: 'The look is in look.css.' };
+    }
+    if (r.name === 'Page') {
+      if (/Talk · \[\[Title slide\]\].*✔ decided/s.test(r.last)) return { text: 'Added the title slide.' };
+      if (r.step === 0) return { calls: [
+        c('brain_talk', { topic: 'Accent colour', text: 'Which accent colour should the page use?', to: 'Look' }),
+        c('brain_talk', { topic: 'Fonts', text: 'Which font?', to: 'Look' }),
+      ] };
+      if (r.step === 1) return { delay: 1200, calls: [c('write', { path: 'index.html', content: '<p>page</p>' })] };
+      if (r.step === 2) return { calls: [c('brain_talks', {}), c('brain_talks', { topic: 'Accent colour' })] };
+      if (r.step === 3) return { calls: [c('brain_talk', { topic: 'Title slide', text: 'Is a title slide wanted?', to: 'lead' })] };
+      return { text: 'Built index.html with the accent from the thread.' };
+    }
+    return { text: 'unexpected agent ' + r.name };
+  };
+  const evX = await turn([{ role: 'user', content: 'make a small page about tides' }], 'session-x', { brain: true });
+  const leadXr = mock.log.find((e) => e.who === 'lead'), lookX = mock.log.find((e) => e.name === 'Look'), pageX = mock.log.find((e) => e.name === 'Page');
+  const sawTool = (e, n) => Boolean(e && e.tools.includes(n));
+  check('with Brain mode on every role has brain_talk and brain_talks, and no board, no team_message; team_wait stays',
+    [leadXr, lookX, pageX].every((e) => sawTool(e, 'brain_talk') && sawTool(e, 'brain_talks') && !['board_post', 'board_read', 'team_message'].some((n) => sawTool(e, n))) && sawTool(pageX, 'team_wait'),
+    [leadXr, lookX, pageX].map((e) => e && e.tools.filter((n) => /talk|board|message|wait/.test(n)).join(',')).join(' | '));
+  check('the team rules and the role paragraphs say the team talks in the brain; the preset that named board_post names brain_talk',
+    pageX && /The team talks in the brain, not in messages/.test(pageX.sys) && !/team_message|board_post/.test(pageX.sys) && /The team talks in the brain, and so do you/.test(leadXr.sys) &&
+    lookX && /brain_talk, topic "design", decide: true/.test(lookX.sys) && !/board_post/.test(lookX.sys),
+    pageX ? pageX.sys.slice(pageX.sys.indexOf('# Working in the team'), pageX.sys.indexOf('# Working in the team') + 500) : 'no page');
+  const planName = plansMod.name();
+  check('the blueprint is a note in Plan/, and every brief points to it and to the open threads',
+    !errorOf(evX) && /make a small page about tides/.test(note4('Plan/' + planName + '.md')) && /## Plan\nA page: Look picks the look/.test(note4('Plan/' + planName + '.md')) && /the first plan; started m1 “Look”, m2 “Page”/.test(note4('Plan/' + planName + '.md')) &&
+    pageX && pageX.messages[0].content.includes('[[' + planName + ']]') && /# The team talks in the brain/.test(pageX.messages[0].content),
+    errorOf(evX) + ' | ' + planName + ' | ' + note4('Plan/' + planName + '.md').slice(0, 400));
+  const thread = note4('Talk/Accent colour.md');
+  check('a question put to a teammate is an entry in a thread; the answer is an entry of the other, with its decision and key',
+    /Topic: Accent colour/.test(thread) && /- \d\d:\d\d m2 → @m1: Which accent colour should the page use\?/.test(thread) && /- \d\d:\d\d m1 → @m2 ✔ decided \{accent\.colour\}: The accent is #7c5cff\./.test(thread) && /Status: settled/.test(thread),
+    thread);
+  check('the asked agent hears the question at once, from whom, with how to answer',
+    lookX && /Talk · \[\[Accent colour\]\] · m2 “Page” → you:\nWhich accent colour should the page use\?\n\(Answer in the thread: brain_talk, topic "Accent colour"\.\)/.test(heard(mock.log, 'm1')),
+    heard(mock.log, 'm1').slice(0, 700));
+  check('the asker hears the answer as a decision with its key; the answer to an answer is not a new question',
+    /Talk · \[\[Accent colour\]\] · m1 “Look” → you ✔ decided \{accent\.colour\}:\nThe accent is #7c5cff\./.test(heard(mock.log, 'm2')) && !/have not answered:[^]*\[\[Accent colour\]\] m1/.test(heard(mock.log, 'm2')),
+    heard(mock.log, 'm2').slice(-900));
+  check('a decision is also a fact on the board, under its key, where every agent that starts later finds it',
+    toolTexts('m2').some((t) => /# Board/.test(t) && /\{accent\.colour\}/.test(t) && /#7c5cff/.test(t)),
+    toolTexts('m2').map((t) => t.slice(0, 200)).join(' || '));
+  check('a question an agent was going to leave unanswered sends it back once; then the asker has the answer',
+    mock.log.filter((e) => e.name === 'Look').some((e) => /have not answered/.test(e.messages[e.messages.length - 1].content) && /\[\[Fonts\]\]/.test(e.messages[e.messages.length - 1].content)) &&
+    /✔ decided \{font\}: System UI sans-serif\./.test(note4('Talk/Fonts.md')) && /Status: settled/.test(note4('Talk/Fonts.md')),
+    note4('Talk/Fonts.md'));
+  const titleThread = note4('Talk/Title slide.md');
+  const pageReqs = mock.log.filter((e) => e.name === 'Page');
+  check('a question put to the lead reaches it with its wait; the lead answers in the thread, and the manager that had finished is brought back by it',
+    !errorOf(evX) && /m2 → @lead: Is a title slide wanted\?/.test(titleThread) && /lead → @m2 ✔ decided \{title\.slide\}: Yes, add a title slide\./.test(titleThread) && /Status: settled/.test(titleThread) &&
+    pageReqs.some((e) => /Talk · \[\[Title slide\]\] · the lead → you ✔ decided/.test(e.messages[e.messages.length - 1].content)) && swarm.list().find((a) => a.id === 'm2').status === 'done',
+    titleThread + ' | ' + statuses());
+  check('the threads are linked to the plan, so the graph shows the talk around it',
+    /- part of \[\[/.test(thread) && thread.includes('[[' + planName + ']]') && /Talk/.test(file4('Brains/' + brainOf4() + '/.zenith/graph.json') || '') && /Plan/.test(file4('Brains/' + brainOf4() + '/.zenith/graph.json') || ''),
+    file4('Brains/' + brainOf4() + '/.zenith/graph.json'));
+
+  // the plan is rewritten with its reason; the user rewrites it and writes in a thread by hand; a teammate that finished does not read
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (r.who === 'lead') {
+      if (r.step === 0) return { calls: [c('team_start', { plan: 'Old plan text.', managers: [
+        { name: 'Quick', role: 'builder', task: 'Build nothing.', done_when: ['nothing'] },
+        { name: 'Slow', role: 'builder', task: 'Build the page.', done_when: ['index.html exists'], files: ['index.html'] },
+      ] })] };
+      if (r.step === 1) return { calls: [c('blueprint_write', { text: 'Rewritten plan.' })] };
+      if (r.step === 2) return { calls: [c('blueprint_write', { text: 'Rewritten plan.', note: 'Charts move to Slow: Quick found no data' })] };
+      return waitLoop(r, 'The page is built.');
+    }
+    if (r.name === 'Quick') return { text: 'Nothing to build.' };
+    if (r.name === 'Slow') {
+      if (r.step === 0) return { delay: 600, calls: [c('brain_talk', { topic: 'Layout', text: 'Single column?', to: 'Quick' })] };
+      if (r.step === 1) {
+        const bn = brainOf4(), planPath = 'Plan/' + plansMod.name() + '.md';
+        brainMod.write({ brain: bn, path: planPath, body: brainMod.read(bn, planPath).body.replace('Rewritten plan.', 'The user plan text.') });                    // the user, in the note window
+        brainMod.write({ brain: bn, path: 'Talk/Layout.md', body: brainMod.read(bn, 'Talk/Layout.md').body.replace(/\s+$/, '') + '\n- use a dark background' });
+        return { delay: 800, calls: [c('brain_talks', {})] };
+      }
+      if (r.step === 2) return { calls: [c('write', { path: 'index.html', content: '<p>dark</p>' })] };
+      return { text: 'Built index.html.' };
+    }
+    return { text: 'unexpected agent ' + r.name };
+  };
+  const evX2 = await turn([{ role: 'user', content: 'make the tides chart page' }], 'session-x2', { brain: true });
+  const plan2 = plansMod.name();
+  const planNote2 = note4('Plan/' + plan2 + '.md');
+  check('a rewrite of the plan must say what changed and why; the reason goes into the plan note\'s change log',
+    !errorOf(evX2) && toolTexts('lead').some((t) => /Say what changed and why in note/.test(t)) && /- v2 \d\d:\d\d lead: Charts move to Slow: Quick found no data/.test(planNote2) && /- v1 \d\d:\d\d lead: the first plan; started m1 “Quick”, m2 “Slow”/.test(planNote2),
+    errorOf(evX2) + ' | ' + planNote2);
+  check('a word to someone who has finished is written down, not lost, and says it will not be read',
+    toolTexts('m2').some((t) => /m1 “Quick” has finished and does not read the talk any more/.test(t)) && /m2 → @m1: Single column\?/.test(note4('Talk/Layout.md')) && require('../app/brain-talk.cjs').unanswered('m1').length === 0,
+    toolTexts('m2').join(' | ') + ' || ' + note4('Talk/Layout.md'));
+  check('the user rewrites the plan in the note window: the team is told, the plan in every brief is the new one, and the note says the user did it',
+    /## Plan\nThe user plan text\./.test(planNote2) && /- v3 \d\d:\d\d user: the user rewrote the plan/.test(planNote2) && /Version: 3/.test(planNote2) &&
+    /Note from the user, through Zenith: the user rewrote the plan by hand \(blueprint v3\)/.test(heard(mock.log, 'm2')) && toolTexts('m2').some((t) => /# Blueprint v3/.test(t) && /The user plan text\./.test(t)) && /Note from the user, through Zenith: the user rewrote the plan/.test(heard(mock.log, 'lead') + mock.log.filter((e) => e.who === 'lead').map((e) => JSON.stringify(e.messages)).join('')),
+    planNote2 + ' | ' + heard(mock.log, 'm2').slice(-500));
+  check('a line the user adds to a thread reaches those in it, and the lead',
+    /Note from the user, through Zenith: the user wrote in \[\[Layout\]\]:\nuse a dark background/.test(heard(mock.log, 'm2')) && mock.log.filter((e) => e.who === 'lead').some((e) => /the user wrote in \[\[Layout\]\]/.test(JSON.stringify(e.messages))),
+    heard(mock.log, 'm2').slice(-500));
+  harness.setBrain(false);
+  chat.configure({ root: () => ws });
 
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   await mock.close();

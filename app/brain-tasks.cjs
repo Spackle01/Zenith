@@ -616,7 +616,7 @@ function act(agent, args) {
   const refused = [];
   for (const id of ids) {
     const it = doc.items.find((x) => x.id === id);
-    if (!mayTouch(agent, ref, it)) { refused.push(id + ' belongs to ' + tokenOf(it.owner) + ' (team_message them, or ask the keeper of the list)'); continue; }
+    if (!mayTouch(agent, ref, it)) { refused.push(id + ' belongs to ' + tokenOf(it.owner) + ' (brain_talk them, or ask the keeper of the list)'); continue; }
     if (action === 'claim') {
       if (it.status === 'done' || it.status === 'dropped') { refused.push(id + ' is ' + it.status); continue; }
       if (it.owner && it.owner !== agent && state.alive(it.owner) && it.status === 'doing') { refused.push(id + ' is taken by ' + tokenOf(it.owner)); continue; }
@@ -672,7 +672,7 @@ module.exports = {
   setBrain(name) { state.brain = String(name || ''); },
   setHook, setAgents, forget, reset,
   startJob, forWorker, begin, finish, resumed, openFor, freeFor, todosOf, digest, brief, read, plan, act,
-  fileOf, find,
+  fileOf, find, brainName, uniqueName,
   // for tests
   parseDoc, serialize, ready, progress,
 };

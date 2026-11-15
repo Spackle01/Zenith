@@ -1,7 +1,7 @@
 {
   "name": "zenith",
   "productName": "Zenith",
-  "version": "0.0.13-a",
+  "version": "0.0.14-a",
   "private": true,
   "description": "Zenith V2: an agent swarm desktop app. Zen is its main agent.",
   "author": "Spackle",
@@ -17,7 +17,7 @@
   "main": "app/main.cjs",
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/design-docs.test.cjs test/updater.test.cjs test/markdown.test.cjs test/markdown-obsidian.test.cjs test/brain.test.cjs test/brain-tasks.test.cjs test/vision.test.cjs test/providers.test.cjs test/wires.test.cjs test/scheduler.test.cjs test/plugin-store.test.cjs test/plugin-runtime.test.cjs && electron test/plugin-integration.test.cjs && electron test/harness.test.cjs && electron test/wires-live.test.cjs",
+    "test": "node --test test/design-docs.test.cjs test/updater.test.cjs test/markdown.test.cjs test/markdown-obsidian.test.cjs test/brain.test.cjs test/brain-tasks.test.cjs test/brain-talk.test.cjs test/vision.test.cjs test/providers.test.cjs test/wires.test.cjs test/scheduler.test.cjs test/plugin-store.test.cjs test/plugin-runtime.test.cjs && electron test/plugin-integration.test.cjs && electron test/harness.test.cjs && electron test/wires-live.test.cjs",
     "dist": "electron-builder --win nsis --x64 && node scripts/check-arch.cjs",
     "postinstall": "node node_modules/electron/install.js"
   },

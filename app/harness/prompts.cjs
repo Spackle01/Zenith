@@ -105,16 +105,36 @@ const PARALLEL = 'Think ahead before the first spawn: list every piece of your p
 const REPORT = 'Finish with a short report, at most 400 words, no preamble: (1) each Done-when item, done and how you checked it, or not done and why; (2) what others need from you exactly as built: paths, names, signatures, positions, sizes, and anything that differs from the blueprint; (3) the files you changed. The report reaches whoever started you without your transcript or tool output: put the evidence in it. ' +
   'If you could not finish, start with "BLOCKED:" and one word for the kind (missing: a file, value or result is not there; conflict: two facts disagree; failing: a check keeps failing), then say exactly what is needed so nobody has to ask back. DONE_WITH_CONCERNS is not a status: say the doubt in the report.';
 
-const RULES = [
-  '- The blueprint in your brief is binding: its names, numbers and meeting points, and the values in its shared files. Your part must fit the others without anyone adjusting it afterwards.',
-  '- Nobody answers questions: take the most reasonable reading, say in your report what you assumed, and go on. Only a missing file, value or result is BLOCKED.',
-  '- What others build on (a position, a size, a name, a signature, a finished file) goes on the board at once with board_post, never changed silently. A value that may change later gets a key: a later post under the same key replaces it for everyone.',
-  '- Notes from Zenith, the board, teammates and the lead arrive between your steps; read them and adapt.',
-  '- A file you do not own: team_message its owner (your brief lists who owns what) or the lead. Do not edit it or work around it.',
-  '- A teammate\'s result that is not there yet: do everything that does not depend on it, then team_wait for that teammate. A file a sibling writes may not exist yet: never poll for it with a shell command or by reading it again and again; build against the names in the blueprint.',
-  '- Be quick: read only what you need, batch independent calls in one step, write a file in one go (a very long one in two or three pieces with append: true), and do not polish beyond your Done-when items.',
-  '- Check with the cheapest thing that proves it: node --check, a short run, page_check (give it a few lines of html directly instead of writing a test page), one page_audit. Code for the browser does not run under node: check it with page_check. Check once; testing the whole is the Kritik Manager\'s job. Run the check rather than asking yourself whether the work is good, and leave no temporary files. If a check fails twice on the same thing, stop repairing it, say so in your report and let its owner decide.',
-].join('\n');
+// The rules of working in a team. In Brain mode the team talks in the brain (brain_talk): the lines about the blueprint, the
+// board, notes and files that are not yours change with it, the rest is the same.
+const RULE = {
+  blueprint: '- The blueprint in your brief is binding: its names, numbers and meeting points, and the values in its shared files. Your part must fit the others without anyone adjusting it afterwards.',
+  ask: '- Nobody answers questions: take the most reasonable reading, say in your report what you assumed, and go on. Only a missing file, value or result is BLOCKED.',
+  board: '- What others build on (a position, a size, a name, a signature, a finished file) goes on the board at once with board_post, never changed silently. A value that may change later gets a key: a later post under the same key replaces it for everyone.',
+  notes: '- Notes from Zenith, the board, teammates and the lead arrive between your steps; read them and adapt.',
+  owner: '- A file you do not own: team_message its owner (your brief lists who owns what) or the lead. Do not edit it or work around it.',
+  wait: '- A teammate\'s result that is not there yet: do everything that does not depend on it, then team_wait for that teammate. A file a sibling writes may not exist yet: never poll for it with a shell command or by reading it again and again; build against the names in the blueprint.',
+  quick: '- Be quick: read only what you need, batch independent calls in one step, write a file in one go (a very long one in two or three pieces with append: true), and do not polish beyond your Done-when items.',
+  check: '- Check with the cheapest thing that proves it: node --check, a short run, page_check (give it a few lines of html directly instead of writing a test page), one page_audit. Code for the browser does not run under node: check it with page_check. Check once; testing the whole is the Kritik Manager\'s job. Run the check rather than asking yourself whether the work is good, and leave no temporary files. If a check fails twice on the same thing, stop repairing it, say so in your report and let its owner decide.',
+};
+const RULES = [RULE.blueprint, RULE.ask, RULE.board, RULE.notes, RULE.owner, RULE.wait, RULE.quick, RULE.check].join('\n');
+
+const RULE_TALK = {
+  blueprint: '- The blueprint in your brief is binding: its names, numbers and meeting points, and the values in its shared files. Your part must fit the others without anyone adjusting it afterwards. It is also a note in the brain (Plan/), where every change says why. If what you find makes it wrong, or leaves open what others depend on, say so at once in the thread "Plan" (brain_talk, to the lead) with the fact and what should change, and keep to the blueprint until the lead has rewritten it.',
+  ask: '- Nobody answers a question about what the job should be: take the most reasonable reading, say what you assumed (in the thread when it touches others, in your report when not), and go on. Only a missing file, value or result is BLOCKED.',
+  talk: '- The team talks in the brain, not in messages: a question, an answer, a proposal, an objection and a decision are entries in a thread (brain_talk: topic, text, to = who must answer). Read before you ask (brain_talks: what is decided, which threads are open). Asked something? Answer in that thread before you finish. What others build on (a position, a size, a name, a signature, a finished file) goes in at once with decide: true, never changed silently; a value that may change later gets a key, and a later decision under the same key replaces it for everyone.',
+  notes: '- Notes from Zenith, decisions, the threads you are in and the lead arrive between your steps; read them and adapt.',
+  owner: '- A file you do not own: ask its owner in a thread (brain_talk, to: the owner or the lead; your brief lists who owns what). Do not edit it or work around it.',
+};
+const RULES_TALK = [RULE_TALK.blueprint, RULE_TALK.ask, RULE_TALK.talk, RULE_TALK.notes, RULE_TALK.owner, RULE.wait, RULE.quick, RULE.check].join('\n');
+const rulesFor = (talk) => (talk ? RULES_TALK : RULES);
+
+// Presets and skills name the board and messages by their tool: in Brain mode those tools are brain_talk.
+const talkWords = (s) => String(s == null ? '' : s)
+  .replace(/board_post, topic "([^"]+)"/g, 'brain_talk, topic "$1", decide: true')
+  .replace(/board_post/g, 'brain_talk (decide: true)')
+  .replace(/board_read/g, 'brain_talks')
+  .replace(/team_message/g, 'brain_talk');
 
 // /compact: the conversation becomes one checkpoint another model can resume from (the structure follows
 // DeepSeek Harness's compaction backend, MIT; the sections are Zenith's). An earlier checkpoint is merged, not copied.
@@ -138,4 +158,8 @@ const brainOpen = (left) => 'Task list checkpoint: the job\'s list in the brain 
   left.slice(0, 12).map((i) => '- ' + i.id + ' ' + String(i.text).replace(/\s+/g, ' ').slice(0, 120) + ' (' + i.file + ')').join('\n') +
   '\nTick what is done (brain_task done, with the result), block what is stuck with the reason, drop what is not needed; do what is real work you skipped. Do not answer the user again.';
 
-module.exports = { standing, standingChanged, BASE, WORK, PLAN, GOAL, PLUGINS, DECISION, TEAM, SOLO, PARALLEL, REPORT, RULES, COMPACT, CHECKPOINT_PREFIX, BRAIN_CHECKPOINT, goalRound, brainTodo, brainOpen };
+const talkOpen = (list) => 'Talk checkpoint: the team put questions to you in the brain that are still open:\n' +
+  list.slice(0, 8).map((q) => '- [[' + q.name + ']] ' + q.from + ': ' + String(q.text).replace(/\s+/g, ' ').slice(0, 140)).join('\n') +
+  '\nAnswer each in its thread (brain_talk, same topic; decide: true when others build on it), or say there why you cannot. Do not answer the user again.';
+
+module.exports = { standing, standingChanged, BASE, WORK, PLAN, GOAL, PLUGINS, DECISION, TEAM, SOLO, PARALLEL, REPORT, RULES, RULES_TALK, rulesFor, talkWords, COMPACT, CHECKPOINT_PREFIX, BRAIN_CHECKPOINT, goalRound, brainTodo, brainOpen, talkOpen };

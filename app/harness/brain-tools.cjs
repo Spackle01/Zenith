@@ -212,9 +212,13 @@ async function call(agent, name, args) {
     if (name === 'brain_write') {
       let body = String(a.body == null ? '' : a.body);
       if (/^---\n/.test(body)) body = brain.splitText(body).body;
+      // The plan and the threads are kept by Zenith in their own format: the tools below write them, a note written by hand would break them.
+      const rel = String(a.path || '').replace(/\\/g, '/').replace(/^\.?\/+/, '');
+      if (brain.isPlanNote(rel)) return { error: 'Plan/ is the job\'s plan, kept by Zenith: the lead changes it with blueprint_write (say what changed and why). To propose a change, write to the lead with brain_talk.' };
+      if (brain.isTalkNote(rel)) return { error: 'Talk/ holds the team\'s threads, kept by Zenith: add to one with brain_talk (topic, text), read them with brain_talks.' };
       const r = brain.write({
         brain: a.brain, path: a.path, title: a.title, tags: a.tags, summary: a.summary, color: a.color,
-        body, append: a.append === true, autoLink: true, createBrain: true,
+        body, append: a.append === true, autoLink: true, createBrain: true, by: String(agent || 'agent'),
       });
       if (!r.ok) return { error: r.error };
       const lines = [(r.created ? 'Created ' : 'Updated ') + label(r) + ' (' + r.lines + ' lines, ' + r.chars + ' characters).'];

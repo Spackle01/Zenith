@@ -167,7 +167,7 @@ ipcMain.on('settings:open', openSettings);
 ipcMain.handle('app:version', () => app.getVersion());
 
 // Updates: the button in the corner lights up by itself when a newer Zenith has been released (updater.cjs).
-// 0.0.13-a is written the way the releases are named: 0.0.13a.
+// 0.0.14-a is written the way the releases are named: 0.0.14a.
 const shownVersion = (v) => String(v || '').replace(/-(?=[a-z])/i, '');
 const updater = require('./updater.cjs').createUpdater({
   version: app.getVersion(),
@@ -489,7 +489,7 @@ function inNote(e, fn, fallback) {
 ipcMain.handle('note:context', (e) => { const c = noteOf(e); return c ? { project: c.projectId, brain: c.brain, path: c.path, edit: c.edit, fresh: c.fresh } : null; });
 ipcMain.handle('note:list', (e) => inNote(e, (c) => brain.list(c.brain), emptyBrain));
 ipcMain.handle('note:read', (e, p) => inNote(e, (c) => brain.read(c.brain, str(p, 300))));
-ipcMain.handle('note:write', (e, note) => inNote(e, (c) => brain.write({ ...(note && typeof note === 'object' ? note : {}), brain: c.brain })));
+ipcMain.handle('note:write', (e, note) => inNote(e, (c) => brain.write({ ...(note && typeof note === 'object' ? note : {}), brain: c.brain, by: '' })));
 ipcMain.handle('note:create', (e, opts) => inNote(e, (c) => brain.create({ ...(opts && typeof opts === 'object' ? opts : {}), brain: c.brain })));
 ipcMain.handle('note:remove', (e, p) => inNote(e, (c) => brain.remove(c.brain, str(p, 300))));
 ipcMain.handle('note:groups', (e) => inNote(e, (c) => brain.groups(c.brain), { ok: false, groups: [] }));
@@ -517,7 +517,7 @@ ipcMain.on('note:flushed', (e) => {
 // the agents get in Brain mode. The first argument names the brain ('' for the selected one).
 ipcMain.handle('brain:list', (e, id) => brainSender(e) ? brain.list(str(id, 80)) : emptyBrain);
 ipcMain.handle('brain:read', (e, id, p) => brainSender(e) ? brain.read(str(id, 80), p) : denied);
-ipcMain.handle('brain:write', (e, note) => brainSender(e) ? brain.write(note && typeof note === 'object' ? note : {}) : denied);
+ipcMain.handle('brain:write', (e, note) => brainSender(e) ? brain.write({ ...(note && typeof note === 'object' ? note : {}), by: '' }) : denied);
 ipcMain.handle('brain:create', (e, opts) => brainSender(e) ? brain.create(opts && typeof opts === 'object' ? opts : {}) : denied);
 ipcMain.handle('brain:mkdir', (e, id, folder) => brainSender(e) ? brain.mkdir(str(id, 80), folder) : denied);
 ipcMain.handle('brain:remove', (e, id, p) => brainSender(e) ? brain.remove(str(id, 80), p) : denied);

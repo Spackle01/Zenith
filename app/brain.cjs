@@ -45,6 +45,10 @@ let notify = () => {};
 let trash = async (abs) => { fs.rmSync(abs, { recursive: true, force: true }); };
 const cache = new Map();
 let writes = 0;
+// Who hears about every note written, and by whom: Zenith's own writes carry `by`; a write without it is the user's
+// (the note window), which is how the swarm learns that the plan or a thread was changed by hand.
+const writeListeners = new Set();
+function wrote(ev) { for (const fn of writeListeners) { try { fn(ev); } catch (e) { /* a listener never breaks a save */ } } }
 
 const norm = (p) => String(p || '').replace(/\\/g, '/');
 const cut = (s, n) => { s = oneLine(s); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
@@ -506,15 +510,23 @@ function read(id, notePath) {
   };
 }
 
-// A task file (Tasks/…) is a working list, not a note: it may be as long as an index.
+// The team's working notes are not knowledge notes: a task file (Tasks/…) is a working list, the plan (Plan/…) is
+// the blueprint of a job and a thread (Talk/…) is a conversation between agents. Each may be as long as an index,
+// Zenith keeps their format (agents use brain_task, blueprint_write and brain_talk, never brain_write) and writing
+// them is not "writing down what was learned".
 const isTaskNote = (rel) => /^tasks\//i.test(String(rel));
+const isPlanNote = (rel) => /^plan\//i.test(String(rel));
+const isTalkNote = (rel) => /^talk\//i.test(String(rel));
+const isWorkNote = (rel) => isTaskNote(rel) || isPlanNote(rel) || isTalkNote(rel);
 
 function checkLength(relPath, body) {
   const text = String(body || '');
   const lines = text ? text.split('\n').length : 0;
-  const index = isIndexNote(relPath) || isTaskNote(relPath);
+  const index = isIndexNote(relPath) || isWorkNote(relPath);
   const maxChars = index ? MAX_INDEX_CHARS : MAX_CHARS, maxLines = index ? MAX_INDEX_LINES : MAX_LINES;
   const advice = isTaskNote(relPath) ? 'Split the list: make a second task file for another area and link it from this one.'
+    : isTalkNote(relPath) ? 'Settle the thread and go on in a new one for what is left.'
+    : isPlanNote(relPath) ? 'Shorten the plan: the details of structure and interfaces belong to the managers.'
     : index ? 'Move a section into a folder index (Folder/Index.md) and link it from here.' : 'Split it into notes that each answer one thing.';
   if (text.length > maxChars) return 'Too long: ' + text.length + ' characters (the cap is ' + maxChars + '). ' + advice;
   if (lines > maxLines) return 'Too long: ' + lines + ' lines (the cap is ' + maxLines + '). ' + advice;
@@ -741,14 +753,15 @@ function groups(id) {
 // The folders every brain grows into, each with a colour that means something, so the graph can be read
 // by colour from the first note: a new brain gets all of them, an older one only the Tasks group (the
 // colours the user or an agent already chose are left alone, and a group the user took off stays off).
-const KIND_GROUPS = [['Tasks', 'yellow'], ['Project', 'blue'], ['Decisions', 'green'], ['Gotchas', 'red'], ['How-to', 'orange'], ['Concepts', 'purple'], ['Sources', 'cyan']];
+const KIND_GROUPS = [['Tasks', 'yellow'], ['Plan', 'yellow'], ['Talk', 'pink'], ['Project', 'blue'], ['Decisions', 'green'], ['Gotchas', 'red'], ['How-to', 'orange'], ['Concepts', 'purple'], ['Sources', 'cyan']];
+const TEAM_GROUPS = 3;      // the first three are the team's working folders: every brain gets them, the rest only a new brain
 function ensureKindGroups(id) {
   const ctx = ctxOf(id);
   if (!ctx) return { ok: false, error: 'That brain does not exist.', groups: [] };
   const first = !readSettings(ctx).exists;
   const s = groupsOf(ctx);
   let changed = false;
-  for (const [folder, color] of first ? KIND_GROUPS : KIND_GROUPS.slice(0, 1)) {
+  for (const [folder, color] of first ? KIND_GROUPS : KIND_GROUPS.slice(0, TEAM_GROUPS)) {
     const query = folderQuery(folder);
     if (s.ignored.includes(lower(query)) || s.groups.some((g) => lower(g.query) === lower(query)) || s.groups.length >= MAX_GROUPS) continue;
     s.groups.push({ query, color: s.groups.some((g) => g.color === color) && !first ? nextColor(s.groups) : color });
@@ -817,6 +830,7 @@ function write(input) {
   }
   const entry = readCached(ctx, abs);
   notify({ op: existed ? 'update' : 'create', brain: ctx.name, path: relPath, title: entry ? entry.meta.title : relPath });
+  wrote({ op: existed ? 'update' : 'create', brain: ctx.name, path: relPath, by: typeof i.by === 'string' ? i.by : '', body });
   return {
     ok: true, brain: ctx.name, path: relPath, created: !existed, indexed, dead, newGroup,
     ...(entry ? { title: entry.meta.title, tags: entry.meta.tags, color: entry.meta.color, summary: entry.meta.summary, updated: entry.meta.updated, lines: entry.meta.lines, chars: entry.meta.chars, links: entry.meta.links } : {}),
@@ -936,7 +950,7 @@ function digest() {
     const ctx = ctxOf(name);
     const data = ctx ? all(ctx) : { notes: [], folders: [] };
     const top = [...new Set(data.folders.filter((f) => !f.includes('/')))].slice(0, 8);
-    const recent = data.notes.slice().sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, 4);
+    const recent = data.notes.filter((n) => !isWorkNote(n.path)).sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, 4);   // knowledge, not the team's lists, plan and talk
     const groups = ctx ? groupsOf(ctx).groups : [];
     return { name, count: data.notes.length, top, recent, groups, updated: data.notes.reduce((m, n) => Math.max(m, n.mtimeMs), 0) };
   });
@@ -1009,8 +1023,9 @@ module.exports = {
   brainsRoot, brainNames, brains, resolveName, freshName,
   createBrain, renameBrain, removeBrain, moveBrain,
   list, read, write, create, remove, mkdir, search, digest, graph, deadLinks,
-  groups, saveGroups, setGroup, removeGroup, groupName, ensureKindGroups, KIND_GROUPS, isTaskNote,
+  groups, saveGroups, setGroup, removeGroup, groupName, ensureKindGroups, KIND_GROUPS, isTaskNote, isPlanNote, isTalkNote, isWorkNote,
   writeCount: () => writes,
+  onWrite(fn) { writeListeners.add(fn); return () => writeListeners.delete(fn); },
   // For tests and the UI: the exact normalisations in use.
   tagOf, tagsOf, safeNote, safeFolder, brainName, splitText, fileNameOf,
 };

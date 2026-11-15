@@ -68,6 +68,29 @@ const TEAM_MESSAGE = {
   }, ['text']),
 };
 
+/* Brain mode: the team talks in the brain. brain_talk and brain_talks take the place of board_post, board_read and
+   team_message: one way to say something to the team, one way to read what was said, both kept as notes (Talk/). */
+const TALK_POST = {
+  name: 'brain_talk',
+  description: 'Talk to the team in the brain: a question, an answer, a proposal, an objection or a decision, written into a thread (Talk/<topic>.md) that every agent and the user can read. ' +
+    'One topic is one thread: use the same topic to answer or to go on. Say who has to answer in `to` (an id like "m2", a name, "lead" or "all"): they are told at once and answer in the thread; with no `to` the others in the thread hear it, and a new thread goes to whoever started you. ' +
+    'decide: true is for what others build on (a position, a size, a name, a signature, a finished file, a choice): the whole team is told and builds on it, never changed silently; give it a key when it is one value that may change, and a later decision under the same key replaces it. ' +
+    'When what you found makes the plan wrong, say so in a thread "Plan" to the lead. Not for progress: that is your report.',
+  params: S.obj({
+    topic: S.str('The subject in two to five words, e.g. "Accent colour" or "Plan". The same topic is the same thread.'),
+    text: S.str('What you say: specific, with file names, names and numbers where they matter. For a question, the question; for a decision, the decision and why in a line.'),
+    to: S.str('Who has to answer or must know: "lead", an id or name ("m2", "Deck look"), several separated by commas, or "all".'),
+    decide: S.bool('true when this is decided and the team builds on it.'),
+    key: S.str('With decide: what single value this fixes, in a word or two (e.g. "slide.width", "accent.colour"). A later decision with the same key replaces it.'),
+    evidence: S.arr(S.str('A path, URL or command whose output shows it.'), 'With decide: what proves it.'),
+  }, ['topic', 'text']),
+};
+const TALK_READ = {
+  name: 'brain_talks',
+  description: 'Read what the team has said and decided in the brain. Without a topic: where the plan is, who is on the team, what is decided and the threads (open ones first). With a topic: that thread in full. Look here before you ask, so you do not ask what is already answered.',
+  params: S.obj({ topic: S.str('A thread: its topic or [[name]]. Leave out for the overview.') }),
+};
+
 const TEAM_WAIT = {
   name: 'wait',
   description: 'Wait for a teammate whose result you cannot go on without: returns the moment they have finished, with their report and their files (at once if they already have). First do everything you can do without it. Never wait by running a shell command or by reading a file again and again.',
@@ -228,16 +251,19 @@ function subagentSubtools(role) {
 const flat = (prefix, list) => list.map((s) => ({ name: prefix + '_' + s.name, description: s.description, parameters: s.params }));
 
 // What an agent role can call. opts.delegate: this manager may start workers. opts.architect: it publishes the structure.
-//   lead      team_start, subagent_*, blueprint_write, board_post, board_read
-//   manager   (subagent_*), (blueprint_write), team_message, team_wait, board_post, board_read
-//   worker    team_message, team_wait, board_post, board_read
+// opts.brainTalk (Brain mode with a project open): the team talks in the brain, so brain_talk and brain_talks stand where
+// board_post, board_read and team_message stand otherwise.
+//   lead      team_start, subagent_*, blueprint_write, board_post, board_read          (brain_talk, brain_talks)
+//   manager   (subagent_*), (blueprint_write), team_message, team_wait, board_post, board_read   (brain_talk, brain_talks, team_wait)
+//   worker    team_message, team_wait, board_post, board_read                          (brain_talk, brain_talks, team_wait)
 function forRole(role, opts = {}) {
   if (role !== 'main' && role !== 'manager' && role !== 'worker') return [];
-  const board = flat('board', [BOARD_POST, BOARD_READ]);
+  const talk = opts.brainTalk === true;
+  const board = talk ? [TALK_POST, TALK_READ].map((t) => ({ name: t.name, description: t.description, parameters: t.params })) : flat('board', [BOARD_POST, BOARD_READ]);
   if (role === 'main') return [...flat('team', [TEAM_START()]), ...flat('subagent', subagentSubtools('main')), ...flat('blueprint', [BLUEPRINT_WRITE]), ...board];
   const down = role === 'manager' && opts.delegate ? flat('subagent', subagentSubtools('manager')) : [];
   const plan = role === 'manager' && opts.architect ? flat('blueprint', [STRUCTURE_WRITE]) : [];
-  return [...down, ...plan, ...flat('team', [TEAM_MESSAGE, TEAM_WAIT]), ...board];
+  return [...down, ...plan, ...flat('team', talk ? [TEAM_WAIT] : [TEAM_MESSAGE, TEAM_WAIT]), ...board];
 }
 
 // Flat list of callable subtools: "artifact_create", ...

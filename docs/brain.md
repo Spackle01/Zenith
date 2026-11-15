@@ -226,6 +226,98 @@ with their progress and **earlier lists that still have open items**, so unfinis
 
 The chat's checklist for the lead is the job's list; the swarm panel's count for a manager is its list.
 
+## The team talks in the brain
+
+With Brain mode on (and a project open) the agents do not talk through a board and messages nobody else can see: the
+**plan**, the **conversation** and the **decisions** are notes in the brain, so the team works from one record, the user
+reads (and joins) it in the graph, and the next job starts from it. `board_post`, `board_read` and `team_message` are not
+offered then; `brain_talk` and `brain_talks` do what they did and keep the record. Without the brain nothing changes.
+
+| Where | What goes there | Who writes it |
+| --- | --- | --- |
+| `Plan/<job> plan` | the blueprint: what is made, in which form, who owns what, the structure and contract, shared files, and a **change log** with the reason for every version | the lead (`blueprint_write`), the manager that sets the structure; the user |
+| `Talk/<topic>` | the conversation: a question, an answer, a proposal, an objection, a decision, one thread per topic | every agent (`brain_talk`); the user |
+| `Tasks/<list>` | who does what and in which state | `brain_task` (see above) |
+| the report | what is done, when an agent ends: the only thing its boss gets | the agent |
+| `subagent_message` | an order down the line: rework, a new instruction, bringing a finished agent back | the lead, a manager |
+
+### The plan, rewritten
+
+```markdown
+Goal: make me a seahorse deck
+Version: 3
+- tasks [[Make me a seahorse deck]]
+
+## Plan
+…the lead's plan…
+
+## Structure
+> By m3 “Build the deck”
+…structure and contract…
+
+## Changes
+- v1 14:02 lead: the first plan; started m1 “Facts”, m2 “Look”, m3 “Deck”
+- v2 14:21 lead: Charts move to m4: m2 found no data
+- v3 14:30 user: the user rewrote the plan
+```
+
+The blueprint every agent builds from is still the text Zenith puts into each brief; the note is where it lives and
+changes. **A rewrite says what changed and why** (`note`; `blueprint_write` refuses an update without it), and the reason is
+a line of the change log. When a report, a thread or a failed check shows the plan is wrong, the lead rewrites it before it
+directs anyone; an agent that finds the plan wrong says so in the thread "Plan" (to the lead), keeps to the plan until it is
+rewritten, and is told when it is. The user may rewrite the plan in the note window: a moment after the note is saved the lead
+and every agent at work are told, the new text is the blueprint from then on, and the log says the user did it.
+
+### Threads
+
+```markdown
+Topic: Accent colour
+Status: settled
+People: m3.w2 “Slides 1 to 3”, m2 “Deck look”
+- part of [[Seahorse deck plan]]
+
+## Thread
+- 14:02 m3.w2 → @m2: What accent colour should the charts use?
+- 14:04 m2 → @m3.w2 ✔ decided {accent.colour}: The charts use #7c5cff.
+```
+
+- **One topic is one thread** for the length of a job (same words, any case, `[[link]]` or file name). A topic new to the job
+  is a new note, named after it. `to` says who must answer (`lead`, an id or a name, several with commas, `all`); with no
+  `to` the others in the thread hear it, and a new thread goes to whoever started the writer.
+- **Those asked are told at once** and wake if they were waiting; the other people in the thread hear it at their next step.
+  Nobody else is mailed: they find the thread in `brain_talks`, and each brief lists the open threads (those the agent is in
+  or asked in first).
+- **`decide: true`** is the team's fact (a position, a size, a name, a signature, a finished file): everyone working is told,
+  and it is also on the board of facts under its `key`, so a later decision under the same key replaces the old one and every
+  agent that starts later begins from it. A thread with a decision and no question after it is **settled**.
+- **A question must be answered.** What is asked of an agent stays open until it writes in that thread. An agent about to report
+  with questions open is sent back once; if it ends without answering, whoever asked is told (and does not wait).
+- **A finished teammate** is brought back by whoever may send work back (the lead, its own boss, a tester); for anyone else the
+  entry is still written, and the writer is told that nobody will read it and to tell the lead if something has to change.
+- **Stuck talk is seen.** A thread of six entries nobody has settled is shown to the lead once, to decide it; the lead's wake-up
+  note lists the open threads. A thread of 80 entries goes on in a new one (`<topic> 2`, `- continues [[…]]`).
+- **Plan and threads are Zenith's notes**: `brain_write` refuses `Plan/` and `Talk/` (a hand-written note would break the format),
+  they may be as long as an index, they are not "writing down what was learned", and the brain digest in every prompt leaves them out of "latest".
+  Each thread is `part of` the plan note, so the graph shows the talk around the plan; `Plan` is a yellow group (with Tasks), `Talk` pink.
+
+### The user takes part
+
+A thread or the plan opened in the note window is a plain note. A line added to a thread (in any form, or the form above) reaches
+the people in it and the lead a moment after the note is saved (`ZENITH_HAND_MS`, 1.5 s); a line with `→ @m2` is for them, a line
+that says `✔ decided` is a decision. What Obsidian edits on disk while Zenith is not looking is not noticed until an agent reads the
+note again.
+
+### Tools
+
+| tool | does |
+| --- | --- |
+| `brain_talk` | One entry in a thread: `topic`, `text`, `to`, `decide` (with `key`, `evidence`). The answer says who was told and whether the thread is settled. |
+| `brain_talks` | Without a topic: the blueprint, who is on the team, what is decided and the threads (open first). With a topic: that thread in full. |
+
+Presets and skills that name `board_post`, `team_message` or `board_read` are read as `brain_talk` / `brain_talks` in Brain mode
+(`prompts.cjs` `talkWords`), and each role gets one paragraph on how it talks (`TALK_BY_ROLE` in `brain-prompt.cjs`) next to the
+rules every agent shares (`RULES_TALK`).
+
 ## The brain is always there
 
 With Brain mode on and a project open, Zenith makes the brain before the first agent starts
@@ -313,6 +405,8 @@ running keeps the tools it started with. The state is kept in `localStorage` (`z
 - `app/brain.cjs`: the vaults: names, notes, links, search, digest, index, graph, move.
 - `app/harness/brain-tools.cjs`, `app/harness/brain-prompt.cjs`: the nine tools, the rules.
 - `app/brain-tasks.cjs`: the task files (parse, write, claim/done/block/add/assign, ownership, the job's and the managers' lists, a worker's line, closing an agent's lines, the digest and brief). `app/brain-start.cjs`: the brain that is always there (made, coloured, seeded). `swarm.cjs` calls them at `team_start`, `subagent_spawn`, agent start/finish and for the open-items nag; `chat.cjs` before each Brain-mode turn and for the closing checkpoint.
+- `app/brain-talk.cjs`: the threads (`Talk/`: format, post, read, overview, who has been asked what, what the user added). `app/brain-plan.cjs`: the blueprint as a note (`Plan/`: save with its change log, read a hand-made change back). `swarm.cjs` delivers (`brainTalk`, `brainTalks`, `planNote`, `adoptPlan`, `deliverHand`) and `brain.cjs` `onWrite` tells it who wrote a note.
+- `test/brain-talk.test.cjs`: threads, the plan note, who may write them, how the user's hand is told from Zenith's, without Electron. Section **X** of `test/harness.test.cjs`: a team that asks, answers, decides, is asked by the lead and answers it, rewrites the plan with a reason, and hears the user.
 - `test/brain-tasks.test.cjs`: task files, tools, ownership, bookkeeping and the bootstrap without Electron. Section **R** of `test/harness.test.cjs`: a real turn with a team, a worker and an unfinished list.
 - `app/renderer/brain.js`: the tree, the New Folder popover, the graph and its panel.
 - `app/renderer/note.html`, `note-window.js`, `note-window.css`: the page inside a note window: the files tree, the live editor (blocks that read, the block with the caret as source), the formatting tools. The tree's styles are the Brain pane's (`.bt-*` in `styles.css`).

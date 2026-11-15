@@ -305,8 +305,11 @@ function send(contents, req) {
         // The job's list in the brain must not end the turn with open items nobody is working on.
         const left = swarm.runningChildren('main').length ? [] : brainTasks.openFor('main');
         if (left.length) nudges.push(P.brainOpen(left));
+        // Questions the team put to the lead in a thread are answered there, not left for good.
+        const asked = swarm.runningChildren('main').length ? [] : swarm.leadQuestions();
+        if (asked.length) nudges.push(P.talkOpen(asked));
         if (nudges.length) {
-          job.emit('step', nudges.length > 1 || left.length ? 'Closing the task list' : 'Writing to the brain');
+          job.emit('step', nudges.length > 1 || left.length ? 'Closing the task list' : asked.length && !stats.work ? 'Answering the team' : 'Writing to the brain');
           const nudge = nudges.join('\n\n');
           let hist = null;
           await engine.turn({

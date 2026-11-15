@@ -29,6 +29,9 @@
 //     blueprint_write an update                                   -> sent to everyone working
 //     file notices    someone changed a file you have read        -> you are told to read it again
 //   Notes reach an API agent between two steps and a CLI agent at the end of its next tool result.
+//   With Brain mode on (and a project open) the team talks in the brain instead: brain_talk puts a question, an answer,
+//   a proposal or a decision into a thread (Talk/), brain_talks reads them, the blueprint is also the note Plan/<job> plan
+//   with a log of why it changed, and board_post, board_read and team_message are not offered (brain-talk.cjs, brain-plan.cjs).
 // - Files have owners: while an agent works, only it (and its workers) edits its files.
 // - Nobody waits blind: subagent_wait returns with every report as it comes in, a model that fails is
 //   replaced by another one of its level, and an agent past its time is told to wrap up.
@@ -50,6 +53,9 @@ const decision = require('./decision.cjs');
 const library = require('./harness/library.cjs');
 const runlog = require('./harness/runlog.cjs');
 const tasks = require('./brain-tasks.cjs');
+const talk = require('./brain-talk.cjs');
+const plans = require('./brain-plan.cjs');
+const brain = require('./brain.cjs');
 const P = require('./harness/prompts.cjs');
 const userInstructions = require('./instructions.cjs');
 const { createScheduler } = require('./scheduler.cjs');
@@ -94,6 +100,11 @@ const isWorking = (a) => a.status === 'working';
 const isPending = (a) => a.status === 'working' || a.status === 'queued';
 const label = (a) => '“' + a.name + '”';
 const roleOf = (caller) => (caller === 'main' ? 'main' : (agents.get(caller) || {}).role || null);
+// Brain mode with a project open: the team talks in the brain (brain_talk, brain-talk.cjs) instead of through the board and
+// messages, and the blueprint is also a note (brain-plan.cjs). say() is the word for "write to a teammate" in the mode that is on.
+const talkOn = () => harness.talkOn();
+const say = () => (talkOn() ? 'brain_talk' : 'team_message');
+const tw = (s) => (talkOn() ? P.talkWords(s) : s);
 const isDescriber = (caller) => /^vision:\d+$/.test(String(caller));          // a model describing a picture for one that cannot see
 const imageTool = require('./harness/image-tools.cjs').def;
 const childrenOf = (caller) => [...agents.values()].filter((a) => a.parent === caller);
@@ -201,6 +212,11 @@ function progressNote() {
   if (failed.length) lines.push('Failed: ' + failed.map((a) => a.id + ' ' + label(a)).join(', ') + '.');
   const open = all.filter((a) => !isPending(a) && a.status !== 'done' && a.status !== 'failed');
   if (open.length) lines.push('Ended without a result: ' + open.map((a) => a.id + ' ' + a.status).join(', ') + '.');
+  if (talkOn()) {
+    let threads = [];
+    try { threads = talk.threads().filter((d) => d.status === 'open'); } catch (e) { threads = []; }
+    if (threads.length) lines.push('Open threads in the brain: ' + threads.slice(0, 5).map((d) => '[[' + d.name + ']] (' + d.count + ')').join(', ') + (threads.length > 5 ? ', …' : '') + '. brain_talks shows them; settle what is stuck with brain_talk (decide: true).');
+  }
   return lines.join('\n');
 }
 // Wait until the work has settled: everyone in the list has ended, or a burst of finishes has gone quiet
@@ -245,6 +261,212 @@ userInstructions.onChange((text) => {
   for (const a of agents.values()) if (isWorking(a)) mail(a.id, note, true);
   if (mainSink) mail('main', note, true);
 });
+/* ---------- the team talks in the brain: the plan as a note, threads, what the user writes by hand ---------- */
+// Brain mode: the blueprint is also a note (Plan/), and every question, answer, proposal, objection and decision between
+// agents is an entry in a thread (Talk/, brain-talk.cjs) that the team and the user can read. board_post, board_read and
+// team_message do not exist then; brain_talk and brain_talks do what they did, and keep the record.
+
+// The blueprint, written into its note with the reason for the change.
+function planNote(by, change) {
+  if (!talkOn() || !team.version) return null;
+  try {
+    const ref = plans.save({
+      request: mainRequest, version: team.version, plan: team.plan, structure: team.structure, structureBy: team.structure ? whoIs(team.structureBy) : '',
+      shared: team.shared.map((s) => ({ path: s.path, owner: s.owner === 'main' ? 'lead' : s.owner })), change, by,
+    });
+    if (ref) talk.setPlan(ref.name);
+    return ref;
+  } catch (e) { return null; }       // the note is a record: it never stops the job
+}
+
+// What an agent is shown of the talk when it starts: where the plan is written, the threads that are open.
+function talkBrief(a) {
+  const lines = ['# The team talks in the brain'];
+  const plan = plans.name();
+  if (plan) lines.push('The blueprint above is also the note [[' + plan + ']]; every change to it says why. If it is wrong, say so in the thread "Plan" (brain_talk, to the lead).');
+  lines.push('Ask, answer, propose and decide in threads: brain_talk (topic, text, to = who must answer; decide: true for what others build on). brain_talks shows what is decided and which threads are open.');
+  const open = talk.openBlock(a.id, 6, false);
+  if (open) lines.push(open);
+  return lines.join('\n');
+}
+
+const talkWho = (caller) => (caller === 'main' ? 'the lead' : whoIs(caller));
+function talkMail(posted, e, from, toYou) {
+  return 'Talk · [[' + posted.name + ']] · ' + from + (toYou ? ' → you' : '') + (e.decided ? ' ✔ decided' + (e.key ? ' {' + e.key + '}' : '') : '') + ':\n' + oneOrCut(e.text, 1500) +
+    (toYou && !e.decided ? '\n(Answer in the thread: brain_talk, topic "' + posted.topic + '".)' : '');
+}
+
+// Who a brain_talk is for: "lead", an id or a name, several with commas, "all".
+function talkTargets(caller, raw) {
+  const a = agents.get(caller);
+  const others = [...agents.values()].filter((x) => x.id !== caller);
+  const toks = String(Array.isArray(raw) ? raw.join(',') : raw == null ? '' : raw).split(/[,;]/).map((t) => t.trim()).filter(Boolean);
+  const ids = [];
+  let all = false;
+  for (const tok of toks) {
+    const t = unquote(tok).replace(/^@/, '');
+    if (/^(the )?(lead|main)$/.test(t)) { if (caller !== 'main') ids.push('main'); }
+    else if (/^(all|team|everyone)$/.test(t)) all = true;
+    else if (/^(boss|parent|manager)$/.test(t)) { if (a) ids.push(a.parent); }
+    else {
+      const o = findIn(others, t);
+      if (!o) return { error: 'No teammate "' + tok + '". On the team: ' + (others.map((x) => x.id + ' ' + label(x)).join(', ') || 'nobody else') + '; or "lead", or "all".' };
+      ids.push(o.id);
+    }
+  }
+  return { ids: [...new Set(ids)], all };
+}
+
+// brain_talk: one entry in a thread, and everyone it concerns is told.
+function brainTalk(caller, args) {
+  if (!talkOn()) return { error: 'Brain mode is off here: use board_post and team_message.' };
+  const a = agents.get(caller);
+  const text = typeof args.text === 'string' ? args.text.trim() : '';
+  if (!text) return { error: 'The text is empty.' };
+  const topic = oneLine(args.topic, 60);
+  if (!topic) return { error: 'Give the thread a topic: its subject in two to five words.' };
+  const tg = talkTargets(caller, args.to);
+  if (tg.error) return tg;
+  let ids = tg.ids;
+  const was = talk.find(topic);
+  // A word to nobody in particular goes to those already in the thread; a new thread goes to whoever started the writer.
+  if (!ids.length && !tg.all && !(was && talk.peopleOf(was.ref).some((p) => p !== (caller === 'main' ? 'lead' : caller)))) ids = a && a.parent ? [a.parent] : [];
+  // A finished teammate is brought back by someone who may send work back: a tester, or whoever started it. For anyone else the
+  // entry is still written (an answer is a record for the lead and the others), but the finished one does not read it.
+  const back = [], gone = [];
+  for (const id of ids) {
+    const o = agents.get(id);
+    if (!o || isPending(o)) continue;
+    if (!((a && a.reopen) || caller === 'main' || isDescendant(o, caller))) { gone.push(o); continue; }
+    if (o.reopens >= MAX_REOPENS) return { error: o.id + ' ' + label(o) + ' has been sent back ' + MAX_REOPENS + ' times already. Do not send it back again: fix what is small yourself and report what is still open.' };
+    back.push(o);
+  }
+  ids = ids.filter((id) => !gone.some((o) => o.id === id));
+  const me = a ? a.id : 'main';
+  const posted = talk.post({ from: me, name: a ? a.name : '', who: a ? a.id + ' ' + label(a) : 'lead', topic, text, to: [...ids, ...gone.map((o) => o.id), ...(tg.all ? ['all'] : [])], decide: args.decide === true, key: args.key });
+  if (!posted.ok) return { error: posted.error };
+  for (const o of gone) talk.dropAsks(o.id);         // it will not answer: nobody should wait for it
+  const e = posted.entry;
+  const sender = talkWho(caller);
+  // Those asked hear it at once (and wake); the others in the thread hear it at their next step.
+  for (const id of ids) mail(id, talkMail(posted, e, sender, true));
+  const quietTo = new Set();
+  const alive = (id) => id === 'main' || isWorking(agents.get(id));
+  if (tg.all) { for (const o of agents.values()) if (isWorking(o)) quietTo.add(o.id); quietTo.add('main'); }
+  else for (const p of posted.people) { const id = p === 'lead' ? 'main' : p; if (agents.has(id) || id === 'main') quietTo.add(id); }
+  for (const id of [...quietTo]) if (id === me || ids.includes(id) || !alive(id)) quietTo.delete(id);
+  for (const id of quietTo) if (!e.decided) mail(id, talkMail(posted, e, sender, false), true);
+  // A decision is the team's fact: it is also on the board, under its key, so a later value replaces it and every new agent starts from it.
+  let decided = '';
+  if (e.decided) {
+    const r = postFact(caller, { text, key: args.key, topic, evidence: args.evidence }, new Set(ids));    // those asked have it from the talk mail already
+    decided = r && r.duplicate ? ' It was decided already (#' + r.n + ').' : ' Decided: everyone working was told' + (e.key ? '; a later decision under {' + e.key + '} replaces it' : '') + '.';
+  }
+  for (const o of back) {
+    o.reopens++;
+    if (a && a.tests) a.awaiting.add(o.id);        // a tester waits for the fix of whoever it sent back
+    o.reopenedBy = a ? a.id : '';
+    step('main', (a ? label(a) : 'The lead') + ' sent work back to ' + label(o));
+    resume(o);
+  }
+  if (posted.escalate && caller !== 'main') mail('main', 'Note from Zenith: [[' + posted.name + ']] has ' + posted.entries + ' entries and nobody has settled it (' + posted.people.filter((p) => p !== 'zenith').join(', ') + '). Read it with brain_talks, then decide it (brain_talk, decide: true) or tell them how to go on.', true);
+  if (ids.includes('main') || e.decided) step('main', 'Talk · ' + (a ? label(a) + ' · ' : '') + posted.topic + ': ' + oneLine(text, 80));
+  setActivity(a, 'Talk · ' + posted.topic);
+  runlog.log('talk', { from: me, thread: posted.name, to: ids.length ? ids : undefined, all: tg.all || undefined, decided: e.decided || undefined, entries: posted.entries, reopened: back.length ? back.map((o) => o.id) : undefined });
+  const names = ids.map((id) => (id === 'main' ? 'the lead' : whoIs(id)));
+  return 'In [[' + posted.name + ']] (' + posted.status + ', ' + posted.entries + ' entr' + (posted.entries === 1 ? 'y' : 'ies') + '). ' +
+    (names.length ? names.join(', ') + (names.length > 1 ? ' were' : ' was') + ' told and answer' + (names.length > 1 ? '' : 's') + ' in the thread; keep working on what you can.' : tg.all ? 'Everyone working was told.' : quietTo.size ? 'The others in the thread were told.' : 'Nobody else is in the thread yet.') +
+    decided + (back.length ? ' ' + back.map((o) => o.id).join(', ') + ' had finished and is back at work on it; Zenith tells you when it is done.' : '') +
+    (gone.length ? ' ' + gone.map((o) => o.id + ' ' + label(o)).join(', ') + ' has finished and does not read the talk any more; it is in the thread for the lead and the others. If something in its files has to change, tell the lead (to: "lead").' : '') +
+    (posted.continued ? ' The thread was full: this goes on in a new one, [[' + posted.name + ']].' : '');
+}
+
+// brain_talks: the overview of the team's talk, or one thread.
+function brainTalks(caller, args) {
+  if (!talkOn()) return { error: 'Brain mode is off here: use board_read.' };
+  const topic = typeof args.topic === 'string' ? args.topic.trim() : '';
+  if (topic) { const r = talk.read(topic); return r.error ? { error: r.error } : r.text; }
+  const threads = talk.overview();
+  return [boardRead(), plans.name() ? '# The plan note\n[[' + plans.name() + ']] holds the blueprint with the reason for every change.' : '', threads || '# Threads\n(no thread yet: start one with brain_talk)'].filter(Boolean).join('\n\n');
+}
+
+// Questions put to an agent that it leaves unanswered are not left hanging: it is sent back once before it reports, and when
+// it ends without answering, whoever asked is told.
+function unansweredNote(a) {
+  if (!talkOn() || a.blocked || a.talkNags >= 1) return '';
+  const q = talk.unanswered(a.id);
+  if (!q.length) return '';
+  a.talkNags++;
+  return 'You were asked in the brain and have not answered:\n' + q.slice(0, 6).map((x) => '- [[' + x.name + ']] ' + (x.from === 'lead' ? 'the lead' : x.from) + ': ' + x.text).join('\n') +
+    '\nAnswer each in its thread (brain_talk, same topic), or say there why you cannot, then finish.';
+}
+function closeAsks(a, why) {
+  if (!talkOn()) return;
+  for (const q of talk.dropAsks(a.id)) {
+    const id = q.from === 'lead' ? 'main' : q.from;
+    const asker = agents.get(id);
+    if (id === 'main' || (asker && isWorking(asker))) mail(id, 'Note from Zenith: ' + a.id + ' ' + label(a) + ' ' + why + ' without answering you in [[' + q.name + ']] (“' + oneLine(q.text, 100) + '”). Work with what you have, or put it to someone else.');
+  }
+}
+
+// What the user writes by hand reaches the agents: a line added to a thread, a rewrite of the plan. Zenith's own writes carry
+// `by` and are not heard here; saves of the note window do not. A burst of saves is one delivery.
+const handWork = new Map();        // key -> timer
+const HAND_MS = Number(process.env.ZENITH_HAND_MS) || 1500;
+const later = (key, fn) => { clearTimeout(handWork.get(key)); handWork.set(key, setTimeout(() => { handWork.delete(key); try { fn(); } catch (e) { /* a note never stops the job */ } }, HAND_MS)); };
+const pendingHand = new Map();     // thread name -> { t, entries }
+function adoptPlan() {
+  if (!talkOn()) return;
+  const r = plans.read();
+  if (!r || !r.plan) return;
+  const plan = r.plan.slice(0, PLAN_MAX), structure = r.structure.slice(0, STRUCTURE_MAX);
+  const planChanged = plan !== String(team.plan).trim(), structChanged = structure !== String(team.structure).trim();
+  if (!planChanged && !structChanged) return;
+  if (planChanged) team.plan = plan;
+  if (structChanged) team.structure = structure;
+  team.version++;
+  const what = planChanged && structChanged ? 'the plan and the structure' : planChanged ? 'the plan' : 'the structure';
+  planNote('user', 'the user rewrote ' + what);
+  const body = (planChanged ? team.plan : '') + (planChanged && structChanged ? '\n\n' : '') + (structChanged ? structureBlock() : '');
+  const text = 'Note from the user, through Zenith: the user rewrote ' + what + ' by hand (blueprint v' + team.version + '). It replaces the earlier one and is binding from now on; adapt your work and your lists to it.\n\n' + body;
+  for (const o of agents.values()) if (isWorking(o)) { mail(o.id, text); o.bpSeen = team.version; }
+  mail('main', text);
+  step('main', 'The user rewrote ' + what + ' · blueprint v' + team.version);
+  runlog.log('blueprint', { version: team.version, by: 'user', chars: team.plan.length });
+}
+function deliverHand(name) {
+  const p = pendingHand.get(name);
+  pendingHand.delete(name);
+  if (!p || !talkOn()) return;
+  const ids = new Set();
+  for (const e of p.entries) {
+    for (const to of e.to) {
+      if (to === 'all') { for (const o of agents.values()) if (isWorking(o)) ids.add(o.id); }
+      else if (to === 'lead') ids.add('main');
+      else if (agents.has(to)) ids.add(to);
+    }
+  }
+  if (!ids.size) for (const who of talk.peopleOf(p.t.ref)) { const id = who === 'lead' ? 'main' : who; if (agents.has(id)) ids.add(id); }
+  ids.add('main');
+  const text = 'Note from the user, through Zenith: the user wrote in [[' + name + ']]:\n' + p.entries.map((e) => oneOrCut(e.text, 800)).join('\n') + '\nTake it into account now; answer in the thread (brain_talk, topic "' + p.t.topic + '") when it asks something.';
+  for (const id of ids) { const o = agents.get(id); if (id === 'main' || (o && isWorking(o))) mail(id, text); }
+  for (const e of p.entries) if (e.decided) postFact('user', { text: e.text, key: e.key, topic: p.t.topic }, new Set(ids));
+  step('main', 'The user wrote in the thread “' + p.t.topic + '”');
+}
+brain.onWrite((ev) => {
+  if (ev.by !== '' || !talkOn()) return;
+  if (brain.isPlanNote(ev.path) && plans.isPlan(ev.brain, ev.path)) { later('plan', adoptPlan); return; }
+  if (!brain.isTalkNote(ev.path)) return;
+  const t = talk.isThread(ev.brain, ev.path);
+  if (!t) return;
+  const added = talk.userEntries(t.ref, ev.body);
+  if (!added.length) return;
+  const name = ev.path.replace(/^.*\//, '').replace(/\.md$/i, '');
+  const had = pendingHand.get(name);
+  pendingHand.set(name, { t, entries: [...(had ? had.entries : []), ...added] });
+  later('thread:' + name, () => deliverHand(name));
+});
+
 const managerSpec = (a) => ({ id: a.id, name: a.name, title: a.presetTitle, task: a.task, done: a.done, needs: a.needs });
 // The lists of a job: made when the team starts (the lead's, one per manager); a worker's line when it is spawned.
 function listsFor(made) {
@@ -308,7 +530,7 @@ function ownershipCheck(caller, p) {
   if (me && isDescendant(me, owner.id)) return null;
   const mine = caller === 'main' || isDescendant(owner, caller);
   return { error: 'Not written: ' + shown(p) + ' belongs to ' + owner.id + ' ' + label(owner) + ', which is still working on it. Do not change it yourself: ' +
-    (mine ? 'send the change to ' + owner.id + ' with subagent_message, or wait for its report.' : 'tell ' + owner.id + ' what you need with team_message, and keep working on your own files.') };
+    (mine ? 'send the change to ' + owner.id + ' with subagent_message, or wait for its report.' : 'tell ' + owner.id + ' what you need with ' + say() + ', and keep working on your own files.') };
 }
 // A shared file is the one source of the values all parts read: only whoever named it changes it.
 function sharedCheck(caller, p) {
@@ -317,7 +539,7 @@ function sharedCheck(caller, p) {
   const s = abs && sharedEntry(abs);
   if (!s || s.owner === caller) return null;
   return { error: 'Not written: ' + shown(p) + ' is a shared file of the blueprint, kept by ' + whoIs(s.owner) + ' so that every part reads the same values. Tell ' + (s.owner === 'main' ? 'the lead' : s.owner) +
-    ' what should change in it with team_message and keep building with the current values meanwhile.' };
+    ' what should change in it with ' + say() + ' and keep building with the current values meanwhile.' };
 }
 // Who has read what: an agent that relies on a file is told when someone else changes it.
 function noteRead(caller, p) {
@@ -383,7 +605,8 @@ function structureBlock() {
 }
 function blueprintBlock() {
   if (!team.version) return '';
-  const parts = ['# Blueprint v' + team.version + ' (the team\'s plan; binding for everyone)'];
+  const note = talkOn() && plans.name() ? ' It is also a note in the brain, [[' + plans.name() + ']], with the reason for every change.' : '';
+  const parts = ['# Blueprint v' + team.version + ' (the team\'s plan; binding for everyone)' + note];
   if (team.plan) parts.push(team.plan);
   const st = structureBlock();
   if (st) parts.push(st);
@@ -423,7 +646,7 @@ function handover(a) {
     const n = agents.get(id);
     if (!n) continue;
     const head = '## ' + n.id + ' ' + label(n) + (n.presetTitle ? ' (' + n.presetTitle + ')' : '');
-    if (isPending(n)) out.push(head + '\nHas published the structure you build into; it is in the blueprint above. It is still working and will fit your part in when you are done, so keep to its contract exactly and tell it (team_message) the moment something in it does not work.');
+    if (isPending(n)) out.push(head + '\nHas published the structure you build into; it is in the blueprint above. It is still working and will fit your part in when you are done, so keep to its contract exactly and tell it (' + say() + ') the moment something in it does not work.');
     else if (n.status === 'done' || n.status === 'blocked') out.push(head + ', ' + n.status + '\n' + (oneOrCut(n.report, HANDOVER_MAX) || '(no report)') + (n.files.length ? '\nIts files: ' + n.files.join(', ') : ''));
     else out.push(head + ' did not finish (' + n.status + (n.error ? ': ' + oneLine(n.error, 200) : '') + '). Work with what is in the workspace and say in your report what was missing.');
   }
@@ -452,6 +675,8 @@ function briefFor(a) {
   if (mates.length) out.push('', '# The team right now (you are ' + a.id + ')', ...mates);
   const bb = boardBlock();
   if (bb) out.push('', bb);
+  const tk = talkOn() ? talkBrief(a) : '';
+  if (tk) out.push('', tk);
   if (parent) out.push('', '# The work your piece belongs to (context)', label(parent) + ': ' + parent.task.slice(0, 6000));
   if (mainRequest) out.push('', '# The user\'s request, word for word (context; your task above is your share of it)', mainRequest);
   a.bpSeen = team.version; a.boardSeen = team.posts;
@@ -489,14 +714,14 @@ function promptFor(a, roster) {
   const lines = [P.standing(userInstructions.get())].filter(Boolean);
   if (a.role === 'manager') {
     lines.push('You are ' + label(a) + ' (' + a.id + '), ' + (a.presetTitle ? 'the ' + a.presetTitle : 'a manager') + ' on a team in Zenith. The other managers work on their parts of the same job at the same time, in the same workspace. The first message is your brief from the lead.');
-    lines.push(a.presetBody || 'You answer for your part being done completely and well: plan it, build the small things yourself, hand sizeable pieces to workers, check what comes back, and report.');
-    lines.push('Act first: your first step is a tool call made within seconds (the direction, the numbers, the split or the first file others are waiting for), not a plan worked out in your head. What others build on goes on the board before your own part.');
+    lines.push(tw(a.presetBody) || 'You answer for your part being done completely and well: plan it, build the small things yourself, hand sizeable pieces to workers, check what comes back, and report.');
+    lines.push('Act first: your first step is a tool call made within seconds (the direction, the numbers, the split or the first file others are waiting for), not a plan worked out in your head. What others build on goes ' + (talkOn() ? 'in the brain as a decision (brain_talk, decide: true)' : 'on the board') + ' before your own part.');
   } else {
     lines.push('You are ' + label(a) + ' (' + a.id + '), a worker of ' + boss + ' on a team in Zenith. Other workers and managers build other pieces of the same job at the same time, in the same workspace. The first message is your brief. Build your piece yourself and completely, inside your own files, until every Done-when item holds.');
   }
   const skills = library.skillText(a.skills);
-  if (skills) lines.push('# Your skills\n' + skills);
-  lines.push('# Working in the team', P.RULES);
+  if (skills) lines.push('# Your skills\n' + tw(skills));
+  lines.push('# Working in the team', P.rulesFor(talkOn()));
   const grant = decision.available();
   if (a.delegate) {
     lines.push('# Your workers',
@@ -509,7 +734,7 @@ function promptFor(a, roster) {
   } else if (a.decision && grant) {
     lines.push('# Decision model', 'You have decision_ask: typed questions (noul = probability, choice, score) answered with no generation step, for the bounded judgements inside your piece (which item is which, does this pass, yes/no gates). One judgement per question, several in one call, the rule in your own code; read a noul above 0.7 as yes, below 0.3 as no, and send the band between somewhere explicit. It writes no text, so it cannot build or explain.');
   }
-  if (a.reopen) lines.push('You may send work back: a team_message to someone who has finished brings them back to fix what you name. Zenith tells you when they are done; check their fix then.');
+  if (a.reopen) lines.push('You may send work back: a ' + say() + ' to someone who has finished brings them back to fix what you name. Zenith tells you when they are done; check their fix then.');
   const brainText = harness.brainPrompt({ full: a.role === 'manager', role: a.role });
   if (brainText) lines.push(brainText);
   lines.push(P.REPORT, harness.environment());
@@ -613,9 +838,9 @@ function finish(a, status, error) {
     if (o.waitingFor === a.id) continue;            // it is in team_wait for this very agent and gets the report there
     if (o.awaiting.has(a.id)) {
       o.awaiting.delete(a.id);
-      mail(o.id, 'Message from Zenith: ' + a.id + ' ' + label(a) + ' has finished what you sent back (' + status + '). Check it again.\n\n' + result);
+      mail(o.id, 'Note from Zenith: ' + a.id + ' ' + label(a) + ' has finished what you sent back (' + status + '). Check it again.\n\n' + result);
     } else if (o.architect && a.needs.includes(o.id) && !a.tests) {
-      mail(o.id, 'Message from Zenith: ' + a.id + ' ' + label(a) + (a.presetTitle ? ', ' + a.presetTitle + ',' : '') + ' has finished the part it built into your structure (' + status + '). Fit it in and check it against the contract.\n\n' + result);
+      mail(o.id, 'Note from Zenith: ' + a.id + ' ' + label(a) + (a.presetTitle ? ', ' + a.presetTitle + ',' : '') + ' has finished the part it built into your structure (' + status + '). Fit it in and check it against the contract.\n\n' + result);
     } else if (status === 'done' && o.id !== a.parent && (a.role === 'manager' ? o.role === 'manager' : o.parent === a.parent)) {
       mail(o.id, 'Note from Zenith: ' + a.id + ' ' + label(a) + ' has finished' + (a.files.length ? '; its files are final: ' + a.files.join(', ') : '') + '.', true);
     }
@@ -623,6 +848,7 @@ function finish(a, status, error) {
   a.reopenedBy = '';
   // The lists in the brain stay true even when the agent forgot to tick: what it owned is closed with its report.
   if (harness.brainOn()) { try { tasks.finish(a.id, status, status === 'failed' ? a.error : a.report); } catch (e) { /* the list is a record, never a reason to fail */ } }
+  closeAsks(a, status === 'done' || status === 'blocked' ? 'has finished' : 'has ' + status);     // nobody is left waiting for an answer that will not come
   changed();
   release();
 }
@@ -708,7 +934,7 @@ async function run(a) {
       mail(a.id, 'Still running after ' + Math.round(WAIT_MAX / 60) + ' minutes: ' + open.map((x) => x.id + ' ' + label(x) + ' (' + (x.activity || x.status) + ')').join(', ') +
         '. Check on them, steer them, or finish without them and say so in your report.');
     }
-    if (!urgent(a.inbox)) { const note = openItemsNote(a); if (note) mail(a.id, note); }
+    if (!urgent(a.inbox)) { const note = openItemsNote(a) || unansweredNote(a); if (note) mail(a.id, note); }
     if (urgent(a.inbox)) { setActivity(a, 'thinking'); continue; }
     a.inbox.length = 0;                             // notes that came after the last step; catchUp() covers them on a resume
     finish(a, a.blocked ? 'blocked' : 'done');
@@ -720,7 +946,7 @@ async function run(a) {
 function resume(a) {
   const news = catchUp(a);
   if (news) a.inbox.unshift({ text: news, fyi: true });
-  a.error = ''; a.nags = 0;
+  a.error = ''; a.nags = 0; a.talkNags = 0;
   if (harness.brainOn()) { try { tasks.resumed(a.id); } catch (e) { /* a record only */ } }
   run(a);
 }
@@ -757,6 +983,7 @@ function stopAgent(a, why) {
   try { a.abort && a.abort.abort(); } catch (e) {}
   runlog.log('agent.stopped', { id: a.id, name: a.name, secs: seconds(a), why: a.error || undefined });
   if (harness.brainOn()) { try { tasks.finish(a.id, 'stopped', why || 'stopped'); } catch (e) { /* see finish */ } }
+  closeAsks(a, 'was stopped');
   changed();
   release();
 }
@@ -821,7 +1048,7 @@ function create(spec, needs) {
   const a = {
     id, uid: crypto.randomUUID(), ...spec, needs, model: null, effort: spec.want.effort, level: spec.want.level,
     status: 'queued', activity: '', messages: [], inbox: [], report: '', error: '',
-    createdAt: Date.now(), runAt: 0, endedAt: 0, abort: null, wSeq: 0, nags: 0, reported: false, blocked: false, published: false,
+    createdAt: Date.now(), runAt: 0, endedAt: 0, abort: null, wSeq: 0, nags: 0, talkNags: 0, reported: false, blocked: false, published: false,
     calls: 0, looks: 0, timeNoted: false, failovers: 0, reopens: 0, waitingFor: '', cli: {}, seen: new Set(), stale: new Set(), known: new Set(), awaiting: new Set(), reopenedBy: '', bpSeen: 0, boardSeen: 0,
     in: 0, out: 0, requests: 0, checks: 0, sigs: new Map(), loops: 0, priority: 0,
   };
@@ -1070,6 +1297,7 @@ async function teamStart(caller, args) {
   runlog.log('team.start', { blueprint: team.version, plan_chars: team.plan.length, managers: made.map((a) => ({ id: a.id, name: a.name, preset: a.preset, needs: a.needs })) });
   // Brain mode: the job's list and one list per manager exist before anyone starts, so every brief names its own.
   const job = listsFor(made);
+  planNote('lead', plans.name() ? 'a new plan: started ' + made.map((a) => a.id + ' ' + label(a)).join(', ') : 'the first plan; started ' + made.map((a) => a.id + ' ' + label(a)).join(', '));
   await release();
   return {
     blueprint: 'v' + team.version, managers: made.map((a) => (a.taskFile ? { ...describe(a), task_list: '[[' + a.taskFile + ']]' } : describe(a))),
@@ -1101,6 +1329,7 @@ function publish(a, text, shared, note) {
   if (shared !== undefined) setShared(a.id, shared);
   const first = !a.published;
   a.published = true;
+  if (text) planNote(a.id, note || (first ? 'published the structure' : 'updated the structure'));
   if (text) {
     const told = [...agents.values()].filter((o) => isWorking(o) && o.id !== a.id);
     for (const o of told) { mail(o.id, 'Note from Zenith: ' + a.id + ' ' + label(a) + ' ' + (first ? 'published' : 'updated') + ' the structure (blueprint v' + team.version + (note ? '; ' + note : '') + '). It is binding from now on.\n\n' + structureBlock(), true); o.bpSeen = team.version; }
@@ -1116,8 +1345,10 @@ async function blueprintWrite(caller, args) {
   const a = agents.get(caller);
   const root = harness.root();
   const missingOf = (owner) => (root ? team.shared.filter((s) => s.owner === owner && !fs.existsSync(path.resolve(root, s.path))).map((s) => s.path) : []);
+  // In the brain the plan is a living note: a rewrite says what changed and why, so the team can follow the rethinking.
+  if (talkOn() && team.version > 0 && !oneLine(args.note, 300) && (!a || a.published)) return { error: 'Say what changed and why in note (one line): it goes into the plan\'s change log in the brain, where the team follows the rethinking.' };
   if (a) {
-    if (!a.architect) return { error: 'Only the lead and a manager that sets the structure write the blueprint. Post what you fixed with board_post.' };
+    if (!a.architect) return { error: 'Only the lead and a manager that sets the structure write the blueprint. ' + (talkOn() ? 'To change the plan, say what should change in the thread "Plan" (brain_talk, to the lead).' : 'Post what you fixed with board_post.') };
     const queued = [...agents.values()].filter((o) => o.status === 'queued' && o.needs.includes(a.id) && !o.tests);
     await publish(a, text, Array.isArray(args.shared) ? args.shared : undefined, oneLine(args.note, 300));
     const missing = missingOf(a.id);
@@ -1128,6 +1359,7 @@ async function blueprintWrite(caller, args) {
   team.version++;
   if (Array.isArray(args.shared)) setShared('main', args.shared);
   const note = oneLine(args.note, 300);
+  planNote('lead', note || 'the plan was written');
   const told = tell('Note from Zenith: the lead updated the plan (blueprint v' + team.version + (note ? '; ' + note : '') + '). It replaces the earlier one.\n\n' + team.plan);
   step('main', 'Blueprint v' + team.version);
   runlog.log('blueprint', { version: team.version, chars: team.plan.length, told });
@@ -1136,7 +1368,10 @@ async function blueprintWrite(caller, args) {
     (missing.length ? ' These shared files do not exist yet: ' + missing.join(', ') + '.' : '');
 }
 
-function boardPost(caller, args) {
+// The board_post tool: the tool dispatcher passes an abort signal as a third argument, so the tool takes two.
+function boardPost(caller, args) { return postFact(caller, args, null); }
+// skip: agents that were told by other means (a decision made in a thread reaches those it was addressed to in the talk mail).
+function postFact(caller, args, skip) {
   const text = typeof args.text === 'string' ? args.text.trim() : '';
   if (!text) return { error: 'The post is empty.' };
   // The same fact posted twice (a retry, or two agents finding the same thing) is one post.
@@ -1161,17 +1396,17 @@ function boardPost(caller, args) {
   const line = 'Board ' + postLine(p) + tail;
   for (const o of agents.values()) {
     if (!isWorking(o) || o.id === caller) continue;
-    mail(o.id, line, true);
+    if (!(skip && skip.has(o.id))) mail(o.id, line, true);
     o.boardSeen = p.n;
   }
   // Whoever posted the value that was just replaced has to know it is no longer current.
   for (const old of replaces) {
     if (old.from === caller || old.from === 'main') continue;
-    if (isWorking(agents.get(old.from))) mail(old.from, 'Message from Zenith: ' + whoIs(caller) + ' replaced the fact you posted as #' + old.n + ' with #' + p.n + '. Do not build on the old value any more; read the new one.\n' + postLine(p));
+    if (isWorking(agents.get(old.from))) mail(old.from, 'Note from Zenith: ' + whoIs(caller) + ' replaced the fact you posted as #' + old.n + ' with #' + p.n + '. Do not build on the old value any more; read the new one.\n' + postLine(p));
   }
   const a = agents.get(caller);
-  if (a) { a.boardSeen = p.n; mail('main', line, true); setActivity(a, 'Posted to the board'); }
-  step('main', 'Board · ' + (a ? label(a) + ': ' : '') + oneLine(p.text, 90));
+  if (a) { a.boardSeen = p.n; if (!(skip && skip.has('main'))) mail('main', line, true); setActivity(a, 'Posted to the board'); }
+  if (!skip) step('main', 'Board · ' + (a ? label(a) + ': ' : '') + oneLine(p.text, 90));
   runlog.log('board', { n: p.n, from: caller, key: key || undefined, topic: p.topic || undefined, replaces: replaces.length ? replaces.map((x) => x.n) : undefined, text: oneLine(p.text, 400) });
   return 'Posted as #' + p.n + '.' + (replaces.length ? ' It replaces #' + replaces.map((x) => x.n).join(', #') + '; everyone working was told.' : ' Everyone working sees it at their next step; those who start later find it in their brief.');
 }
@@ -1238,7 +1473,7 @@ async function teamWait(caller, args, signal) {
   const o = findIn(others, args.for);
   if (!o) return { error: 'No teammate "' + args.for + '". On the team: ' + (others.map((x) => x.id + ' ' + label(x)).join(', ') || 'nobody else') + '.' };
   if (o.parent === a.id) return { error: o.id + ' is your own worker: use subagent_wait.' };
-  if (o.waitingFor === a.id || (isPending(o) && o.needs.includes(a.id) && !readyFor(o, a))) return { error: o.id + ' ' + label(o) + ' is itself waiting for you. Finish what it needs first, or settle it with team_message.' };
+  if (o.waitingFor === a.id || (isPending(o) && o.needs.includes(a.id) && !readyFor(o, a))) return { error: o.id + ' ' + label(o) + ' is itself waiting for you. Finish what it needs first, or settle it with ' + say() + '.' };
   if (isPending(o)) {
     const secs = Math.min(900, Math.max(5, Number(args.timeout) || 300));
     const was = a.activity;
@@ -1258,7 +1493,7 @@ async function teamWait(caller, args, signal) {
   return out;
 }
 
-const TEAM_TOOLS = { team_start: teamStart, blueprint_write: blueprintWrite, board_post: boardPost, board_read: boardRead, team_message: teamMessage, team_wait: teamWait, decision_grant: decisionGrant };
+const TEAM_TOOLS = { team_start: teamStart, blueprint_write: blueprintWrite, board_post: boardPost, board_read: boardRead, team_message: teamMessage, team_wait: teamWait, brain_talk: brainTalk, brain_talks: brainTalks, decision_grant: decisionGrant };
 
 // The lead and managers decide who gets the decision model: work that is many small bounded judgements
 // wants one; building and writing do not. A grant changes the agent's tool list from its next step.
@@ -1381,7 +1616,8 @@ function stateNote() {
   if (team.version) parts.push('blueprint v' + team.version);
   if (list.length) parts.push('managers ' + list.map((a) => a.id + ' ' + label(a) + (a.presetTitle ? ', ' + a.presetTitle : '') + ' (' + a.status + (a.files.length ? '; ' + a.files.join(', ') : '') + ')').join('; '));
   if (team.board.length) parts.push(team.board.length + ' board post(s)');
-  return 'Team state from earlier in this chat: ' + parts.join('; ') + '. board_read shows the blueprint and the board. A change to something a manager built goes to that manager with subagent_message: it picks its part up again and still knows what it did.';
+  return 'Team state from earlier in this chat: ' + parts.join('; ') + '. ' + (talkOn() ? 'brain_talks shows the blueprint, what is decided and the threads.' : 'board_read shows the blueprint and the board.') +
+    ' A change to something a manager built goes to that manager with subagent_message: it picks its part up again and still knows what it did.';
 }
 
 module.exports = {
@@ -1403,6 +1639,7 @@ module.exports = {
   // has gone quiet (so five reports arriving together cost one wake-up instead of five).
   waitForTeam: (ms, signal, quiet) => waitForSettled(pendingChildren('main'), ms, quiet === undefined ? SETTLE_MS : quiet, mainInbox, signal),
   reportsMessage,
+  leadQuestions: () => (talkOn() ? talk.unanswered('main') : []),       // questions put to the lead in a thread and not answered yet
   hasMail: () => urgent(mainInbox),
   takeInbox: () => take('main'),
   progressNote,
@@ -1417,6 +1654,9 @@ module.exports = {
     agents.clear(); mSeq = 0; mainInbox.length = 0; pace.clear();
     team.plan = ''; team.structure = ''; team.structureBy = ''; team.version = 0; team.shared = []; team.board = []; team.posts = 0; team.barren = 0;
     tasks.reset();                 // the lists stay in the brain; a new chat starts a new job
+    talk.reset(); plans.reset();   // so do the plan and the threads
+    for (const t of handWork.values()) clearTimeout(t);
+    handWork.clear(); pendingHand.clear();
     lead.held = false;
     usage.main.in = 0; usage.main.out = 0; usage.main.requests = 0;
     decisionCalls.main = 0;
