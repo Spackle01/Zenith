@@ -16,15 +16,16 @@ const { pathToFileURL } = require('node:url');
 const Ajv = require('ajv');
 const semver = require('semver');
 const YAML = require('yaml');
-const { makeLogger, agentService } = require('./plugin-dsh.cjs');
+const { makeLogger, agentService, makeServices } = require('./plugin-dsh.cjs');
+const claude = require('./plugin-claude.cjs');
 
 const VERSION = '0.0.2-a';
-const MAX_INSTRUCTIONS = 16000, MAX_INSTR = 12000, MAX_BODY = 12000, MAX_SKILL_TEXT = 2500;
+const MAX_INSTRUCTIONS = 16000, MAX_INSTR = 12000, MAX_BODY = 12000, MAX_SKILL_TEXT = 2500, MAX_CLAUDE_BODY = 40000;
 const LEVELS = ['low', 'medium', 'high'], EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const PHASES = ['concept', 'research', 'design', 'build', 'compose', 'review'];
 const NATIVE_TOOLS = new Set(['read', 'write', 'edit', 'list', 'glob', 'grep', 'shell', 'job_output', 'job_kill',
   'page_check', 'page_audit', 'web_search', 'web_fetch', 'image_search', 'todo_write', 'goal_update']);
-const INJECT_OK = new Set(['tools', 'skills', 'instructions', 'ui', 'agents']);
+const INJECT_OK = new Set(['tools', 'skills', 'instructions', 'ui', 'agents']);   // plus 'llm' when the host has the llm service
 const PATCH_WRAPPERS = new Set(['patch', 'patches', 'bundle', 'bundles', 'plugins', 'bundlePatch', 'entries', 'version', 'name', 'description']);
 const PATCH_OPS = new Set(['replace', 'remove', 'update', 'delete', 'move', 'copy', 'register', 'unregister', 'enable', 'disable', 'hooks']);
 const ajv = new Ajv({ allErrors: true, strict: false, allowUnionTypes: true });
@@ -116,7 +117,7 @@ function checkEngines(pkg, label) {
 }
 
 // Cordis inject: an array, a map, or { required, optional }. Only tools, skills, instructions and ui exist here.
-function requiredInject(inject) {
+function requiredInject(inject, ok = INJECT_OK) {
   if (inject && typeof inject === 'object' && !Array.isArray(inject) && (inject.required || inject.optional)) {
     return (Array.isArray(inject.required) ? inject.required : []).map((raw) => {
       const name = typeof raw === 'string' ? raw : raw && (raw.name || raw.service || raw.id);
@@ -126,17 +127,20 @@ function requiredInject(inject) {
   }
   const pairs = Array.isArray(inject) ? inject.map((k) => [k, true]) : Object.entries(inject || {});
   return pairs.filter(([name, value]) => {
-    if (INJECT_OK.has(String(name).toLowerCase()) || value === false) return false;
+    if (ok.has(String(name).toLowerCase()) || value === false) return false;
     return value === true || typeof value === 'string' || (value && typeof value === 'object' && value.required !== false);
   }).map(([name]) => String(name).toLowerCase());
 }
 
-function checkInject(label, inject) {
-  for (const name of requiredInject(inject)) if (!INJECT_OK.has(name)) throw serviceError(label, name);
+function checkInject(label, inject, ok = INJECT_OK) {
+  for (const name of requiredInject(inject, ok)) if (!ok.has(name)) throw serviceError(label, name);
 }
 
-function checkClient(dsh, zenith, label) {
+// A plugin whose only part is a React/Vue client has nothing Zenith can run. One that also has a host entry
+// (code, or a bundle that mounts it) works without its browser UI; the entry records that it is missing.
+function checkClient(dsh, zenith, label, hasHost, entry) {
   if (dsh && dsh.client && !(zenith && zenith.renderer)) {
+    if (hasHost) { if (entry) entry.notes.push('Its browser UI (settings page, dashboard) is not shown in Zenith.'); return; }
     throw new Error('Plugin "' + label + '" ships a React/Vue dsh.client UI, which Zenith does not render. Supply zenith.renderer (a function(api) UI script) or use a plugin without a client.');
   }
 }
@@ -147,7 +151,7 @@ function patchOp(key, label) {
 }
 
 // dsh.bundle.patch: a YAML string, a path to a YAML file, or a parsed document. Only "insert" is honoured.
-function patchRows(doc, label) {
+function patchRows(doc, label, ok) {
   const rows = [];
   const visit = (node, depth) => {
     if (depth > 8) throw new Error('Plugin "' + label + '" has a dsh.bundle.patch nested too deeply.');
@@ -157,7 +161,7 @@ function patchRows(doc, label) {
     if ('insert' in node) {
       const list = Array.isArray(node.insert) ? node.insert : [node.insert];
       if (!list.length || list.some((r) => !r || typeof r !== 'object' || Array.isArray(r))) throw new Error('Plugin "' + label + '" has an empty dsh.bundle.patch insert.');
-      for (const r of list) rows.push(patchRow(r, label));
+      for (const r of list) rows.push(patchRow(r, label, ok));
       for (const key of Object.keys(node)) if (key !== 'insert') patchOp(key, label);
       return;
     }
@@ -171,8 +175,8 @@ function patchRows(doc, label) {
   return rows;
 }
 
-function patchRow(r, label) {
-  checkInject(label, r.inject || r.services || r.service);
+function patchRow(r, label, ok) {
+  checkInject(label, r.inject || r.services || r.service, ok);
   if (r.services || r.service) throw serviceError(label, String(r.services || r.service));
   for (const key of Object.keys(r)) {
     if (!['id', 'name', 'config', 'disabled', 'inject', 'services', 'service', 'description'].includes(key) && PATCH_OPS.has(key)) patchOp(key, label);
@@ -186,7 +190,7 @@ function patchRow(r, label) {
   };
 }
 
-function patchDoc(root, value, label) {
+function patchDoc(root, value, label, ok) {
   if (typeof value === 'string') {
     const candidate = path.resolve(root, value.trim());
     if (inside(root, candidate) && fs.existsSync(candidate)) {
@@ -194,13 +198,13 @@ function patchDoc(root, value, label) {
       if (!fs.lstatSync(abs).isFile()) throw new Error('Plugin "' + label + '" patch file must be a plain file.');
       let doc;
       try { doc = YAML.parse(fs.readFileSync(abs, 'utf8')); } catch (e) { throw new Error('Plugin "' + label + '" patch file is not valid YAML: ' + e.message); }
-      return patchRows(doc, label);
+      return patchRows(doc, label, ok);
     }
     let doc;
     try { doc = YAML.parse(value); } catch (e) { throw new Error('Plugin "' + label + '" dsh.bundle.patch is neither a file in the plugin nor valid YAML: ' + e.message); }
-    return patchRows(doc, label);
+    return patchRows(doc, label, ok);
   }
-  return patchRows(value, label);
+  return patchRows(value, label, ok);
 }
 
 // A JSON schema is copied; a DSH property map is converted (required: true per property becomes a required list).
@@ -308,6 +312,10 @@ function createPluginRuntime(opts = {}) {
   const dataRoot = path.resolve(String(opts.dataRoot || path.join(__dirname, '..', 'plugin-data')));
   const hostCall = typeof opts.callTool === 'function' ? opts.callTool : null;
   const emit = typeof opts.emit === 'function' ? opts.emit : () => {};
+  const llmHost = opts.llm && typeof opts.llm.forPlugin === 'function' ? opts.llm : null;
+  const OK = llmHost ? new Set([...INJECT_OK, 'llm']) : INJECT_OK;
+  // dsh plugins keep their files under DSH_HOME (default ~/.dsh, where DeepSeek Harness lives): give them a folder of ours.
+  if (opts.dshHome && typeof opts.dshHome === 'string') { try { fs.mkdirSync(opts.dshHome, { recursive: true }); process.env.DSH_HOME = opts.dshHome; } catch (e) { /* the plugin falls back to its default */ } }
 
   const active = new Map();      // record.id -> entry; entry.ready marks a finished activation
   const live = new Map();        // tool name -> plugin id
@@ -353,6 +361,8 @@ function createPluginRuntime(opts = {}) {
       tools: new Map(), instructions: [], skills: [], presets: [], styles: [], script: '',
       config: record.zenithConfig && typeof record.zenithConfig === 'object' ? record.zenithConfig : null,
       name: '', version: '', main: null, applyFn: null,
+      extra: record.extra && typeof record.extra === 'object' ? record.extra : null,
+      servers: [], notes: [], kind: typeof record.kind === 'string' ? record.kind : '',
     };
     active.set(id, entry);
     try {
@@ -397,11 +407,11 @@ function createPluginRuntime(opts = {}) {
   function addSkill(entry, raw, fallbackId) {
     const local = slug(raw.id || raw.name || fallbackId) || 'skill';
     const id = (slug(entry.id) + '-' + local).slice(0, 80).replace(/-+$/, '');
-    const body = clip(String(raw.body || '').trim(), MAX_BODY);
+    const body = clip(String(raw.body || '').trim(), raw.limit || MAX_BODY);
     if (!body) return null;
     if (entry.skills.some((s) => s.id === id)) throw new Error('Plugin "' + entry.id + '" has two skills with the id "' + id + '".');
     const skill = {
-      id, source: 'extension', plugin: entry.id,
+      id, source: 'extension', plugin: entry.id, inline: raw.inline !== false,
       title: clip(String(raw.title || raw.name || local), 200),
       use: clip(String(raw.use || raw.description || ''), 1000),
       body,
@@ -517,7 +527,48 @@ function createPluginRuntime(opts = {}) {
     return main ? safePath(entry.directory, main) : null;
   }
 
+  /* ---------- Claude Code plugins and skills ---------- */
+  const LEVEL_OF = (model) => (/opus|fable/.test(model) ? 'high' : /haiku/.test(model) ? 'low' : 'medium');
+  // Commands, skills and agents of a Claude Code plugin become what Zenith has for each: skills (the lead and
+  // managers hand them out by id), and manager presets. Its MCP servers start with the plugin.
+  function loadClaude(entry) {
+    const found = claude.readPlugin(entry.directory, entry.extra);
+    if (!found) return false;
+    entry.name = found.manifest.displayName || found.manifest.name;
+    entry.version = found.manifest.version;
+    const used = new Set();
+    const unique = (base) => { let id = base || 'item', n = 2; while (used.has(id)) id = (base || 'item') + '-' + n++; used.add(id); return id; };
+    for (const sk of found.skills) {
+      const note = sk.extras ? '\n\n(This skill has more files next to it: ' + sk.dir + '/ in the plugin folder.)' : '';
+      addSkill(entry, { id: unique(sk.id), title: sk.title, use: sk.use, body: sk.body + note, limit: MAX_CLAUDE_BODY, inline: false }, sk.id);
+    }
+    for (const c of found.commands) {
+      const body = 'This is the command /' + c.name + (c.hint ? ' ' + c.hint : '') + ' of a plugin. Do what it says when the user runs it or asks for this; $ARGUMENTS stands for what the user wrote after the command.\n\n' + c.body;
+      addSkill(entry, { id: unique('cmd-' + c.id), title: '/' + c.name, use: 'Command /' + c.name + (c.hint ? ' ' + c.hint : '') + (c.use ? ' — ' + c.use : ''), body, limit: MAX_CLAUDE_BODY, inline: false }, c.id);
+    }
+    for (const a of found.agents) {
+      addPreset(entry, { id: unique('agent-' + a.id), title: a.name, use: a.use || a.name, body: a.body, level: LEVEL_OF(a.model), effort: 'medium', phase: 'build', delegate: false }, a.id);
+    }
+    entry.servers = found.mcp;
+    entry.notes.push(...found.unsupported);
+    return true;
+  }
+
   /* ---------- the context a plugin's code gets ---------- */
+
+  // What a DeepSeek Harness plugin reaches for on its context: the llm service (model adapters), get() and
+  // inject() for services that may or may not exist, and the fiber it runs in. Others are simply absent.
+  function services(entry) {
+    return makeServices({
+      id: entry.id, name: entry.name || entry.id,
+      llm: llmHost ? llmHost.forPlugin(entry.id, entry.name || entry.id) : null,
+      onDispose: (fn) => { if (!entry.disposed) entry.disposers.push(fn); },
+      missing: (names) => {
+        const note = 'Parts of it need ' + names.join(', ') + ', which Zenith does not provide; those parts stay off.';
+        if (!entry.notes.includes(note)) entry.notes.push(note);
+      },
+    });
+  }
 
   function makeContext(entry, config) {
     const dataDir = path.join(dataRoot, slug(entry.id) || 'plugin');
@@ -574,6 +625,7 @@ function createPluginRuntime(opts = {}) {
         // JS source only: the renderer evaluates it to function(api) and runs it there, never here.
         mount: (source) => { guard('mount UI'); entry.script = String(source == null ? '' : source).trim(); bump(); },
       },
+      ...services(entry),
       onDispose: (fn) => { if (typeof fn === 'function' && !entry.disposed) entry.disposers.push(fn); },
       effect: (fn) => {
         if (typeof fn !== 'function' || entry.disposed) return;
@@ -662,7 +714,7 @@ function createPluginRuntime(opts = {}) {
   }
 
   async function applyNative(entry, mod, config) {
-    checkInject(entry.id, (mod && mod.inject) || (mod && mod.default && mod.default.inject));
+    checkInject(entry.id, (mod && mod.inject) || (mod && mod.default && mod.default.inject), OK);
     const effective = config && typeof config === 'object' ? config : {};
     const fn = applyFn(mod, entry.id);
     const off = await fn(makeContext(entry, effective), effective);
@@ -678,6 +730,7 @@ function createPluginRuntime(opts = {}) {
     checkEngines(pkg, entry.id);
     const zenith = pkg && pkg.zenith;
     if (zenith !== undefined && (typeof zenith !== 'object' || Array.isArray(zenith))) throw new Error('Plugin "' + entry.id + '" has an invalid zenith field.');
+    if (!(pkg && (pkg.zenith !== undefined || pkg.dsh !== undefined)) && loadClaude(entry)) return;
     const dsh = pkg && pkg.dsh;
     if (dsh !== undefined && (typeof dsh !== 'object' || Array.isArray(dsh))) throw new Error('Plugin "' + entry.id + '" has an invalid dsh field.');
     const d = dsh || {};
@@ -686,8 +739,8 @@ function createPluginRuntime(opts = {}) {
     }
     // dsh mirrors the same bundle fields; a documented Zenith key always wins.
     const z = { ...d, ...(zenith || {}) };
-    checkClient(d, z, entry.id);
-    checkInject(entry.id, d.inject || d.services || d.service);
+    checkClient(d, z, entry.id, Boolean(z.main || (pkg && pkg.main) || (d.bundle && d.bundle.patch !== undefined)), entry);
+    checkInject(entry.id, d.inject || d.services || d.service, OK);
 
     addSkillFiles(entry, z.skills);
     addPresetFiles(entry, z.presets);
@@ -697,7 +750,7 @@ function createPluginRuntime(opts = {}) {
     if (z.renderer !== undefined) addRenderer(entry, z.renderer);
 
     const patch = d.bundle && d.bundle.patch !== undefined ? d.bundle.patch : d.patch;
-    const rows = patch === undefined ? null : patchDoc(entry.directory, patch, entry.id);
+    const rows = patch === undefined ? null : patchDoc(entry.directory, patch, entry.id, OK);
     const baseConfig = z.config && typeof z.config === 'object' ? z.config : {};
     const apply = async (config, row) => {
       const main = resolveMain(entry, pkg, z, row);
@@ -712,9 +765,9 @@ function createPluginRuntime(opts = {}) {
     if (rows) {
       for (const r of rows) {
         if (r.disabled) continue;
-        const unsupported = r.required.filter((x) => !INJECT_OK.has(x));
+        const unsupported = r.required.filter((x) => !OK.has(x));
         if (unsupported.length) throw serviceError(entry.id, unsupported.join(', '));
-        await apply({ ...baseConfig, ...(entry.config || {}), ...r.config }, r);
+        await apply({ ...baseConfig, ...(entry.config || {}), ...r.config, ...(d.bundle ? { distribution: 'managed' } : {}) }, r);
       }
       return;                              // a bundle whose rows are all disabled still contributes its files
     }
@@ -752,12 +805,13 @@ function createPluginRuntime(opts = {}) {
     for (const entry of ready()) {
       if (entry.tools.size) inventory.push('- ' + entry.id + ': ' + [...entry.tools.keys()].join(', '));
       const text = entry.instructions.join('\n\n').trim();
-      if (!text && !entry.skills.length) continue;
+      const inline = entry.skills.filter((s) => s.inline !== false);
+      if (!text && !inline.length) continue;
       const lines = ['## Plugin: ' + entry.id];
       if (text) lines.push(text);
-      if (entry.skills.length) {
+      if (inline.length) {
         lines.push('Skills this plugin brings (their ids are already namespaced):');
-        for (const s of entry.skills) lines.push('- ' + s.id + ' — ' + (s.use || s.title) + '\n' + clip(s.body, MAX_SKILL_TEXT));
+        for (const s of inline) lines.push('- ' + s.id + ' — ' + (s.use || s.title) + '\n' + clip(s.body, MAX_SKILL_TEXT));
       }
       blocks.push(lines.join('\n\n'));
     }
@@ -791,6 +845,9 @@ function createPluginRuntime(opts = {}) {
     activate, deactivate, dispose,
     defs, call, instructions, contributions, ui,
     revision: () => rev,
+    // The stdio MCP servers a Claude Code plugin declares, ready to start (variables expanded).
+    mcpServers: (id) => { const e = active.get(String(id)); return e ? e.servers.map((sv) => ({ name: sv.name, ...claude.launch(sv, e.directory) })) : []; },
+    notes: (id) => { const e = active.get(String(id)); return e ? e.notes.slice() : []; },
     isActive: (id) => { const e = active.get(String(id)); return Boolean(e && e.ready && !e.disposed); },
     list: () => [...active.values()].map(summary),
   };

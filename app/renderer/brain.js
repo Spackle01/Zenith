@@ -410,6 +410,7 @@
   function showPane(open) {
     if (open === state.open) return;
     state.open = open;
+    document.dispatchEvent(new CustomEvent('zenith-wake'));   // the stage changes hands (app.js paints it)
     btn.setAttribute('aria-pressed', String(open));
     body.toggleAttribute('data-brain', open);
     stageEl.toggleAttribute('data-brain', open);
@@ -636,6 +637,7 @@
     let scale = 1, targetScale = 1, panX = 0, panY = 0, zoomX = 0, zoomY = 0;
     let hover = null, dragNode = null, dragMoved = false, panning = null, camGoal = null;
     let alpha = 1, alphaTarget = 0, acc = 0;
+    let animating = true;   // set by every frame: does anything of the picture still move by itself (see calm())
 
     // 3D: the same picture, in space. The dots get a depth (z) and the forces work on it; what is drawn is a
     // perspective view of the cloud, turned about its middle like a ball in the hand. Flat and 3D are one
@@ -1094,6 +1096,7 @@
         }
       }
       const changing = turning || settling || flatten || alpha > ALPHA_MIN || (mix3 > 0 && mix3 < 1) || dragNode !== null || timelapse !== null;
+      animating = changing || camGoal !== null || panning !== null || Math.abs(scale / targetScale - 1) >= 0.01;
 
       // project
       const persp = mix3, camD = camDist(), ox = view.CX + panX, oy = view.CY + panY;
@@ -1301,10 +1304,11 @@
       stepZoom(zoomEase);
       step3(dt);
 
+      animating = alpha > ALPHA_MIN || camGoal !== null || timelapse !== null || dragNode !== null || panning !== null || mix3 > 0 || Math.abs(scale / targetScale - 1) >= 0.01;
       const c = ctx;
       c.setTransform(1, 0, 0, 1, 0, 0);
       c.clearRect(0, 0, env.cv.width, env.cv.height);
-      if (!nodes.length) return;
+      if (!nodes.length) { animating = false; return; }
       if (in3d()) { draw3d(c, env, dt, ease); return; }
       const D = view.DPR;
       c.setTransform(D * scale, 0, 0, D * scale, D * (view.CX + panX), D * (view.CY + panY));
@@ -1774,8 +1778,11 @@
 
     buildUI();
 
+    // Nothing moves by itself: the sim is cold, no camera glide, turn, drag or zoom is on its way. The window then
+    // paints the picture a few times a second (and at full rate again as soon as the pointer touches it).
+    const calm = () => !animating;
     return {
-      frame, setData, paintEmpty,
+      frame, calm, setData, paintEmpty,
       fit: () => { wantFit = true; },
       hidden: () => { hover = null; dragNode = null; panning = null; rot = null; grab = null; if (ui) { ui.panel.hidden = true; ui.gear.setAttribute('aria-expanded', 'false'); ui.gear.removeAttribute('data-on'); } },
       focus: (path) => { const changed = path !== focusPath; focusPath = path || ''; if (changed && opts.filters.local) { rebuild(); reheat(0.3); } },
@@ -1806,7 +1813,7 @@
     });
   }
 
-  window.BrainGraph = { active: () => state.open, frame: (ctx, env) => Graph.frame(ctx, env) };
+  window.BrainGraph = { active: () => state.open, frame: (ctx, env) => Graph.frame(ctx, env), calm: () => Graph.calm() };
   window.BrainPane = { refresh: loadBrain, refreshSoon, openNote };
 
   loadProjects();

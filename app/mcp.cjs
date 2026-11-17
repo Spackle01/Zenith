@@ -88,7 +88,8 @@ function createMcpManager(options = {}) {
     // A server gets its own working folder, never the project the user has open.
     let cwd;
     if (dataRoot) { cwd = path.join(dataRoot, slugOf(record.id)); fs.mkdirSync(cwd, { recursive: true }); }
-    const client = new McpClient({ name: record.id, ...runner, cwd });
+    // Errors name the server the way the user knows it, not by its internal id.
+    const client = new McpClient({ name: record.name || record.id, ...runner, cwd });
     try {
       await client.start();
       const tools = await client.listTools();

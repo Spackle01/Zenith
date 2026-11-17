@@ -34,9 +34,11 @@ SOFTWARE.
 
 The skill files in `app/harness/skills/` and the manager presets in `app/harness/presets/` are written for Zenith. Their rules and methods draw on the following public sources; each skill names its own in its header (`sources:`). No text was copied wholesale.
 
-- anthropics/skills, `frontend-design` and `webapp-testing` (Apache License 2.0), https://github.com/anthropics/skills
+- anthropics/skills, `frontend-design`, `webapp-testing` and `skill-creator` (Apache License 2.0), https://github.com/anthropics/skills
+- openai/skills, `skill-creator` (Apache License 2.0), https://github.com/openai/skills: what a skill should and should not hold (only what changes the model's decisions, specificity matched to risk, cheap and precise discovery lines, one skill per kind of job). Read from the copy that Codex installs on the user's machine.
+- DeepSeek Harness, `@deepseek-ai/dsh-skill` and `@deepseek-ai/dsh-tool-skill` (MIT, Copyright (c) 2026 DeepSeek): a catalog of names and one-line descriptions, and a loader that returns one skill in full on demand (`skill_get`).
 - pbakaus/impeccable (Apache License 2.0), https://github.com/pbakaus/impeccable
-- obra/superpowers, `brainstorming`, `systematic-debugging`, `verification-before-completion` (MIT, Copyright (c) 2025 Jesse Vincent), https://github.com/obra/superpowers
+- obra/superpowers, `brainstorming`, `systematic-debugging`, `verification-before-completion`, `writing-skills` (MIT, Copyright (c) 2025 Jesse Vincent), https://github.com/obra/superpowers
 - zarazhangrui/frontend-slides (MIT), https://github.com/zarazhangrui/frontend-slides
 - emalorenzo/three-agent-skills (MIT), https://github.com/emalorenzo/three-agent-skills
 - vercel-labs/web-interface-guidelines, https://github.com/vercel-labs/web-interface-guidelines
@@ -85,6 +87,8 @@ The rules the lead, managers and workers are given (`app/harness/prompts.cjs`, `
 The `/compact` checkpoint (`COMPACT` in `app/harness/prompts.cjs`), the head-and-tail trimming of oversized tool output (`app/engine.cjs`, `app/harness/index.cjs`) and the wording about what a report or a finished agent means are adapted from the compaction, tool-result-pruner and subagent packages of DeepSeek Harness 0.2.2-rc.3 (`@deepseek-ai/dsh-compaction-basic`, `dsh-compaction-tool-result-pruner`, `dsh-subagent`; MIT, Copyright (c) 2026 DeepSeek), https://github.com/deepseek-ai/deepseek-harness. The text was rewritten for Zenith; no code was copied. `docs/deepseek-harness.md` records what was read and what else could be taken.
 
 ## One-agent mode
+
+The plugin host's model-provider service (`app/plugin-llm.cjs`) follows the adapter contract and the streaming vocabulary that DeepSeek Harness 0.2.2-rc.3 publishes in its `@deepseek-ai/dsh-llm` package (message, content-block, stream-chunk and finish shapes; MIT, Copyright (c) 2026 DeepSeek), https://github.com/deepseek-ai/deepseek-harness, so that plugins written for it run here. The implementation is Zenith's own; only the shapes of the contract were read, and no code was copied. The Claude Code plugin and marketplace layout that `app/plugin-claude.cjs` reads is documented by Anthropic (https://docs.claude.com/en/docs/claude-code/plugins); no code from it is used. `docs/plugins.md` records what each supported format maps to.
 
 The one-agent work mode in `app/harness/prompts.cjs` (`SOLO`) is modelled on the system prompt of DeepSeek Harness (MIT, Copyright (c) 2026 DeepSeek), https://github.com/deepseek-ai/deepseek-harness: the same shape of identity line, look-before-you-change, todo checklist, smallest change, verify and report rules, without its team or delegation instructions. The wording is Zenith's own, adapted rather than copied.
 

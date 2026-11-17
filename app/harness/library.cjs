@@ -8,6 +8,7 @@
 // Built-in files are part of the harness. The user's own live in userData/extensions/presets and
 // userData/extensions/skills and are marked as extensions; a file with the id of a built-in one replaces it.
 // Files are read fresh (with a short cache), so an edit takes effect at the next start of an agent.
+// Any agent can write a skill of the user's own with skill_save (saveSkill below; see docs/skills.md).
 //
 // Header (between two lines of ---): "key: value" per line; lists are comma separated.
 //   preset: id, title, use, skills, worker_skills, level, effort, minutes, delegate, architect, reopen, tests, after
@@ -21,7 +22,7 @@ const BUILT_IN = { presets: path.join(__dirname, 'presets'), skills: path.join(_
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const LEVELS = ['low', 'medium', 'high'], EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const TTL = 3000;
-const ORDER = ['idea', 'research', 'design', 'writing', 'build3d', 'logic', 'backend', 'composition', 'kritik'];
+const ORDER = ['idea', 'research', 'research-god', 'design', 'writing', 'motion-designer', 'build3d', 'logic', 'backend', 'composition', 'kritik'];
 const PHASES = ['concept', 'research', 'design', 'build', 'compose', 'review'];
 
 function extensionDir(kind) {
@@ -101,6 +102,43 @@ function load() {
 
 const mark = (x) => (x.plugin ? ' [plugin: ' + x.plugin + ']' : x.source === 'extension' ? ' [extension]' : '');
 
+// The user's own skills, written as the very file readDir() reads (userData/extensions/skills/<id>.md). Used by skill_save, so
+// that any agent can make one (/skill-creator). A skill is compact by rule: every agent that works by it pays for every line.
+const SKILL_MAX = { title: 60, use: 220, sources: 240, body: 8000 };
+const oneLine = (v) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+const UNFINISHED = /\b(TODO|TBD|FIXME|lorem ipsum)\b|\[(describe|insert|fill in|your)\b/i;
+const SECRET = /\b(sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})\b|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+function saveSkill(a, replace) {
+  const dir = extensionDir('skills');
+  if (!dir) return { error: 'The skills folder is not available.' };
+  const s = a && typeof a === 'object' ? a : {};
+  const id = String(s.id || '').trim().toLowerCase();
+  const title = oneLine(s.title), use = oneLine(s.use), sources = oneLine(s.sources);
+  const body = String(s.body == null ? '' : s.body).replace(/\r\n?/g, '\n').trim();
+  if (!ID_RE.test(id)) return { error: 'id: lowercase letters, digits and hyphens, at most 40 characters, starting with a letter or digit (e.g. "release-notes").' };
+  if (!title || title.length > SKILL_MAX.title) return { error: 'title: one line of 1 to ' + SKILL_MAX.title + ' characters.' };
+  if (!use || use.length > SKILL_MAX.use) return { error: 'use: one sentence of at most ' + SKILL_MAX.use + ' characters that says when to use the skill and for what (the lead and the managers choose skills by this line alone).' };
+  if (sources.length > SKILL_MAX.sources) return { error: 'sources: at most ' + SKILL_MAX.sources + ' characters (where it comes from, with the licence).' };
+  if (!body) return { error: 'body: the instructions an agent works by, as short imperative lines.' };
+  if (body.length > SKILL_MAX.body) return { error: 'body is ' + body.length + ' characters; the limit is ' + SKILL_MAX.body + ' and about 4000 is plenty. Cut what an agent would do without being told: generic advice, repeated rules, examples that change no decision.' };
+  if (UNFINISHED.test(title + ' ' + use + ' ' + body)) return { error: 'The skill still has an unfinished placeholder (TODO, TBD, [describe ...]). Write it out or remove it.' };
+  if (SECRET.test(title + ' ' + use + ' ' + body + ' ' + sources)) return { error: 'The skill contains what looks like a key or a private key. Never put secrets in a skill: leave it out.' };
+  const now = module.exports.skill(id);
+  if (now && now.plugin) return { error: '"' + id + '" is a skill of the plugin ' + now.plugin + ' and stays with it. Use another id.' };
+  if (now && !replace) {
+    return { error: '"' + id + '" exists (' + (now.source === 'extension' ? 'your own' : 'built in') + '). To change it, read it with skill_get, then call skill_save again with replace: true' + (now.source === 'extension' ? '.' : ' (yours then takes its place for every agent; the built-in one comes back when the file is deleted), or use another id.') };
+  }
+  const file = path.join(dir, id + '.md');
+  const text = ['---', 'id: ' + id, 'title: ' + title, 'use: ' + use, ...(sources ? ['sources: ' + sources] : []), '---', body, ''].join('\n');
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(file + '.tmp', text);
+    fs.renameSync(file + '.tmp', file);
+  } catch (e) { return { error: 'The skill could not be saved: ' + e.message }; }
+  cache = null;
+  return { ok: true, id, file, chars: body.length, replaced: Boolean(now), shadows: Boolean(now && now.source !== 'extension') };
+}
+
 module.exports = {
   preset: (id) => load().presets.get(String(id || '').trim().toLowerCase()) || null,
   skill: (id) => load().skills.get(String(id || '').trim().toLowerCase()) || null,
@@ -132,5 +170,6 @@ module.exports = {
     return pick.map((k) => '- ' + k.id + mark(k) + ': ' + (k.use || k.title)).join('\n');
   },
   reload() { cache = null; },
+  saveSkill, SKILL_MAX,
   LEVELS, EFFORTS, PHASES,
 };

@@ -315,10 +315,46 @@ async function request(o, make, wire, msgs, hadText) {
   }
 }
 
-async function runApi(o) {
-  const target = providers.chatTarget(o.model.provider);
-  if (!target) throw new Error('This provider is not connected.');
-  const wire = wires.of(target.api);
+// A model a plugin provides (a DeepSeek Harness adapter) is called through the plugin, not over HTTP by Zenith:
+// the same retries, admission control and stop handling as a request, around the plugin's stream.
+async function pluginExchange(o, step) {
+  const route = o.model.provider;
+  let empty = 0, failure = '';
+  for (let attempt = 0; ; attempt++) {
+    if (o.signal.aborted) throw new Aborted();
+    // Pictures cannot go through an adapter: a model that sees describes them in words first.
+    if (vision.hasImages(step.msgs)) await vision.blind(step.msgs, { signal: o.signal });
+    const release = sched ? await sched.acquire(providerOf(o), o.model && o.model.group, o.priority || 0, o.signal) : () => {};
+    let shown = false;
+    try {
+      const r = await plugins.llm.stream(route, o.model.id, {
+        system: step.system, messages: step.msgs.slice(1), tools: step.tools, effort: o.effort, maxTokens: MAX_OUT, signal: o.signal, sessionId: o.session,
+      }, { onText: (t) => { shown = true; o.onText(t); }, onThink: () => o.onThink() });
+      if (sched) sched.note(providerOf(o), { ok: true });
+      if (o.onUsage && (r.text || r.calls.length)) {
+        o.onUsage(r.usage || { in: estimate(sizeOf(step.msgs)), out: estimate(r.text.length + r.calls.reduce((n, c) => n + c.args.length + c.name.length, 0)) });
+      }
+      if (r.text || r.calls.length || empty >= 2) return r;
+      empty++;                                   // an answer with nothing in it: ask again
+      failure = 'The provider returned an empty answer.';
+    } catch (e) {
+      if (o.signal.aborted || (e && e.aborted)) throw new Aborted();
+      if (shown && !o.replay) throw new Error('The stream was interrupted.');
+      failure = short(e && e.message) || 'The model plugin failed.';
+      if (e && (e.status === 429 || e.code === 'RATE_LIMIT') && sched) sched.note(providerOf(o), { limited: true });
+      if (!(e && e.retryable)) throw fatal(failure);
+    } finally {
+      release();
+    }
+    if (attempt >= RETRIES.length) throw new Error(failure);
+    await sleep(RETRIES[attempt], o.signal);
+  }
+}
+
+async function runApi(o, exchange) {
+  const target = exchange ? null : providers.chatTarget(o.model.provider);
+  if (!exchange && !target) throw new Error('This provider is not connected.');
+  const wire = exchange ? null : wires.of(target.api);
   let definitions = o.tools;
   let pluginRevision = plugins.revision();
   // Messages may carry a full earlier history (tool calls and results) when the caller keeps it across turns.
@@ -340,7 +376,7 @@ async function runApi(o) {
     const last = round === rounds - 1;
     if (last) msgs.push({ role: 'user', content: LAST_ROUND });
     compact(msgs, false);
-    const make = () => {
+    const make = exchange ? null : () => {
       const req = wire.build({
         target, model: o.model.id, system: msgs[0].content, messages: msgs.slice(1),
         tools: last ? null : tools, maxTokens: MAX_OUT,
@@ -348,7 +384,9 @@ async function runApi(o) {
       if (o.model.provider === 'opencode-go') req.headers['x-opencode-session'] = o.session;
       return req;
     };
-    const r = await request(o, make, wire, msgs, Boolean(out));
+    const r = exchange
+      ? await exchange(o, { msgs, system: msgs[0].content, tools: last ? null : definitions })
+      : await request(o, make, wire, msgs, Boolean(out));
     if (r.text) out += (out ? '\n\n' : '') + r.text;
     if (!r.calls.length || last) {
       if (o.onHistory) o.onHistory([...msgs.slice(1), { role: 'assistant', content: r.text || out || '(no report)' }]);
@@ -680,7 +718,7 @@ function turn(o) {
   const m = o.model || {};
   const full = { onText: () => {}, onThink: () => {}, callTool: async () => ({ error: 'No tools.' }), inbox: null, ...o, effort: cleanEffort(o.effort) };
   if (o.signal && o.signal.aborted) return Promise.reject(new Aborted());
-  if (m.group === 'api') return runApi(full);
+  if (m.group === 'api') return plugins.llm.has(m.provider) ? runApi(full, pluginExchange) : runApi(full);
   const instructions = plugins.instructions();
   if (instructions) full.sys += '\n\n' + instructions;
   if (full.cli) {

@@ -35,8 +35,9 @@
 // - Files have owners: while an agent works, only it (and its workers) edits its files.
 // - Nobody waits blind: subagent_wait returns with every report as it comes in, a model that fails is
 //   replaced by another one of its level, and an agent past its time is told to wrap up.
-// - What the job costs and how far it is stays visible: every request is counted (tokens are estimated),
-//   the lead is told state and spend each time it is woken, and a report that ran no check is marked so.
+// - How far the job is stays visible: the lead is told the state of the team each time it is woken, and a report
+//   that ran no check is marked so. Tokens are counted per agent for the user's own view (usageOf, snapshot) and
+//   never shown to an agent: usage is the user's concern, so no agent has a reason to hold back for it.
 // - Requests go through one door (scheduler.cjs): a provider only ever has as many streams open as it
 //   takes, the rest queues, and when more is ready than fits the agent others wait on starts first.
 // - A repeated identical tool call is pointed out at the third time; a keyed board fact replaces the old
@@ -174,8 +175,8 @@ function dependentsOf(id) {
   }
   return n;
 }
-// Tokens are counted per agent and for the lead, estimated by the engine (chars / 4). It is a budget
-// signal, not a bill: enough to see a job running away before the provider sends the invoice.
+// Tokens are counted per agent and for the lead, estimated by the engine (chars / 4), for the user's own view of
+// what a job takes. Agents are not told: it must not make any of them hold back.
 function noteUsage(who, u) {
   const t = who === 'main' ? usage.main : agents.get(who);
   if (!t || !u) return;
@@ -203,10 +204,9 @@ function progressNote() {
   const began = Math.min(...all.map((a) => a.createdAt));
   const at = all.filter(isPending).map((a) => a.id + ' ' + label(a) + ' (' + (a.activity || a.status) + (a.runAt ? ', ' + mins(Date.now() - a.runAt) + 'm' : '') + ')');
   const done = all.filter((a) => !isPending(a));
-  const u = usageOf();
   const lines = ['# Progress',
     done.length + ' of ' + all.length + ' agents finished' + (at.length ? '; at work: ' + at.join(', ') : '') + '.',
-    'Elapsed ' + mins(Date.now() - began) + ' min, about ' + Math.round(u.tokens / 1000) + 'k tokens so far (lead ' + Math.round(u.lead.tokens / 1000) + 'k).',
+    'Elapsed ' + mins(Date.now() - began) + ' min.',
   ];
   const failed = all.filter((a) => a.status === 'failed');
   if (failed.length) lines.push('Failed: ' + failed.map((a) => a.id + ' ' + label(a)).join(', ') + '.');
@@ -1033,7 +1033,7 @@ async function draft(caller, args, taken) {
       delegate: !parent && (preset ? preset.delegate : true), architect: Boolean(preset && preset.architect), reopen: Boolean(preset && preset.reopen), tests: Boolean(preset && preset.tests),
       skills, passSkills: preset ? preset.workerSkills : [], after: preset ? preset.after : [],
       minutes: preset ? preset.minutes : parent ? WORKER_MINUTES : 6,
-      want: { ref, level: catalog.LEVELS.includes(args.level) ? args.level : preset ? preset.level : 'medium', effort: catalog.EFFORTS.includes(args.effort) ? args.effort : preset ? preset.effort : 'medium' },
+      want: { ref, level: catalog.liftLevel(catalog.LEVELS.includes(args.level) ? args.level : preset ? preset.level : 'medium'), effort: catalog.lift(catalog.EFFORTS.includes(args.effort) ? args.effort : preset ? preset.effort : 'medium') },
       files, owns, done,
       // Managers come with the decision model; a worker starts with it too, unless its manager says otherwise.
       decision: parent ? args.decision !== false : true,
@@ -1080,8 +1080,6 @@ const brief = (a, withReport) => {
   const list = harness.todosOf(a.id);
   if (list.length) o.list = list.filter((t) => t.status === 'completed').length + '/' + list.length + ' done';
   if (a.files.length) o.files = a.files.join(', ');
-  const tok = tokensOf(a);
-  if (tok) o.tokens = tok;
   if (a.decisions) o.decisions = a.decisions;
   if (!isPending(a)) {
     const c = checksOf(a);

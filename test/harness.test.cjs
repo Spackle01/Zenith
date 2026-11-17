@@ -147,6 +147,144 @@ app.whenReady().then(async () => {
   check('the work ran side by side (' + mock.maxInFlight + ' requests at once, ' + tookA + ' ms)', mock.maxInFlight >= 3 && tookA < 6000, tookA);
   check('the final answer reaches the chat', evA.filter((e) => e.type === 'delta').map((e) => e.text).join('').includes('The deck is ready.'));
 
+  /* ---------- A2. the specialists: a film is carried by the motion designer, finding out by research-god ---------- */
+  console.log('\nA2. specialists: motion-designer and research-god');
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (r.who === 'lead') {
+      if (r.step === 0) return { calls: [c('team_start', { plan: 'A 15 s film and the research behind it.', managers: [
+        { preset: 'motion-designer', name: 'Film', task: 'Make the film.', done_when: ['film/final.mp4 exists'] },
+        { preset: 'research-god', name: 'Investigation', task: 'Find out how.', done_when: ['docs/investigation.md exists'] },
+      ] })] };
+      return waitLoop(r, 'Both are done.');
+    }
+    return r.step === 0 ? { calls: [c('write', { path: r.name === 'Film' ? 'film/brief.md' : 'docs/investigation.md', content: 'x\n' })] } : { text: r.name + ' is finished.' };
+  };
+  const evA2 = await turn([{ role: 'user', content: 'make a 15 second showreel and find out how best to score it' }], 'session-a2');
+  const [film, inv] = ['Film', 'Investigation'].map(idOf);
+  const filmSys = sysOf(film), invSys = sysOf(inv), leadSys = sysOf('lead');
+  check('both specialists start from their presets, together, and finish', !errorOf(evA2) && swarm.list().length === 2 && swarm.list().every((a) => a.status === 'done') && Math.abs(firstAt(film) - firstAt(inv)) < 250, errorOf(evA2) + statuses());
+  check('the motion designer works by its role and carries the whole film skill', /the Motion Designer Manager/.test(filmSys) && /You direct a film from the brief to the finished MP4/.test(filmSys) && /## Skill: Motion Designer \(all in one\)/.test(filmSys) &&
+    /motion director and creative technologist/.test(filmSys) && /<deliverables>[\s\S]*what a human should still check by eye and ear\.\s*<\/deliverables>/.test(filmSys), filmSys.slice(0, 400));
+  check('research-god works by its role and carries the whole deep-invention skill', /the Research God Manager/.test(invSys) && /You answer for a result that was researched, derived and checked/.test(invSys) && /## Skill: Deep invention \(Research God\)/.test(invSys) &&
+    /Evidence ledger|evidence ledger/.test(invSys) && /the output gives the user something actionable and reproducible\./.test(invSys), invSys.slice(0, 400));
+  check('each is given the time its kind of work takes, not the three minutes of a fact-finder', /about 30 minutes/.test(first(mock.log, film)) && /about 12 minutes/.test(first(mock.log, inv)), first(mock.log, film).slice(-300));
+  check('the lead is told to pick them: both in its preset list, and the rule for when', /- motion-designer — Motion Designer Manager/.test(leadSys) && /- research-god — Research God Manager/.test(leadSys) && /motion-designer, from the brief to the MP4/.test(leadSys) && /research-god, alone for a report/.test(leadSys) && /except a film/.test(leadSys), leadSys.slice(-600));
+
+  /* ---------- A3. effort: every subagent runs one step above what was asked for ---------- */
+  console.log('\nA3. effort and model level are lifted one step; usage is never weighed');
+  check('the level lift: low to medium, medium to high, high stays', ['low', 'medium', 'high'].map(catalog.liftLevel).join(',') === 'medium,high,high', ['low', 'medium', 'high'].map(catalog.liftLevel).join(','));
+  check('the lift: low to medium, medium to high, high and above as named', ['low', 'medium', 'high', 'xhigh', 'max'].map(catalog.lift).join(',') === 'medium,high,high,xhigh,max', ['low', 'medium', 'high', 'xhigh', 'max'].map(catalog.lift).join(','));
+  check('a model that offers fewer levels still gets the highest it has', catalog.effortFor({ efforts: ['low', 'medium'] }, catalog.lift('medium')) === 'medium' && catalog.effortFor({ efforts: ['low', 'medium', 'high', 'xhigh'] }, catalog.lift('medium')) === 'high');
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (r.who === 'lead') {
+      if (r.step === 0) return { calls: [c('team_start', { plan: 'Four managers at different efforts.', managers: [
+        { preset: 'logic', name: 'Plain', task: 'Build the rules.', done_when: ['src/plain.js exists'] },
+        { preset: 'idea', name: 'Soft', task: 'Name it.', effort: 'low', level: 'low' },
+        { preset: 'research', name: 'Hard', task: 'Dig deep.', effort: 'xhigh' },
+        { preset: 'design', name: 'Look', task: 'Style it.', effort: 'high' },
+      ] })] };
+      return waitLoop(r, 'All done.');
+    }
+    if (r.name === 'Plain') {
+      if (r.step === 0) return { calls: [c('subagent_spawn', { name: 'Part one', task: 'Write part one.', done_when: ['src/p1.js exists'], files: ['src/p1.js'] }), c('subagent_spawn', { name: 'Part two', task: 'Write part two.', done_when: ['src/p2.js exists'], files: ['src/p2.js'], effort: 'low', level: 'low' })] };
+      return waitLoop(r, 'Plain is finished.');
+    }
+    if (r.name === 'Part one' || r.name === 'Part two') return r.step === 0 ? { calls: [c('write', { path: r.name === 'Part one' ? 'src/p1.js' : 'src/p2.js', content: 'x\n' })] } : { text: r.name + ' is finished.' };
+    return { text: r.name + ' is finished.' };
+  };
+  const evA3 = await turn([{ role: 'user', content: 'four managers' }], 'session-a3');
+  const effortOf = (name) => (swarm.list().find((a) => a.name === name) || {}).effort;
+  check('the turn ends and everyone is done', !errorOf(evA3) && swarm.list().length === 6 && swarm.list().every((a) => a.status === 'done'), errorOf(evA3) + ' ' + statuses());
+  check('a preset at medium and nothing named runs at high', effortOf('Plain') === 'high', String(effortOf('Plain')));
+  check('a low named by the lead runs at medium; xhigh and high stay as named', effortOf('Soft') === 'medium' && effortOf('Hard') === 'xhigh' && effortOf('Look') === 'high', [effortOf('Soft'), effortOf('Hard'), effortOf('Look')].join(','));
+  check('a worker with no effort runs at high, one named low at medium', effortOf('Part one') === 'high' && effortOf('Part two') === 'medium', [effortOf('Part one'), effortOf('Part two')].join(','));
+  const modelOf = (name) => String((swarm.list().find((a) => a.name === name) || {}).model || '');
+  check('a medium preset and a worker with no level get a high-level model; a low named gets a medium one',
+    /^good-h/.test(modelOf('Plain')) && /^good-h/.test(modelOf('Look')) && /^good-h/.test(modelOf('Part one')) && /^good-[12]$/.test(modelOf('Soft')) && /^good-[12]$/.test(modelOf('Part two')),
+    ['Plain', 'Look', 'Part one', 'Soft', 'Part two'].map((n) => n + ' ' + modelOf(n)).join(', '));
+  check('the lead is told that Zenith lifts both, and not to lower them to save time or usage', /one step above the standard in both/.test(sysOf('lead')) && /never a lower level or effort to save time or usage/.test(sysOf('lead')) && !/can think for minutes while everyone waits/.test(sysOf('lead')), sysOf('lead').slice(-700));
+  const QUALITY_RE = /The quality of the result is your only priority\. Never weigh usage, tokens, price/;
+  const seen = { lead: QUALITY_RE.test(sysOf('lead')), manager: QUALITY_RE.test(sysOf(idOf('Plain'))), worker: QUALITY_RE.test(sysOf(idOf('Part one'))) };
+  check('lead, managers and workers all carry the rule that usage is never weighed', seen.lead && seen.manager && seen.worker, JSON.stringify(seen));
+  check('no agent is shown tokens, billing or cost: not the model list, the progress note nor the status of an agent',
+    /mockA\/good-h \(mockA good-h\): mock/.test(sysOf('lead')) && !/, test\)/.test(sysOf('lead')) && !/tokens so far/.test(toolTexts('lead').join('\n')) && !/"tokens"/.test(toolTexts('lead').join('\n')) && !/cost Zenith reports/.test(sysOf('lead')),
+    sysOf('lead').slice(-900));
+
+  /* ---------- A4. skill creator: every agent can read the skills and make one (/skill-creator) ---------- */
+  console.log('\nA4. skill creator');
+  {   // a block of its own: the names here stay out of the rest of the file
+  const skillNames = (role, o) => harness.defsFor(role, o).map((d) => d.name).filter((n) => /^skill_/.test(n)).join(',');
+  check('every role has skill_get and skill_save (the lead, a manager, a worker, the one-agent mode); plan mode only reads',
+    ['main', 'manager', 'worker'].every((r) => skillNames(r) === 'skill_get,skill_save') && skillNames('main', { solo: true }) === 'skill_get,skill_save' && skillNames('worker', { delegate: false }) === 'skill_get,skill_save' && skillNames('main', { plan: true }) === 'skill_get',
+    ['main', 'manager', 'worker'].map((r) => r + ': ' + skillNames(r)).join(' | '));
+  const sc = library.skill('skill-creator');
+  check('the skill-creator skill is built in, compact and says how to save (' + (sc ? sc.body.length : 0) + ' characters)',
+    sc && sc.source === 'harness' && sc.body.length < 4000 && sc.body.split('\n').length <= 40 && /skill_save/.test(sc.body) && /^Make or improve a Zenith skill/.test(sc.use) && /- skill-creator: Make or improve a Zenith skill/.test(library.skillList(null, {})),
+    sc ? sc.body.length + ' chars, ' + sc.body.split('\n').length + ' lines' : 'missing');
+  const GOOD = { id: 'release-notes', title: 'Release notes', use: 'Writing release notes from a diff or a list of commits, for users and not for developers.', body: 'Open with what changed for the user, in one sentence.\nGroup the rest under Added, Changed and Fixed; leave refactors out.\nName the version and the date in the heading.', sources: 'the user, 2026-11-17' };
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (r.who === 'lead') {
+      if (r.step === 0) return { calls: [c('team_start', { plan: 'One manager; its worker makes a skill.', managers: [{ preset: 'logic', name: 'Maker', task: 'Have a worker make the skill.', done_when: ['the skill exists'] }] })] };
+      return waitLoop(r, 'Made.');
+    }
+    if (r.name === 'Maker') {
+      if (r.step === 0) return { calls: [c('subagent_spawn', { name: 'Skillsmith', task: 'Make the release-notes skill.', done_when: ['skill_save returned saved'] })] };
+      return waitLoop(r, 'Maker is finished.');
+    }
+    if (r.name === 'Skillsmith') return r.step === 0 ? { calls: [c('skill_get', {}), c('skill_save', GOOD)] } : { text: 'Saved release-notes.' };
+    return { text: 'ok' };
+  };
+  const evA4 = await turn([{ role: 'user', content: 'make a skill' }], 'session-a4');
+  const smith = idOf('Skillsmith'), smithTools = (mock.log.find((e) => e.who === smith) || {}).tools || [];
+  const skillFile = path.join(tmp, 'userData', 'extensions', 'skills', 'release-notes.md');
+  const written = fs.existsSync(skillFile) ? fs.readFileSync(skillFile, 'utf8') : '';
+  check('a worker is offered both tools, lists the skills and saves one; the turn ends well', !errorOf(evA4) && swarm.list().length === 2 && swarm.list().every((a) => a.status === 'done') && smithTools.includes('skill_get') && smithTools.includes('skill_save') &&
+    toolTexts(smith).some((t) => /Skills \(id \[where\]: use\)/.test(t) && /- skill-creator: Make or improve/.test(t)) && toolTexts(smith).some((t) => /"saved":true/.test(t) && /"id":"release-notes"/.test(t)), errorOf(evA4) + ' ' + statuses() + ' ' + smithTools.join(','));
+  check('it is written as the library\'s own file and the library has it at once', /^---\nid: release-notes\ntitle: Release notes\nuse: Writing release notes from a diff/.test(written) && /\nsources: the user, 2026-11-17\n---\nOpen with what changed/.test(written) &&
+    (library.skill('release-notes') || {}).source === 'extension' && (library.skill('release-notes') || {}).body.startsWith('Open with what changed') && /- release-notes \[extension\]: Writing release notes/.test(library.skillList(null, {})), written.slice(0, 300));
+  const saveAs = (o) => harness.call('main', 'skill_save', { ...GOOD, ...o });
+  const again = await saveAs({});
+  const replacedRes = await saveAs({ replace: true, body: 'Open with what changed for the user.\nKeep it under ten lines.', use: 'Writing\nrelease notes\n  for users.' });
+  const read = await harness.call('worker', 'skill_get', { id: 'release-notes' });
+  check('the same id is refused until replace is true; then it is replaced, the use stays one line, and skill_get reads the new text', /exists \(your own\)/.test(again.error || '') && replacedRes.saved === true && replacedRes.replaced === true &&
+    read.use === 'Writing release notes for users.' && read.where === 'yours' && /Keep it under ten lines/.test(read.body) && !/Group the rest/.test(read.body), JSON.stringify([again, replacedRes, read]).slice(0, 500));
+  const builtIn = await saveAs({ id: 'motion' });
+  const shadow = await saveAs({ id: 'motion', replace: true, body: 'Only one thing moves.' });
+  const shadowed = (library.skill('motion') || {}).body;
+  fs.unlinkSync(path.join(tmp, 'userData', 'extensions', 'skills', 'motion.md')); library.reload();
+  check('a built-in skill is not replaced by accident; replace: true shadows it, and deleting the file brings it back', /built in/.test(builtIn.error || '') && shadow.saved === true && shadow.replaced === true && /built-in skill of that id/.test(shadow.note || '') && shadowed === 'Only one thing moves.' && /Motion in pages and apps/.test((library.skill('motion') || {}).use || ''), JSON.stringify([builtIn.error, shadow.note, shadowed]).slice(0, 400));
+  const bad = {
+    id: await saveAs({ id: 'Bad Id!' }), title: await saveAs({ id: 'x-title', title: '' }), use: await saveAs({ id: 'x-use', use: 'u'.repeat(221) }), body: await saveAs({ id: 'x-body', body: '' }),
+    long: await saveAs({ id: 'x-long', body: 'line\n'.repeat(1700) }), todo: await saveAs({ id: 'x-todo', body: 'Do this.\nTODO: fill in the rest.' }), secret: await saveAs({ id: 'x-secret', body: 'Use the key sk-abcdefghijklmnopqrstuvwxyz0123 for the calls.' }),
+  };
+  check('a bad id, title, use or body, a skill that is too long, unfinished or holds a key is refused with what to fix, and nothing is written',
+    /^id:/.test(bad.id.error || '') && /^title:/.test(bad.title.error || '') && /^use:/.test(bad.use.error || '') && /^body:/.test(bad.body.error || '') && /limit is 8000/.test(bad.long.error || '') && /placeholder/.test(bad.todo.error || '') && /key/.test(bad.secret.error || '') &&
+    !['x-title', 'x-use', 'x-body', 'x-long', 'x-todo', 'x-secret'].some((i) => fs.existsSync(path.join(tmp, 'userData', 'extensions', 'skills', i + '.md'))), JSON.stringify(Object.values(bad).map((x) => x.error)).slice(0, 600));
+  const none = await harness.call('main', 'skill_get', { id: 'no-such-skill' });
+  const builtRead = await harness.call('main', 'skill_get', { id: 'skill-creator' });
+  check('an unknown skill answers with the list; a built-in one is read whole and says where it is from', /No skill "no-such-skill"\. The skills: .*skill-creator/.test(none.error || '') && builtRead.where === 'built in' && /skill_save/.test(builtRead.body) && builtRead.body === sc.body, JSON.stringify(none).slice(0, 200));
+  // (the chat pipeline's own approver waits for a window to answer: here one that says no stands in, and again at the end)
+  harness.setAccess('ask'); harness.setApprover(async () => false);
+  const askedFile = path.join(tmp, 'userData', 'extensions', 'skills', 'asked.md');
+  const denied = await harness.call('main', 'skill_save', { ...GOOD, id: 'asked' });
+  const deniedWrote = fs.existsSync(askedFile);
+  const readInAsk = await harness.call('main', 'skill_get', { id: 'skill-creator' });
+  let askedFor = null;
+  harness.setApprover(async (info) => { askedFor = info; return true; });
+  const allowed = await harness.call('worker', 'skill_save', { ...GOOD, id: 'asked' });
+  harness.setApprover(async () => false); harness.setAccess('turbo');
+  check('in Ask access saving a skill waits for the user\'s Allow (nothing is written without it); reading does not', /not allowed/.test(denied.error || '') && !deniedWrote && readInAsk.where === 'built in' && allowed.saved === true && fs.existsSync(askedFile) &&
+    askedFor && askedFor.command === 'skill_save asked' && askedFor.agent === 'worker', JSON.stringify([denied, deniedWrote, allowed, askedFor]).slice(0, 400));
+  const app_js = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer', 'app.js'), 'utf8');
+  check('/skill-creator is a chat command: highlighted, in the slash menu, handled, with a short prompt that names the skill and the tool',
+    /CHAT_CMD = [^\n]*skill-creator/.test(app_js) && /key: 'skill-creator', name: '\/skill-creator'/.test(app_js) && /const cmd = [^\n]*\|skill-creator\|/.test(app_js) && /name === 'skill-creator'[\s\S]{0,80}skillCreatorPrompt\(arg\)/.test(app_js) &&
+    /function skillCreatorPrompt[\s\S]*skill_get with id "skill-creator"[\s\S]*Call skill_save[\s\S]*not a build job/.test(app_js), 'renderer');
+  check('the lead and the one-agent mode are told what the command is, and every chat prompt names the tools', /\/skill-creator is the same kind of job/.test(sysOf('lead')) && /skill_get reads a skill/.test(sysOf('lead')) && /\/skill-creator is not a build either/.test(require('../app/harness/prompts.cjs').SOLO), sysOf('lead').slice(-300));
+  }
+
   /* ---------- B. structure first: composition publishes, builders start, composition assembles ---------- */
   console.log('\nB. structure first, then builders, then assembly');
   swarm.reset(); mock.reset();
@@ -376,7 +514,7 @@ app.whenReady().then(async () => {
     !names('manager').includes('plugin_list') && !names('main', { plan: true }).includes('plugin_list') &&
     ['team_message', 'team_wait', 'board_post', 'board_read', 'write', 'shell', 'page_check', 'page_audit', 'web_search'].every((n) => names('manager').includes(n)) && !names('manager').includes('subagent_spawn') && !names('manager').includes('blueprint_write') && !names('manager').includes('team_start') &&
     names('manager', { delegate: true }).includes('subagent_spawn') && names('manager', { architect: true }).includes('blueprint_write') && !names('worker', { delegate: true, architect: true }).some((n) => n === 'subagent_spawn' || n === 'blueprint_write') &&
-    names('main', { plan: true }).join(',') === 'read,list,glob,grep,view_image,design_list,design_get,todo_write', names('main', { plan: true }).join(','));
+    names('main', { plan: true }).join(',') === 'read,list,glob,grep,view_image,design_list,design_get,skill_get,todo_write', names('main', { plan: true }).join(','));
 
   /* ---------- K. a CLI that hangs is ended and its agent moved to another model ---------- */
   console.log('\nK. a hung CLI');
@@ -401,6 +539,7 @@ app.whenReady().then(async () => {
   const snapK = swarm.list();
   check('the hung CLI is ended and the agent finishes on another model (' + (Date.now() - t0) + ' ms)', !errorOf(evK) && snapK.length === 1 && snapK[0].status === 'done' && /Hello, after the move/.test(snapK[0].report) && snapK[0].model !== 'fake' && Date.now() - t0 < 12000, errorOf(evK) + ' ' + JSON.stringify(snapK.map((a) => [a.status, a.model, a.report])));
   check('the new model is told that an earlier attempt was cut off', /An earlier attempt at this task on another model was cut off \(Claude Code stopped responding\.\)/.test(first(mock.log, 'm1')), first(mock.log, 'm1').slice(-400));
+  roster.splice(roster.findIndex((m) => m.key === 'claude-code/fake'), 1);   // the hung CLI is a fixture of this section: a high-level model nobody should be given after it
 
   /* ---------- L. the swarm's own records: board versions, checks, loops, tokens ---------- */
   console.log('\nL. swarm coordination');
@@ -442,6 +581,9 @@ app.whenReady().then(async () => {
     shippedAll.every((d) => /^designs\/(systems|templates)\/.+\.jpg$/.test(d.image) && fs.existsSync(path.join(__dirname, '..', 'app', 'renderer', d.image)) && d.brief.length > 200 && d.brief.length <= 4000) &&
     base.systems.every((d) => d.group === 'system' && d.source && d.license) && !('builtin' in base) && !('skills' in base),
     JSON.stringify(shippedAll.filter((d) => !fs.existsSync(path.join(__dirname, '..', 'app', 'renderer', d.image))).map((d) => d.image)));
+  check('every shipped design is listed with the small cover its pane row shows, and that file exists',
+    shippedAll.every((d) => d.thumb === 'designs/thumbs/' + d.id + '.jpg' && fs.existsSync(path.join(__dirname, '..', 'app', 'renderer', d.thumb))),
+    JSON.stringify(shippedAll.filter((d) => !d.thumb).map((d) => d.id)));
   const gotSys = designs.get('Carbon');
   const gotSec = designs.get('shadcn/ui', 'Typography');
   const gotTpl = designs.get('8-Bit Orbit');

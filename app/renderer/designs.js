@@ -91,7 +91,8 @@
     img.alt = '';
     img.loading = 'lazy';
     img.decoding = 'async';
-    if (d.image) img.src = d.image;
+    const src = d.thumb || d.image;
+    if (src) img.src = src;
     else img.dataset.none = '1';
     return img;
   }

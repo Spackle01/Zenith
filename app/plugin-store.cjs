@@ -17,8 +17,12 @@ const crypto = require('node:crypto');
 const https = require('node:https');
 const { execFile } = require('node:child_process');
 
+const claude = require('./plugin-claude.cjs');
+
 const LIMITS = { manifest: 256 * 1024, config: 64 * 1024, files: 5000, bytes: 64 * 1024 * 1024, modules: 512 * 1024 * 1024 };
-const CAPABILITIES = ['code', 'skills', 'instructions', 'tools', 'styles', 'renderer', 'presets', 'mcp'];
+// 'mcp' marks a record that IS an MCP server (no files); 'mcp-servers' is a plugin that starts some.
+const CAPABILITIES = ['code', 'skills', 'instructions', 'tools', 'styles', 'renderer', 'presets', 'mcp', 'mcp-servers', 'provider'];
+const KINDS = ['zenith', 'dsh', 'claude', 'skill', 'mcp'];
 const STATUSES = ['enabled', 'disabled', 'error'];
 const ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/;
 const NAME_RE = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
@@ -30,6 +34,8 @@ const WARNING = 'This plugin runs trusted third-party code and has full local ac
 
 const listOf = (v) => (typeof v === 'string' ? [v] : Array.isArray(v) ? v : []);
 const caret = (c) => (typeof c === 'function' ? c : null);
+// activate() may answer { warning }: the plugin runs, but part of it did not start. It stays visible, not an error state.
+const warnOf = (rec, result) => { if (result && typeof result === 'object' && typeof result.warning === 'string' && result.warning) rec.error = result.warning.slice(0, 2000); else if (rec.status === 'enabled') rec.error = null; };
 const call = (fn, arg) => { try { if (fn) fn(arg); } catch (e) { /* UI callbacks never break the store */ } };
 const progress = (fn, message) => { try { if (fn) fn({ message }); } catch (e) { /* ignored */ } };
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -66,9 +72,11 @@ function parseRepository(input) {
   return { owner, repo, ref, url: 'https://github.com/' + owner + '/' + repo };
 }
 
-function idFor(repo) {
-  const canonical = (repo.owner + '/' + repo.repo).toLowerCase();
-  const base = (repo.owner + '-' + repo.repo).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'plugin';
+// `part` tells apart several plugins of one repository: a marketplace entry or a folder of the repository.
+function idFor(repo, part) {
+  const extra = part ? String(part).toLowerCase() : '';
+  const canonical = (repo.owner + '/' + repo.repo).toLowerCase() + (extra ? '#' + extra : '');
+  const base = (repo.owner + '-' + repo.repo + (extra ? '-' + extra : '')).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'plugin';
   return base.replace(/-+$/g, '') + '-' + crypto.createHash('sha256').update(canonical).digest('hex').slice(0, 8);
 }
 
@@ -142,11 +150,46 @@ function stringArray(value, field) {
 // A file path can never look like this, so the two forms cannot be confused.
 const isRendererScript = (v) => typeof v === 'string' && (/^\s*\(?\s*(?:async\s+)?function\b/.test(v) || v.includes('=>'));
 
+const NOT_A_PLUGIN = 'Not a Zenith plugin: it has no "zenith" or "dsh" manifest in package.json and no Claude Code plugin or skill layout (.claude-plugin/plugin.json, skills/, commands/, agents/, .mcp.json or SKILL.md).';
+
+// A Claude Code plugin, an Agent Skill or a folder of them: no package.json needed, nothing installed from npm.
+function inspectClaude(root, extra) {
+  const found = claude.readPlugin(root, extra);
+  if (!found) throw new Error(NOT_A_PLUGIN);
+  const caps = new Set();
+  if (found.skills.length || found.commands.length) caps.add('skills');
+  if (found.agents.length) caps.add('presets');
+  if (found.mcp.length) caps.add('mcp-servers');
+  if (!caps.size) {
+    throw new Error('Nothing in this plugin can run in Zenith: it has no skills, commands, agents or stdio MCP servers' + (found.unsupported.length ? ' (' + found.unsupported.slice(0, 3).join('; ') + ')' : '') + '.');
+  }
+  return {
+    kind: found.layout === 'skill' ? 'skill' : 'claude',
+    manifest: { ...found.manifest, claude: { layout: found.layout, counts: found.counts } },
+    capabilities: CAPABILITIES.filter((c) => caps.has(c)),
+    entry: null, dependencies: {}, notes: found.unsupported.slice(0, 12),
+    runsCode: found.mcp.length > 0,
+    servers: found.mcp.map((s) => ({ name: s.name, command: [s.command, ...s.args].join(' ').slice(0, 300) })),
+    counts: found.counts,
+  };
+}
+
+function inspectPackage(root, extra) {
+  let pkg = null;
+  try {
+    const st = fs.lstatSync(path.join(root, 'package.json'));
+    if (st.isFile() && !st.isSymbolicLink() && st.size <= LIMITS.manifest) pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  } catch (e) { pkg = null; }
+  const native = Boolean(pkg) && typeof pkg === 'object' && (pkg.zenith !== undefined || pkg.dsh !== undefined);
+  if (!native && (extra || claude.looksLikePlugin(root))) return inspectClaude(root, extra);
+  return inspectNative(root);
+}
+
 // Reads and validates package.json; returns {manifest, capabilities, entry, dependencies, config}.
-function inspectPackage(root) {
+function inspectNative(root) {
   const pkgPath = path.join(root, 'package.json');
   let st;
-  try { st = fs.lstatSync(pkgPath); } catch (e) { throw new Error('package.json is missing; this repository is not a Zenith plugin.'); }
+  try { st = fs.lstatSync(pkgPath); } catch (e) { throw new Error('package.json is missing. ' + NOT_A_PLUGIN); }
   if (st.isSymbolicLink()) throw new Error('package.json may not be a symlink or junction.');
   if (!st.isFile()) throw new Error('package.json is not a regular file.');
   if (st.size > LIMITS.manifest) throw new Error('package.json is too large (limit ' + Math.round(LIMITS.manifest / 1024) + ' KB).');
@@ -159,7 +202,7 @@ function inspectPackage(root) {
   if (pkg.description && pkg.description.length > 1000) throw new Error('package.json "description" is too long.');
 
   const zen = pkg.zenith, dsh = pkg.dsh;
-  if (zen === undefined && dsh === undefined) throw new Error('Not a Zenith plugin: package.json has no "zenith" or "dsh" manifest.');
+  if (zen === undefined && dsh === undefined) throw new Error(NOT_A_PLUGIN);
   if (zen !== undefined && (!zen || typeof zen !== 'object' || Array.isArray(zen))) throw new Error('package.json "zenith" must be an object.');
   if (dsh !== undefined && (!dsh || typeof dsh !== 'object' || Array.isArray(dsh))) throw new Error('package.json "dsh" must be an object.');
 
@@ -229,7 +272,16 @@ function inspectPackage(root) {
     }
   }
   if (fs.existsSync(path.join(root, '.npmrc'))) throw new Error('Repository contains .npmrc; npm configuration from a plugin is refused.');
-  return { manifest: pkg, capabilities: CAPABILITIES.filter((c) => declared.has(c)), entry, dependencies: deps };
+  // A DeepSeek Harness model provider (an adapter on the llm service) is a different thing from a tool plugin.
+  const peers = pkg.peerDependencies && typeof pkg.peerDependencies === 'object' ? Object.keys(pkg.peerDependencies) : [];
+  if (dsh && (peers.includes('@deepseek-ai/dsh-llm') || listOf(pkg.keywords).includes('llm-provider'))) declared.add('provider');
+  const notes = [];
+  if (dsh && dsh.client && !(zen && zen.renderer) && dsh.renderer === undefined) notes.push('Its browser UI (dsh.client: settings page, dashboard) is not shown in Zenith; only the part that runs here is used.');
+  if (dsh && dsh.bundle) notes.push('A DeepSeek Harness bundle: Zenith supplies the agents, tools and llm services; others (credentials, commands, web server) are not available, so those features stay off.');
+  return {
+    kind: dsh && !zen ? 'dsh' : 'zenith', manifest: pkg, capabilities: CAPABILITIES.filter((c) => declared.has(c)), entry, dependencies: deps,
+    notes, runsCode: true, servers: [], counts: {},
+  };
 }
 
 /* ---------- file removal ---------- */
@@ -282,25 +334,65 @@ const gitEnv = (configFile) => {
   return env;
 };
 const runGit = (args, opts) => new Promise((resolve, reject) => {
-  execFile('git', args, { timeout: 120000, maxBuffer: 1024 * 1024, windowsHide: true, shell: false, ...opts }, (err, stdout, stderr) => {
+  const { input, ...rest } = opts || {};
+  const child = execFile('git', args, { timeout: 180000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, shell: false, ...rest }, (err, stdout, stderr) => {
     if (err) reject(new Error(String(stderr || err.message || 'git failed').trim().split('\n').slice(-3).join(' ').slice(0, 400)));
     else resolve(String(stdout || '').trim());
   });
+  if (input !== undefined && child.stdin) { child.stdin.on('error', () => {}); child.stdin.end(input); }
 });
-async function cloneRepository(repo, dest, staging) {
+
+// The path of a sparse-checkout line that matches this literal file or folder and what is inside it.
+// Glob characters are escaped: a repository chooses WHICH paths to fetch, never a pattern.
+const sparseLiteral = (rel, dir) => '/' + String(rel).replace(/^\/+|\/+$/g, '').replace(/[\\*?[\]]/g, '\\$&').replace(/^([#!])/, '\\$1') + (dir ? '/' : '');
+
+// A blobless, depth-1 checkout that is grown in steps: first the manifest files, then only what the plugin
+// needs. A 3 GB monorepo that holds a plugin in one folder costs a few MB instead of the lot. Used only for
+// real installs; tests hand the store a downloader instead.
+async function gitCheckout(repo, dest, staging, cloneUrl) {
   const configFile = path.join(staging, '.gitconfig-empty');
   fs.writeFileSync(configFile, '');
-  const args = ['-c', 'core.hooksPath=' + path.join(staging, '.git-no-hooks'), '-c', 'core.symlinks=false',
-    'clone', '--depth', '1', '--single-branch', '--no-tags', '--no-recurse-submodules'];
-  if (repo.ref) args.push('--branch', repo.ref);
-  args.push('--', repo.url, dest);
   const env = gitEnv(configFile);
+  const base = ['-c', 'core.hooksPath=' + path.join(staging, '.git-no-hooks'), '-c', 'core.symlinks=false'];
+  const args = [...base, 'clone', '--depth', '1', '--single-branch', '--no-tags', '--no-recurse-submodules', '--filter=blob:none', '--no-checkout'];
+  if (repo.ref) args.push('--branch', repo.ref);
+  args.push('--', cloneUrl || repo.url, dest);
   await runGit(args, { cwd: staging, env });
   let commit = null;
   try { commit = await runGit(['-C', dest, 'rev-parse', 'HEAD'], { cwd: staging, env }); } catch (e) { commit = null; }
-  // The checkout metadata is not plugin content: drop it before validation so it cannot bloat the tree.
-  removeTree(path.join(dest, '.git'));
-  return commit;
+  const wanted = [];
+  return {
+    commit,
+    // Make these paths present as well (cumulative); each is a ready sparse-checkout line.
+    async fetch(patterns) {
+      for (const p of patterns) if (!wanted.includes(p)) wanted.push(p);
+      const lines = wanted;
+      await runGit([...base, '-C', dest, 'sparse-checkout', 'set', '--no-cone', '--stdin'], { cwd: staging, env, input: lines.join('\n') + '\n' });
+      await runGit([...base, '-C', dest, 'checkout', '-q', 'HEAD'], { cwd: staging, env });
+    },
+    // The checkout metadata is not plugin content: drop it before validation so it cannot bloat the tree.
+    finish() { removeTree(path.join(dest, '.git')); },
+  };
+}
+
+// "tree/<ref>/<folder>": a branch name may itself contain slashes, so the longest name the repository really
+// has decides where the folder starts. Only asked when the link has more than a ref in it.
+async function resolveTree(repo, staging, cloneUrl) {
+  if (!repo.ref) return { ref: null, subdir: '' };
+  const segs = repo.ref.split('/');
+  if (segs.length === 1) return { ref: segs[0], subdir: '' };
+  const configFile = path.join(staging, '.gitconfig-empty');
+  fs.writeFileSync(configFile, '');
+  let names = new Set();
+  try {
+    const out = await runGit(['ls-remote', '--heads', '--tags', '--', cloneUrl || repo.url], { cwd: staging, env: gitEnv(configFile) });
+    for (const line of out.split('\n')) { const m = /\trefs\/(?:heads|tags)\/(.+?)(?:\^\{\})?$/.exec(line); if (m) names.add(m[1]); }
+  } catch (e) { names = new Set(); }
+  for (let n = segs.length - 1; n >= 1; n--) {
+    const cand = segs.slice(0, n).join('/');
+    if (names.has(cand)) return { ref: cand, subdir: segs.slice(n).join('/') };
+  }
+  return { ref: segs[0], subdir: segs.slice(1).join('/') };
 }
 
 /* ---------- npm (isolated, scripts disabled) ---------- */
@@ -430,6 +522,56 @@ async function readMcp(repo, fetchMcp) {
   } catch (e) { return null; }
 }
 
+/* ---------- what to fetch ---------- */
+// The paths a package.json hands to npm ("files") plus what its own manifest declares and the usual extras.
+// Without a "files" list there is nothing to narrow down and everything is taken (null).
+function packagePatterns(pkg) {
+  if (!pkg || !Array.isArray(pkg.files)) return null;
+  const out = ['/package.json', '/README*', '/LICENSE*', '/LICENCE*', '/NOTICE*'];
+  const clean = (rel) => String(rel).replace(/^(?:\.\/+)+/, '').replace(/\/+$/, '');
+  for (const entry of pkg.files) {
+    if (typeof entry !== 'string') continue;
+    const rel = clean(entry);
+    if (!rel || rel.startsWith('!') || rel.startsWith('/') || rel.includes('\\') || rel.split('/').some((x) => x === '..')) continue;
+    out.push('/' + rel);          // npm globs are sparse-checkout globs too
+  }
+  const declared = [];
+  const take = (v) => { for (const x of listOf(v)) if (typeof x === 'string') declared.push(x); };
+  const zen = pkg.zenith && typeof pkg.zenith === 'object' ? pkg.zenith : {}, dsh = pkg.dsh && typeof pkg.dsh === 'object' ? pkg.dsh : {};
+  take(pkg.main); take(zen.main); take(zen.skills); take(zen.presets); take(zen.instructions); take(zen.styles); take(zen.renderer);
+  take(dsh.main); take(dsh.skills); take(dsh.presets); take(dsh.instructions); take(dsh.styles); take(dsh.renderer);
+  take(dsh.bundle && dsh.bundle.patch); take(dsh.tools);
+  for (const x of declared) {
+    const rel = clean(x);
+    if (rel && rel !== '.' && safeRelative(rel)) out.push(sparseLiteral(rel, false));
+  }
+  return out;
+}
+const under = (sub, line) => (sub ? '/' + sub + line : line);
+// With an injected downloader everything is already on disk: drop what the plugin does not list, the way a
+// sparse checkout leaves it out. A line matches a path, or a folder above it; * stays inside a name, ** crosses them.
+function pruneTo(dir, patterns) {
+  const rules = patterns.map((line) => {
+    const rel = line.replace(/^\/+/, '').replace(/\/+$/, '').replace(/\\([\\*?[\]#!])/g, '$1');
+    const source = rel.replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]').replace(/\u0000/g, '.*');
+    return new RegExp('^' + source + '(?:/|$)');
+  });
+  const keeps = (rel) => rules.some((re) => re.test(rel));
+  const walk = (folder, prefix) => {
+    for (const name of fs.readdirSync(folder)) {
+      const p = path.join(folder, name), rel = prefix ? prefix + '/' + name : name;
+      if (keeps(rel)) continue;
+      let st;
+      try { st = fs.lstatSync(p); } catch (e) { continue; }
+      if (st.isDirectory() && !st.isSymbolicLink()) {
+        walk(p, rel);
+        try { if (!fs.readdirSync(p).length) fs.rmdirSync(p); } catch (e) { /* not empty */ }
+      } else removeTree(p);
+    }
+  };
+  walk(dir, '');
+}
+
 /* ---------- store ---------- */
 function createPluginStore(opts) {
   const options = opts || {};
@@ -479,6 +621,11 @@ function createPluginStore(opts) {
       error: typeof raw.error === 'string' ? raw.error.slice(0, 2000) : null,
       capabilities, manifest: raw.manifest && typeof raw.manifest === 'object' && !Array.isArray(raw.manifest) ? raw.manifest : null,
       mcp: null,
+      kind: KINDS.includes(raw.kind) ? raw.kind : isMcp ? 'mcp' : (raw.manifest && raw.manifest.dsh && !raw.manifest.zenith ? 'dsh' : 'zenith'),
+      notes: Array.isArray(raw.notes) ? raw.notes.filter((n) => typeof n === 'string').map((n) => n.slice(0, 400)).slice(0, 12) : [],
+      source: raw.source && typeof raw.source === 'object' && !Array.isArray(raw.source)
+        ? { plugin: String(raw.source.plugin || '').slice(0, 80), folder: String(raw.source.folder || '').slice(0, 300), from: String(raw.source.from || '').slice(0, 200) } : null,
+      extra: raw.extra && typeof raw.extra === 'object' && !Array.isArray(raw.extra) && JSON.stringify(raw.extra).length <= 16384 ? raw.extra : null,
     };
     if (isMcp && raw.mcp && typeof raw.mcp === 'object') {
       rec.mcp = {
@@ -515,10 +662,12 @@ function createPluginStore(opts) {
     try {
       // On disk, node_modules can only be the one this store installed; it is still scanned for links.
       inspectTree(dir, true);
-      const info = inspectPackage(dir);
+      const info = inspectPackage(dir, rec.extra);
       rec.manifest = info.manifest;
       rec.capabilities = info.capabilities;
-      if (typeof info.manifest.name === 'string') rec.name = info.manifest.name;
+      rec.kind = info.kind;
+      rec.notes = info.notes || [];
+      if (typeof info.manifest.name === 'string') rec.name = info.manifest.displayName || info.manifest.name;
       if (typeof info.manifest.version === 'string') rec.version = info.manifest.version;
       if (typeof info.manifest.description === 'string') rec.description = info.manifest.description;
       return null;
@@ -544,9 +693,10 @@ function createPluginStore(opts) {
           if (verify(rec)) { dirty = true; continue; }
           if (!rec.enabled || !activate) continue;
           try {
-            await activate(clone(rec));
+            const before = rec.error;
+            warnOf(rec, await activate(clone(rec)));
             if (rec.status !== 'enabled') { rec.status = 'enabled'; dirty = true; }
-            if (rec.error) { rec.error = null; dirty = true; }
+            if (rec.error !== before) dirty = true;
           } catch (e) { rec.status = 'error'; rec.error = 'Plugin did not start after restart: ' + (e && e.message ? e.message : String(e)); dirty = true; }
         }
         if (dirty) save();
@@ -594,39 +744,110 @@ function createPluginStore(opts) {
     return { ok: true, record: clone(record) };
   }
 
-  async function install(url) {
+  // The repository is fetched in steps: first its manifest files, then only the part that is the plugin.
+  // A link may name a folder (tree/<ref>/<folder>), and a Claude Code marketplace names its plugins as folders
+  // or as other GitHub repositories. Returns { dir, commit, repo, identity, extra, subdir } or { choose }.
+  async function acquire(repo, staging, want, depth, fixed) {
+    const cloneUrl = typeof options.cloneUrl === 'function' ? options.cloneUrl(repo) : null;
+    const tree = fixed || (download
+      ? (typeof options.resolveTree === 'function' ? await options.resolveTree(repo) : { ref: repo.ref, subdir: '' })
+      : await resolveTree(repo, staging, cloneUrl));
+    if (tree.subdir && !safeRelative(tree.subdir)) throw new Error('The folder in the link is not a safe path inside the repository.');
+    const at = { ...repo, ref: tree.ref || null, subdir: tree.subdir || '' };
+    const co = path.join(staging, 'checkout' + depth);
+    let commit = null, src;
+    if (download) {
+      fs.mkdirSync(co, { recursive: true });
+      await download(at, co);
+      // An injected downloader may record the commit it fetched in this marker; it is not plugin content.
+      const marker = path.join(co, '.zenith-commit');
+      try { commit = fs.readFileSync(marker, 'utf8').trim().slice(0, 64) || null; fs.rmSync(marker, { force: true }); } catch (e) { commit = null; }
+      src = { fetch: async () => {}, finish: () => {} };
+    } else {
+      src = await gitCheckout(at, co, staging, cloneUrl);
+      commit = src.commit;
+    }
+    const manifestLines = (sub) => [['package.json', false], ['.claude-plugin', true], ['.mcp.json', false], ['SKILL.md', false]].map(([p, dir]) => sparseLiteral((sub ? sub + '/' : '') + p, dir));
+    let sub = at.subdir;
+    await src.fetch(manifestLines(sub));
+    const at0 = sub ? path.join(co, ...sub.split('/')) : co;
+    if (!fs.existsSync(at0)) throw new Error('The folder "' + sub + '" does not exist in ' + repo.owner + '/' + repo.repo + '.');
+    let identity = '', extra = null, listed = null;
+    // A folder that is itself a Zenith or dsh plugin is that, even when it also carries a marketplace file for Claude Code.
+    let here = null;
+    try { here = JSON.parse(fs.readFileSync(path.join(at0, 'package.json'), 'utf8')); } catch (e) { here = null; }
+    const nativeHere = Boolean(here) && typeof here === 'object' && (here.zenith !== undefined || here.dsh !== undefined);
+    const market = nativeHere ? null : claude.readMarketplace(at0);
+    if (market) {
+      const name = want.plugin || (market.plugins.length === 1 ? market.plugins[0].name : '');
+      if (!name) {
+        return { choose: market.plugins.map((p) => ({ name: p.name, description: p.description, version: p.version, category: p.category, ok: p.source.kind !== 'unsupported', why: p.source.why || '' })), marketplace: market.name };
+      }
+      const pick = market.plugins.find((p) => p.name === name);
+      if (!pick) throw new Error('The marketplace "' + market.name + '" has no plugin named "' + name + '".');
+      if (pick.source.kind === 'unsupported') throw new Error('"' + name + '" cannot be installed: ' + pick.source.why + '.');
+      identity = pick.name; extra = pick.entry;
+      // An entry with "strict": false lists its parts itself (a repository of skills, one plugin per subset): fetch only those.
+      if (extra.strict === false) {
+        const paths = ['skills', 'commands', 'agents'].flatMap((k) => (extra[k] === undefined ? [] : [].concat(extra[k]))).filter((p) => typeof p === 'string');
+        if (paths.length) listed = paths;
+      }
+      if (pick.source.kind === 'github') {
+        if (depth > 0) throw new Error('A marketplace plugin that points at another marketplace is not followed.');
+        const other = parseRepository('https://github.com/' + pick.source.repo);
+        const inner = await acquire(other, staging, { plugin: '' }, depth + 1, { ref: pick.source.ref || null, subdir: pick.source.path || '' });
+        if (inner.choose) throw new Error('"' + name + '" points at another marketplace.');
+        return { ...inner, identity, extra: inner.extra || extra };
+      }
+      sub = [sub, pick.source.path].filter(Boolean).join('/');
+      if (sub && !safeRelative(sub)) throw new Error('The plugin folder in the marketplace is not a safe path.');
+      await src.fetch(manifestLines(sub));
+    }
+    const base = sub ? path.join(co, ...sub.split('/')) : co;
+    if (!fs.existsSync(base)) throw new Error('The plugin folder "' + sub + '" does not exist in the repository.');
+    // What the plugin needs: the files its package.json lists, or the whole folder.
+    let pkg = null;
+    try { pkg = JSON.parse(fs.readFileSync(path.join(base, 'package.json'), 'utf8')); } catch (e) { pkg = null; }
+    const narrow = pkg && (pkg.zenith !== undefined || pkg.dsh !== undefined) ? packagePatterns(pkg) : null;
+    const own = listed ? listed.map((p) => p.trim().replace(/^(?:\.\/+)+/, '').replace(/\/+$/, '')).filter((p) => p && safeRelative(p)).map((p) => sparseLiteral((sub ? sub + '/' : '') + p, false)) : [];
+    await src.fetch(own.length ? own : narrow ? narrow.map((l) => under(sub, l)) : [sub ? sparseLiteral(sub, true) : '/*']);
+    src.finish();
+    const dir = path.join(staging, 'plugin' + depth);
+    fs.renameSync(base, dir);
+    if (narrow && download) pruneTo(dir, narrow);
+    return { dir, commit, repo: at, identity, extra, subdir: sub };
+  }
+
+  async function install(url, opts) {
+    const want = { plugin: opts && typeof opts.plugin === 'string' ? opts.plugin.trim().slice(0, 80) : '' };
     return locked(async () => {
       let repo, id;
       try { repo = parseRepository(url); id = idFor(repo); } catch (e) { return fail(e.message); }
       // Installing runs third-party code; without a way to ask the user, installation must not proceed.
       if (!approve) return fail('Installation needs the user\'s explicit approval, but no approval handler is configured.');
-      if (records.some((r) => r.id === id)) return fail('Plugin "' + id + '" is already installed. Remove it first to reinstall.');
-      const target = targetOf(id);
-      if (fs.existsSync(target)) return fail('Plugin folder already exists: ' + id);
+      if (!want.plugin) {
+        if (records.some((r) => r.id === id)) return fail('Plugin "' + id + '" is already installed. Remove it first to reinstall.');
+        if (fs.existsSync(targetOf(id))) return fail('Plugin folder already exists: ' + id);
+      }
       fs.mkdirSync(root, { recursive: true });
       // Not every repository is a plugin: an MCP server is recognised before anything is cloned.
-      if (typeof options.fetchMcp === 'function' || !download) {
+      if (!want.plugin && (typeof options.fetchMcp === 'function' || !download) && !(repo.ref && repo.ref.includes('/'))) {
         const mcp = await readMcp(repo, options.fetchMcp);
         if (mcp) return installMcp(repo, id, mcp);
       }
       const staging = fs.mkdtempSync(path.join(root, '.staging-'));
-      const dest = path.join(staging, 'plugin');
-      fs.mkdirSync(dest);
       const cleanup = () => { try { removeTree(staging); } catch (e) { /* best effort */ } };
       try {
         progress(report, 'Downloading ' + repo.owner + '/' + repo.repo + '…');
-        let commit = null;
-        if (download) {
-          await download(repo, dest);
-          // An injected downloader may record the commit it fetched in this marker; it is not plugin content.
-          const marker = path.join(dest, '.zenith-commit');
-          try {
-            commit = fs.readFileSync(marker, 'utf8').trim().slice(0, 64) || null;
-            fs.rmSync(marker, { force: true });
-          } catch (e) { commit = null; }
-        } else {
-          commit = await cloneRepository(repo, dest, staging);
+        const got = await acquire(repo, staging, want, 0, null);
+        if (got.choose) {
+          return fail('This is a plugin marketplace' + (got.marketplace ? ' (' + got.marketplace + ')' : '') + ' with ' + got.choose.length + ' plugins; choose one to install.', { choose: got.choose, marketplace: got.marketplace });
         }
+        id = idFor(repo, got.identity || got.subdir || '');
+        if (records.some((r) => r.id === id)) return fail('Plugin "' + id + '" is already installed. Remove it first to reinstall.');
+        const target = targetOf(id);
+        if (fs.existsSync(target)) return fail('Plugin folder already exists: ' + id);
+        const dest = got.dir, commit = got.commit;
         progress(report, 'Checking plugin files…');
         // A repository may not ship a prebuilt dependency tree: only the store installs dependencies.
         let shippedModules;
@@ -634,13 +855,16 @@ function createPluginStore(opts) {
         if (shippedModules) throw new Error('Repository ships a node_modules folder; plugins must declare dependencies in package.json instead of bundling them.');
         // Read the manifest before walking the whole tree: a large repository that is not a plugin
         // should say so at once, instead of failing on a file-count limit first.
-        const info = inspectPackage(dest);
+        const info = inspectPackage(dest, got.extra);
         const tree = inspectTree(dest);
         const deps = Object.keys(info.dependencies);
         const record = {
-          id, name: info.manifest.name, version: info.manifest.version, description: info.manifest.description || '',
+          id, name: info.manifest.displayName || info.manifest.name, version: info.manifest.version, description: info.manifest.description || '',
           repository: repo.url, commit, directory: target, enabled: true, status: 'enabled', error: null,
           capabilities: info.capabilities, manifest: info.manifest,
+          kind: info.kind, notes: info.notes || [],
+          source: { plugin: got.identity || '', folder: got.subdir || '', from: got.repo && got.repo.owner ? got.repo.owner + '/' + got.repo.repo : '' },
+          extra: got.extra && JSON.stringify(got.extra).length <= 16384 ? got.extra : null,
         };
         if (approve) {
           progress(report, 'Waiting for approval…');
@@ -648,6 +872,7 @@ function createPluginStore(opts) {
             id, name: record.name, version: record.version, description: record.description, repository: repo.url,
             commit, capabilities: info.capabilities, manifest: info.manifest, dependencies: info.dependencies,
             requiresDependencies: deps.length > 0, warning: WARNING,
+            kind: info.kind, notes: info.notes || [], runsCode: info.runsCode !== false, servers: info.servers || [], counts: info.counts || {}, source: record.source,
           };
           let ok = false;
           try { ok = (await approve(infoForUser)) === true; } catch (e) { return fail('Installation cancelled: approval could not be obtained (' + e.message + ').'); }
@@ -664,13 +889,14 @@ function createPluginStore(opts) {
         save();
         if (record.enabled && activate) {
           progress(report, 'Starting plugin…');
-          try { await activate(clone(record)); }
+          try { warnOf(record, await activate(clone(record))); }
           catch (e) {
             record.status = 'error'; record.enabled = true;
             record.error = 'Plugin installed but did not start: ' + (e && e.message ? e.message : String(e));
             save(); call(changed);
             return fail(record.error, { record: clone(record) });
           }
+          save();
         }
         // Announce once the record is persisted and the runtime contributions are actually live.
         call(changed);
@@ -728,7 +954,7 @@ function createPluginStore(opts) {
         if (verify(rec)) { save(); call(changed); return fail(rec.error, { record: clone(rec) }); }
         rec.enabled = true; rec.status = 'enabled'; rec.error = null;
         if (activate) {
-          try { await activate(clone(rec)); }
+          try { warnOf(rec, await activate(clone(rec))); }
           catch (e) {
             rec.status = 'error'; rec.error = 'Plugin did not start: ' + (e && e.message ? e.message : String(e));
             save(); call(changed);
@@ -750,7 +976,7 @@ function createPluginStore(opts) {
   function catalog() {
     return records.map((r) => ({
       id: r.id, name: r.name, version: r.version, description: r.description,
-      enabled: r.enabled, status: r.status, error: r.error, capabilities: r.capabilities,
+      enabled: r.enabled, status: r.status, error: r.error, capabilities: r.capabilities, kind: r.kind, notes: r.notes,
       mcp: r.mcp ? { package: r.mcp.package, version: r.mcp.version, args: r.mcp.args } : null,
     }));
   }
@@ -800,7 +1026,7 @@ function createPluginStore(opts) {
       if (verify(rec)) { save(); call(changed); return fail(rec.error); }
       rec.status = rec.enabled ? 'enabled' : 'disabled'; rec.error = null;
       if (rec.enabled && activate) {
-        try { await activate(clone(rec)); }
+        try { warnOf(rec, await activate(clone(rec))); }
         catch (e) { rec.status = 'error'; rec.error = 'Plugin did not start after reload: ' + (e && e.message ? e.message : String(e)); }
       }
       save(); call(changed);

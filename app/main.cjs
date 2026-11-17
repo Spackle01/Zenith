@@ -43,9 +43,9 @@ const noteCtx = new Map();           // a note window's webContents id -> what i
 const plugins = require('./plugins.cjs');
 const pluginUi = require('./plugin-ui.cjs');
 const pluginUiErrors = new Map();
-const pluginState = () => plugins.list().map(({ id, name, version, description, repository, enabled, status, error, capabilities }) => ({
+const pluginState = () => plugins.list().map(({ id, name, version, description, repository, enabled, status, error, capabilities, kind, notes }) => ({
   id, name, version, description, repository, enabled, status: pluginUiErrors.has(id) ? 'error' : status,
-  error: pluginUiErrors.get(id) || error, capabilities,
+  error: pluginUiErrors.get(id) || error, capabilities, kind, notes,
 }));
 function applyPluginUi(contents) {
   return pluginUi.update(contents, plugins.ui(), (id, message) => {
@@ -166,7 +166,7 @@ function broadcast(channel, payload) {
 
 const pluginSender = (e) => [win, settingsWin].some((w) => w && !w.isDestroyed() && w.webContents === e.sender);
 ipcMain.handle('plugins:list', (e) => pluginSender(e) ? pluginState() : []);
-ipcMain.handle('plugins:install', (e, url) => pluginSender(e) ? plugins.install(url) : { ok: false, error: 'Not allowed.' });
+ipcMain.handle('plugins:install', (e, url, plugin) => pluginSender(e) ? plugins.install(url, { plugin: typeof plugin === 'string' ? plugin : '' }) : { ok: false, error: 'Not allowed.' });
 ipcMain.handle('plugins:remove', (e, id) => pluginSender(e) ? plugins.remove(id) : { ok: false, error: 'Not allowed.' });
 ipcMain.handle('plugins:toggle', (e, id, enabled) => pluginSender(e) ? plugins.toggle(id, enabled === true) : { ok: false, error: 'Not allowed.' });
 
@@ -174,7 +174,7 @@ ipcMain.on('settings:open', openSettings);
 ipcMain.handle('app:version', () => app.getVersion());
 
 // Updates: the button in the corner lights up by itself when a newer Zenith has been released (updater.cjs).
-// 0.0.15-a is written the way the releases are named: 0.0.15a.
+// 0.0.16-a is written the way the releases are named: 0.0.16a.
 const shownVersion = (v) => String(v || '').replace(/-(?=[a-z])/i, '');
 const updater = require('./updater.cjs').createUpdater({
   version: app.getVersion(),
@@ -732,23 +732,12 @@ if (!single) {
       await plugins.init({
         getRoot: wsPath,
         callTool: (...args) => swarm.call(...args),
+        // Provider ids a plugin's model route may not take, and what to do when the plugins' models change.
+        reservedRoutes: () => [...providers.catalog().map((p) => p.id), 'claude-code', 'codex', 'agy'],
+        modelsChanged: (() => { let timer = null; return () => { clearTimeout(timer); timer = setTimeout(broadcastProviders, 400); }; })(),
         approve: async (info) => {
-          const facts = [];
-          if (info.repository) facts.push(String(info.repository));
-          if (info.version) facts.push('Version ' + info.version + (info.commit ? ' · ' + String(info.commit).slice(0, 7) : ''));
-          if (info.mcp) facts.push('MCP server: runs npx -y ' + info.mcp.package + (info.mcp.version ? '@' + info.mcp.version : '') + (info.mcp.args && info.mcp.args.length ? ' ' + info.mcp.args.join(' ') : ''));
-          const caps = Array.isArray(info.capabilities) ? info.capabilities.filter((c) => c !== 'mcp') : [];
-          if (caps.length) facts.push('Adds: ' + caps.join(', '));
-          if (info.requiresDependencies) facts.push('Installs npm dependencies: ' + Object.keys(info.dependencies || {}).join(', '));
-          const warning = info.mcp
-            ? 'This adds tools from an external MCP server: Zenith runs it with Node/npx on this computer, with your access. Only connect servers you trust.'
-            : 'Plugins run code with access to your computer and may change Zenith’s appearance and agent behaviour. Install only from a source you trust. Dependency lifecycle scripts are not run.';
-          const options = {
-            type: 'warning', title: info.mcp ? 'Connect MCP server?' : 'Install plugin?',
-            message: (info.mcp ? 'Connect ' : 'Trust and install ') + info.name + '?',
-            detail: facts.join('\n') + '\n\n' + warning,
-            buttons: ['Cancel', info.mcp ? 'Connect' : 'Trust & install'], defaultId: 0, cancelId: 0, noLink: true,
-          };
+          const d = require('./plugin-approval.cjs').describe(info);
+          const options = { type: 'warning', title: d.title, message: d.message, detail: d.detail, buttons: ['Cancel', d.confirm], defaultId: 0, cancelId: 0, noLink: true };
           const result = win && !win.isDestroyed() ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
           return result.response === 1;
         },
@@ -765,7 +754,7 @@ if (!single) {
         read: (id, rel) => plugins.readFile(id, rel),
         write: (id, rel, content) => plugins.writeFile(id, rel, content),
         reload: (id) => plugins.reload(id),
-        connectUrl: (url) => plugins.install(url),
+        connectUrl: (url, plugin) => plugins.install(url, { plugin: plugin || '' }),
         connectPackage: (input) => plugins.connectMcp(input),
       });
     } catch (error) {

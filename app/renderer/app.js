@@ -2,13 +2,19 @@
 /* ---------- theme ---------- */
 const root = document.documentElement;
 try { const t = localStorage.getItem('zenith-theme'); if (t === 'light' || t === 'dark') root.dataset.theme = t; } catch (e) {}
-const INK = { ink: '#f4f4f4', mute: '#707070', fg2: '#a6a6a6', fg3: '#707070' };
+// frames the stage is asked for (see "The stage is painted only while ..." below); declared first because the theme code wakes it
+let wakeUntil = 0, kick = null;
+function wake(ms = 300) { const t = performance.now() + ms; if (t > wakeUntil) wakeUntil = t; if (kick) kick(); }
+const INK = { ink: '#f4f4f4', mute: '#707070', fg2: '#a6a6a6', fg3: '#707070', pane: '#101010' };
 function readTheme() {
   const cs = getComputedStyle(root);
+  const pane = cs.getPropertyValue('--pane').trim();
+  if (/^#[0-9a-f]{6}$/i.test(pane)) INK.pane = pane;
   INK.ink = cs.getPropertyValue('--ink').trim() || INK.ink;
   INK.mute = cs.getPropertyValue('--fg-3').trim() || INK.mute;
   INK.fg2 = cs.getPropertyValue('--fg-2').trim() || INK.fg2;
   INK.fg3 = INK.mute;
+  wake();
 }
 readTheme();
 document.getElementById('theme').addEventListener('click', () => {
@@ -120,7 +126,7 @@ const rand = (a, b) => a + Math.random() * (b - a);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // Slash commands in a message read as commands, not as prose.
-const CHAT_CMD = /(^|[\s(>])(\/(?:design-creator|design|goal|loop|plan|compact|new|clear|stop|plugin)\b)/gi;
+const CHAT_CMD = /(^|[\s(>])(\/(?:design-creator|skill-creator|design|goal|loop|plan|compact|new|clear|stop|plugin)\b)/gi;
 const markCmds = html => html.replace(CHAT_CMD, '$1<span class="chat-cmd">$2</span>');
 function bezier(x1, y1, x2, y2) {
   return t => {
@@ -153,7 +159,11 @@ S.main = mkNode({ role: 'main', name: 'Zen', model: 'Zen', r: 8 });
 S.main.x = 0; S.main.y = 0; S.main.a = 1;
 
 const SIM = { alpha: 1, target: 0, decay: 0.0228, keep: 0.6 };
-const reheat = v => { SIM.alpha = Math.max(SIM.alpha, v); };
+/* The stage (the 2D canvas and the WebGL blur over it) is painted only while something on it changes: the force
+   simulation moves, a node fades, the camera glides, the pointer drags or hovers, a new picture is wanted (wake).
+   At rest nothing is painted, apart from one frame a second as a safety net. Painting it every frame, also when
+   nothing moved, kept the GPU busy all the time. */
+const reheat = v => { SIM.alpha = Math.max(SIM.alpha, v); wake(); };
 
 
 const allNodes = () => [S.main, ...S.managers, ...S.sites, ...S.workers];
@@ -217,6 +227,7 @@ function resize() {
   const covered = c.left > r.left && c.left < r.right && c.top < r.bottom && c.bottom > r.top ? r.right - c.left : 0;
   CX = (W - covered) / 2; CY = H / 2;
   cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  wake();
 }
 new ResizeObserver(resize).observe(stage);
 new ResizeObserver(resize).observe(chatPanel);
@@ -233,6 +244,7 @@ const GLB = (() => {
   const FS = `precision highp float;
     uniform sampler2D tex; uniform vec2 res; uniform vec2 dir;
     uniform float x0, x1, maxSigma, fadeMax, last;
+    uniform float wgt[19];
     varying vec2 uv;
     void main(){
       float t = clamp((uv.x * res.x - x0) / (x1 - x0), 0.0, 1.0);
@@ -241,14 +253,13 @@ const GLB = (() => {
       vec4 c;
       if (sigma < 0.35) { c = texture2D(tex, uv); }
       else {
-        vec4 acc = vec4(0.0); float ws = 0.0;
-        float stp = sigma / 6.0;
-        for (int i = -18; i <= 18; i++) {
-          float o = float(i) * stp;
-          float w = exp(-0.5 * o * o / (sigma * sigma));
-          acc += texture2D(tex, uv + dir * o / res) * w; ws += w;
+        vec4 acc = texture2D(tex, uv) * wgt[0];
+        vec2 d = dir * (sigma / 6.0) / res;
+        for (int i = 1; i <= 18; i++) {
+          vec2 o = d * float(i);
+          acc += (texture2D(tex, uv + o) + texture2D(tex, uv - o)) * wgt[i];
         }
-        c = acc / ws;
+        c = acc;
       }
       if (last > 0.5) c *= 1.0 - r * fadeMax;
       gl_FragColor = c;
@@ -261,6 +272,12 @@ const GLB = (() => {
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
   const loc = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
   const U = {}; ['tex', 'res', 'dir', 'x0', 'x1', 'maxSigma', 'fadeMax', 'last'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
+  {   // the Gaussian over 37 taps (-18..18, sigma / 6 apart), normalised: tap 0 once, the others for both sides
+    const w = [], tot = []; let sum = 0;
+    for (let i = 0; i <= 18; i++) { w[i] = Math.exp(-0.5 * (i / 6) * (i / 6)); sum += i === 0 ? w[i] : 2 * w[i]; }
+    for (let i = 0; i <= 18; i++) tot[i] = w[i] / sum;
+    gl.uniform1fv(gl.getUniformLocation(prog, 'wgt'), new Float32Array(tot));
+  }
   const mkTex = () => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); return t; };
@@ -274,6 +291,8 @@ const GLB = (() => {
       if (cv.width === 0 || cv.height === 0) return;
       if (w !== cv.width || h !== cv.height) {
         w = glc.width = cv.width; h = glc.height = cv.height;
+        gl.bindTexture(gl.TEXTURE_2D, src);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
         gl.bindTexture(gl.TEXTURE_2D, mid);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
         gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
@@ -290,7 +309,7 @@ const GLB = (() => {
       gl.viewport(0, 0, w, h);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, src);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, cv);
       // pass 1: horizontal into the offscreen texture
       gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
       gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
@@ -356,6 +375,21 @@ function neighbours(n) {
 const LABEL = n => n.role === 'site' ? n.path.split('/').pop() : n.name;
 const smooth = (a, b, v) => clamp((v - a) / (b - a), 0, 1);
 
+/* Which model an agent runs on and at what effort. Managers and workers: what the swarm reports (it follows the
+   agent when Zenith moves it to another model). The lead: what its message was sent with while it works, the
+   prompt bar's choice while it waits. */
+let mainRun = null;   // { model, effort } of the message being answered
+function runOf(n) {
+  if (n.role === 'main') {
+    if (mainRun && current) return mainRun;
+    const m = PB.model();
+    return m ? { model: m.name || m.id || '', effort: PB.effort() || '' } : { model: '', effort: '' };
+  }
+  const a = n.agent;
+  return { model: (a && a.model) || (typeof n.model === 'string' ? n.model : ''), effort: (a && a.effort) || '' };
+}
+const clip = (t, max) => t.length > max ? t.slice(0, max - 1) + '…' : t;
+
 /* retraction windows (seconds after an agent finishes) */
 const RETRACT = { ws: [0, 0.28], mw: [0.12, 0.62], workerEnd: 0.7, ms: [0, 0.32], mm: [0.2, 0.78], managerEnd: 0.85 };
 function retractAt(n, [t0, t1]) {
@@ -364,8 +398,10 @@ function retractAt(n, [t0, t1]) {
 }
 
 function draw(dt) {
+  let moving = false;   // true while a node, a highlight or the camera has not arrived yet: the next frame is wanted
   const ck = 1 - Math.exp(-dt * 14);
   cam.x += (camT.x - cam.x) * ck; cam.y += (camT.y - cam.y) * ck; cam.k += (camT.k - cam.k) * ck;
+  if (Math.abs(camT.x - cam.x) > 0.05 || Math.abs(camT.y - cam.y) > 0.05 || Math.abs(camT.k - cam.k) > 0.0004) moving = true;
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, cv.width, cv.height);
@@ -375,7 +411,11 @@ function draw(dt) {
   const lit = focus ? neighbours(focus) : null;
   const hk = 1 - Math.exp(-dt * 10);
   const N = allNodes();
-  for (const n of N) n.h += ((lit ? (lit.has(n) ? 1 : 0.15) : 1) - n.h) * hk;
+  for (const n of N) {
+    const goal = lit ? (lit.has(n) ? 1 : 0.15) : 1;
+    n.h += (goal - n.h) * hk;
+    if (Math.abs(goal - n.h) > 0.004 || n.out || Math.abs(1 - n.a) > 0.004) moving = true;
+  }
 
   // links
   ctx.lineWidth = 1 / cam.k;
@@ -408,25 +448,72 @@ function draw(dt) {
   const k = cam.k, fs = 10.5 / Math.pow(k, 0.65);
   ctx.font = `400 ${fs.toFixed(2)}px "DM Sans", "Segoe UI", sans-serif`;
   ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  const shown = new Map();   // node -> how far its name is shown (0..1): the model line sits under it
+  const taken = [];          // text already on the canvas: a model name that would land on it moves down a line
+  const meets = (x0, y0, x1, y1) => taken.some(b => x0 < b[2] && x1 > b[0] && y0 < b[3] && y1 > b[1]);
   for (const n of N) {
     const isSel = selected === n || (n.role === 'site' && selectedPath === n.path);
     let la = n.role === 'main' ? 1 : n.role === 'manager' ? smooth(0.75, 1.05, k) : n.role === 'site' ? smooth(1.3, 1.7, k) : 0;
     if (lit && lit.has(n)) la = 1;
     if (isSel) la = 1;
+    shown.set(n, la);
     la *= n.a * (lit && !lit.has(n) ? 0.15 : 1);
     if (la < 0.02) continue;
     ctx.fillStyle = rgba(n === focus || isSel ? INK.ink : INK.fg2, la);
     ctx.fillText(LABEL(n), n.x, n.y + n.r + 4 / k);
+    if (la > 0.3) { const w = ctx.measureText(LABEL(n)).width / 2, y0 = n.y + n.r + 4 / k; taken.push([n.x - w, y0, n.x + w, y0 + fs * 1.2]); }
   }
+  // under every agent's dot, small: the model it runs on (under its name where the name is showing)
+  const mfs = fs * 0.8, zoomIn = smooth(0.3, 0.6, k);
+  ctx.font = `400 ${mfs.toFixed(2)}px "DM Sans", "Segoe UI", sans-serif`;
+  for (const n of N) {
+    if (n.role === 'site') continue;
+    const a = n.a * zoomIn * (lit && !lit.has(n) ? 0.15 : 1);
+    if (a < 0.02) continue;
+    const model = runOf(n).model;
+    if (!model || model === n.name) continue;   // the lead's own label already is its model
+    const isSel = selected === n;
+    const text = clip(model, 22), x = n.x;
+    let y = n.y + n.r + 4 / k + fs * 1.25 * shown.get(n);
+    const half = ctx.measureText(text).width / 2, h = mfs * 1.2;
+    // where it would sit on something else: one line lower, above the dot, two lines lower; failing all, it stays under the dot
+    if (meets(x - half, y, x + half, y + h)) {
+      const above = n.y - n.r - 4 / k - h;
+      const spots = [y + mfs * 1.3, above, y + mfs * 2.6];
+      const free = spots.find(s => !meets(x - half, s, x + half, s + h));
+      if (free !== undefined) y = free;
+    }
+    taken.push([x - half, y, x + half, y + h]);
+    ctx.strokeStyle = rgba(INK.pane, a * 0.85);   // a halo in the pane colour, so names that still meet stay readable
+    ctx.lineWidth = 3 / k; ctx.lineJoin = 'round';
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = rgba(n === focus || isSel ? INK.fg2 : INK.fg3, a);
+    ctx.fillText(text, x, y);
+  }
+  return moving;
 }
 
+let lastDraw = 0, stageMoving = true, wasBrain = false, nap = 0;
+// While nothing moves the loop sleeps on a timer (a frame a second is still painted); wake() cuts the nap short.
+kick = () => { if (nap) { clearTimeout(nap); nap = 0; requestAnimationFrame(frame); } };
+document.addEventListener('zenith-wake', () => wake(1000));
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   if (!paused) update(dt);
-  if (window.BrainGraph && window.BrainGraph.active()) window.BrainGraph.frame(ctx, { cv, W, H, DPR, CX, CY, dt });
-  else draw(dt);
-  if (GLB) GLB.render();
-  requestAnimationFrame(frame);
+  const brain = Boolean(window.BrainGraph && window.BrainGraph.active());
+  // every frame while the user drags, a fade or the camera is on the way, or something asked for one; half the frames
+  // while the simulation only drifts (agents at work); one a second otherwise. The Brain graph at rest: ten a second.
+  const brainCalm = brain && window.BrainGraph.calm() && now >= wakeUntil;
+  const full = brain !== wasBrain || (brain ? !brainCalm : (drag || pan || stageMoving || now < wakeUntil));
+  if (full || now - lastDraw >= (brain ? 100 : SIM.alpha > 0.004 ? 30 : 1000)) {
+    lastDraw = now; wasBrain = brain;
+    if (brain) { window.BrainGraph.frame(ctx, { cv, W, H, DPR, CX, CY, dt }); stageMoving = true; }
+    else stageMoving = draw(dt);
+    if (GLB) GLB.render();
+  }
+  const rest = brain ? brainCalm : !drag && !pan && !stageMoving && now >= wakeUntil && SIM.alpha <= 0.004 && !S.workers.length && !S.managers.length;
+  if (rest) nap = setTimeout(() => { nap = 0; requestAnimationFrame(frame); }, brain ? 100 : 1000);
+  else requestAnimationFrame(frame);
 }
 
 /* ---------- picking, drag, pan, zoom ---------- */
@@ -442,6 +529,7 @@ function hit(px, py) {
   return best;
 }
 function select(n) {
+  wake();
   selected = n;
   selectedPath = n && n.role === 'site' ? n.path : null;
   BM.setActive(n && n.role !== 'site' ? n.name : null);
@@ -466,9 +554,12 @@ cv.addEventListener('pointermove', e => {
   if (pan) {
     if (Math.hypot(px - pan.sx, py - pan.sy) > 3) pan.moved = true;
     camT.x = cam.x = pan.cx + (px - pan.sx); camT.y = cam.y = pan.cy + (py - pan.sy);
+    wake(100);
     return;
   }
+  const was = hover;
   hover = hit(px, py);
+  if (hover !== was) wake(250);
   cv.style.cursor = hover ? 'pointer' : 'default';
 });
 function endPointer() {
@@ -484,15 +575,17 @@ function endPointer() {
 }
 cv.addEventListener('pointerup', endPointer);
 cv.addEventListener('pointercancel', endPointer);
-cv.addEventListener('pointerleave', () => { if (!drag && !pan) hover = null; });
+cv.addEventListener('pointerleave', () => { if (!drag && !pan) { hover = null; wake(250); } });
 cv.addEventListener('wheel', e => {
   e.preventDefault();
   const [px, py] = local(e);
   const nk = clamp(camT.k * Math.exp(-e.deltaY * 0.0016), 0.3, 4);
   const wx = (px - CX - camT.x) / camT.k, wy = (py - CY - camT.y) / camT.k;
   camT.x = px - CX - wx * nk; camT.y = py - CY - wy * nk; camT.k = nk;
+  wake();
 }, { passive: false });
-cv.addEventListener('dblclick', () => { camT.x = 0; camT.y = 0; camT.k = 1; });
+for (const type of ['pointermove', 'pointerdown', 'wheel']) cv.addEventListener(type, () => { if (window.BrainGraph && window.BrainGraph.active()) wake(900); }, { passive: true });
+cv.addEventListener('dblclick', () => { camT.x = 0; camT.y = 0; camT.k = 1; wake(); });
 
 /* ---------- counts ---------- */
 const countN = document.getElementById('countN');
@@ -509,7 +602,7 @@ function renderCounts() {
    ===================================================================== */
 const BM = (() => {
   const nav = document.getElementById('bm');
-  const MARK = 16, ROW = 28, TRUNK = 10, RADIUS = 7, END = 22;
+  const MARK = 16, ROW = 38, TRUNK = 10, RADIUS = 7, END = 22;   // ROW matches --bm-row: a name line and, under it, the model line
   const LEAVE_ROW = 420, LEAVE_SEC = 520, FLOW = 70, HOLD = 260;
   const closed = new Set();
   const secs = new Map();            // manager name -> { m, el, head, tag, tree, rows: Map(worker name -> row) }
@@ -529,7 +622,7 @@ const BM = (() => {
     nav.appendChild(marker);
     rootWrap = document.createElement('div');
     rootWrap.className = 'bm-root-wrap';
-    rootWrap.innerHTML = '<div class="bm-root-in"><button type="button" class="bm-root"><span class="lbl"></span></button></div>';
+    rootWrap.innerHTML = '<div class="bm-root-in"><button type="button" class="bm-root"><span class="lbl"></span><span class="mdl"></span></button></div>';
     rootEl = rootWrap.querySelector('.bm-root');
     rootEl.addEventListener('click', () => select(selected === S.main ? null : S.main));
     nav.appendChild(rootWrap);
@@ -544,7 +637,7 @@ const BM = (() => {
     el.dataset.key = m.name;
     if (isOpen(m.name)) el.dataset.open = '';
     if (!instant) el.dataset.enter = '';
-    el.innerHTML = '<div class="bm-sec-in"><button type="button" class="bm-head" aria-expanded="' + isOpen(m.name) + '"><span class="hl"></span><span class="tag"></span></button>' +
+    el.innerHTML = '<div class="bm-sec-in"><button type="button" class="bm-head" aria-expanded="' + isOpen(m.name) + '"><span class="hl"></span><span class="tag"></span><span class="mdl"></span></button>' +
       '<div class="bm-body"><div class="bm-fold"><div class="bm-tree"></div></div></div></div>';
     el.querySelector('.hl').textContent = m.name;
     const sec = { m, el, head: el.querySelector('.bm-head'), tag: el.querySelector('.tag'), tree: el.querySelector('.bm-tree'), rows: new Map(), leaving: false };
@@ -571,7 +664,7 @@ const BM = (() => {
     row.dataset.key = w.name;
     if (!instant) { row.dataset.enter = ''; row.style.animationDelay = delay + 'ms'; }
     row.innerHTML = '<div class="bm-row-in"><button type="button" class="bm-item" tabindex="-1">' + BRANCH +
-      '<span class="lbl"></span><span class="act"></span></button></div>';
+      '<span class="lbl"></span><span class="act"></span><span class="mdl"></span></button></div>';
     row.querySelector('.lbl').textContent = w.name;
     if (!instant) row.addEventListener('animationend', () => { row.removeAttribute('data-enter'); row.style.animationDelay = ''; }, { once: true });
     return row;
@@ -715,11 +808,19 @@ const BM = (() => {
     el.dataset.v = v;
     html ? el.innerHTML = v : el.textContent = v;
   }
+  // the small line under an agent's name: its model and the effort it runs at
+  // (the lead is already named after its model, so for it the line is only the effort)
+  const runLine = n => {
+    const r = runOf(n);
+    const model = r.model && r.model !== n.name ? '<span class="m">' + esc(r.model) + '</span>' : '';
+    return model + (r.model && r.effort ? '<span class="e">' + esc(r.effort) + '</span>' : '');
+  };
   function status() {
-    if (rootEl) setText(rootEl.querySelector('.lbl'), S.main.name);
+    if (rootEl) { setText(rootEl.querySelector('.lbl'), S.main.name); setText(rootEl.querySelector('.mdl'), runLine(S.main), true); }
     const MARKS = { done: '✓', stopped: '–', failed: '!', blocked: '!' };
     for (const sec of secs.values()) {
       const m = sec.m, done = m.state !== 'active';
+      setText(sec.head.querySelector('.mdl'), runLine(m), true);
       // manager tag: finished workers / all workers, or how it ended
       const kids = swarmList.filter(a => a.parent === m.agentId);
       const end = m.agent && m.agent.status !== 'working' ? MARKS[m.agent.status] || '✓' : '';
@@ -734,6 +835,7 @@ const BM = (() => {
         it.classList.toggle('done', !working);
         const act = working ? esc((w.agent && w.agent.activity) || '') : '';
         setText(row.querySelector('.act'), working ? '<span class="f">' + act + '</span><i></i>' : MARKS[st] || '✓', true);
+        if (w) setText(row.querySelector('.mdl'), runLine(w), true);
       }
     }
   }
@@ -744,7 +846,9 @@ const BM = (() => {
     if (!isOpen(key)) toggle(key);
   }
 
-  return { build, refresh, setActive, openFor };
+  // something of the tree is on screen or on its way out
+  const live = () => secs.size > 0 || Boolean(rootWrap && !rootWrap.hasAttribute('data-leave'));
+  return { build, refresh, setActive, openFor, live };
 })();
 
 /* =====================================================================
@@ -859,6 +963,20 @@ function designCreatorPrompt(idea) {
   ].join('\n');
 }
 
+// /skill-creator: one agent's job. The method is the built-in skill-creator skill, so the prompt stays short.
+function skillCreatorPrompt(idea) {
+  return [
+    'Make a Zenith skill and save it, so every agent can use it.',
+    idea ? 'What it is for: ' + idea : 'Nothing was named: take the working method from this conversation (steps that worked, corrections I made, formats I asked for) and make a skill of it. If there is none, ask me in one line what the skill is for.',
+    '',
+    '1. skill_get with id "skill-creator" for the method; skill_get without an id for the skills that exist, so you extend one instead of duplicating it.',
+    '2. Write it by that method: compact, only what changes what an agent does.',
+    '3. Call skill_save. If it returns an error, fix what it names and call it again.',
+    '4. Answer in one line: the id, what it is for, and how it is used.',
+    'This is not a build job: do it yourself in this turn, with no team.',
+  ].join('\n');
+}
+
 // A file of the project (an attachment, a picture) as an address the window may load.
 const fileUrl = (p) => 'zenith://local/?p=' + encodeURIComponent(p);
 const PB = (() => {  const host = document.getElementById('pb');
@@ -879,6 +997,7 @@ const PB = (() => {  const host = document.getElementById('pb');
     { key: 'goal', name: '/goal' }, { key: 'loop', name: '/loop' }, { key: 'plan', name: '/plan' },
     { key: 'compact', name: '/compact' }, { key: 'new', name: '/new' }, { key: 'stop', name: '/stop' },
     { key: 'plugin', name: '/plugin' }, { key: 'design', name: '/design' }, { key: 'design-creator', name: '/design-creator' },
+    { key: 'skill-creator', name: '/skill-creator' },
   ];
   // Installed plugins for the /plugin picker: fetched from the main window's bridge, refreshed on change.
   let pluginRows = null, pluginLoading = false;
@@ -1688,13 +1807,17 @@ function chatFinish(c) {
 }
 function chatReveal(c) {
   if (c.raf) return;
+  let frames = 0;
   const step = () => {
     if (c !== current) return;
     const s = c.seg;
     const gap = s ? s.text.length - s.shown : 0;
     if (gap <= 0) { c.raf = 0; if (c.finished) chatFinish(c); return; }
+    // The Markdown is parsed and laid out again each time it is shown (3 to 5 ms for a long answer): every other frame, with
+    // twice the text, types at the same speed for half the work.
+    if (frames++ & 1) { c.raf = requestAnimationFrame(step); return; }
     // Long answers skip the typewriter: re-rendering a wall of Markdown per frame costs more than it shows.
-    s.shown += gap > 2400 ? gap : Math.max(2, Math.ceil(gap / 10));
+    s.shown += gap > 2400 ? gap : Math.max(4, Math.ceil(gap / 5));
     renderMD(s.el, s.text.slice(0, s.shown));
     scroll();
     c.raf = requestAnimationFrame(step);
@@ -2014,7 +2137,7 @@ const modelOf = m => ({ group: m.group, provider: m.provider, id: m.id, name: m.
 // Chat commands: /goal, /loop, /plan, /compact, /new, /stop. Anything else goes to the model as typed.
 async function handleSend(text, meta) {
   if (!text) return;
-  const cmd = /^\/(goal|loop|plan|compact|new|clear|stop|plugin|design-creator|design)(?:\s+([\s\S]*))?$/i.exec(text.trim());
+  const cmd = /^\/(goal|loop|plan|compact|new|clear|stop|plugin|design-creator|skill-creator|design)(?:\s+([\s\S]*))?$/i.exec(text.trim());
   if (!cmd) return ask(text, meta, {});
   const name = cmd[1].toLowerCase(), arg = (cmd[2] || '').trim();
   if (name === 'stop') { Loop.stop(true); stopChat(); return; }
@@ -2051,6 +2174,10 @@ async function handleSend(text, meta) {
     ask(designCreatorPrompt(arg), meta, {}, text);
     return;
   }
+  if (name === 'skill-creator') {
+    ask(skillCreatorPrompt(arg), meta, {}, text);
+    return;
+  }
   if (name === 'design') {
     if (!arg) { PB.setDraft('/design '); return; }
     const hit = resolveDesign(arg, await designList());
@@ -2076,6 +2203,8 @@ async function ask(text, meta, extra, shown) {
   PB.setBusy(true);
   const c = { id: newId(), el: null, seg: null, text: '', raf: 0, finished: false, thought: thoughtLine(), todo: null, delivered: new Set() };
   current = c;
+  mainRun = { model: meta.model.name || meta.model.id || '', effort: meta.effort || PB.effort() || '' };
+  BM.refresh(); wake(1000);
   try {
     await shell.chat.send({ id: c.id, model: modelOf(meta.model), messages: history.slice(), session, access: accessMode(), effort: meta.effort || PB.effort(), work: WorkMode.get(), brain: BrainMode.get(), ...extra });
   } catch (e) {
@@ -2385,7 +2514,13 @@ function seed() {
 BM.build();
 seed();
 renderCounts();
-setInterval(() => { renderCounts(); BM.refresh(); }, 400);
+let stageSig = '';
+(function uiTick() {
+  renderCounts(); BM.refresh();
+  const sig = allNodes().map(n => n.name + '|' + runOf(n).model).join(';');
+  if (sig !== stageSig) { stageSig = sig; wake(); }
+  setTimeout(uiTick, S.managers.length || S.workers.length || current || BM.live() ? 400 : 1200);
+})();
 requestAnimationFrame(t => { last = t; frame(t); });
 PB.focus();
 Drafts.restore();

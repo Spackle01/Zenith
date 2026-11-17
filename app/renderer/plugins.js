@@ -13,6 +13,7 @@
   const listEl = document.getElementById('plList');
   const emptyEl = document.getElementById('plEmpty');
   const mcpBtn = document.getElementById('plMcp');
+  const chooseEl = document.getElementById('plChoose');
 
   const REMOVE_ICON = '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 2.5l5 5M7.5 2.5l-5 5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>';
 
@@ -52,6 +53,8 @@
       error: text(o.error),
       enabled: Boolean(o.enabled),
       capabilities: Array.isArray(o.capabilities) ? o.capabilities.map(text) : [],
+      kind: text(o.kind),
+      notes: Array.isArray(o.notes) ? o.notes.map(text).filter(Boolean) : [],
     };
   }
 
@@ -133,8 +136,10 @@
     r.ver.textContent = item.version ? (/^v/i.test(item.version) ? item.version : 'v' + item.version) : '';
     r.ver.hidden = !item.version;
     const isMcp = item.capabilities.includes('mcp');
-    r.tag.textContent = isMcp ? 'MCP' : '';
-    r.tag.hidden = !isMcp;
+    const label = isMcp ? 'MCP' : item.capabilities.includes('provider') ? 'Models' : item.kind === 'claude' ? 'Claude' : item.kind === 'skill' ? 'Skill' : '';
+    r.tag.textContent = label;
+    r.tag.hidden = !label;
+    r.row.title = item.notes.length ? item.notes.join('\n') : '';
 
     const stateText = item.status || (item.error ? 'Error' : item.enabled ? 'Enabled' : 'Disabled');
     r.state.textContent = stateText;
@@ -212,6 +217,29 @@
     else installBtn.removeAttribute('aria-busy');
   }
 
+  // A marketplace names several plugins: they are listed under the field and one is installed on a click.
+  function hideChoices() { chooseEl.hidden = true; chooseEl.textContent = ''; }
+  function showChoices(url, list) {
+    chooseEl.textContent = '';
+    for (const p of list) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'pl-pick';
+      b.disabled = !p.ok;
+      const n = document.createElement('span');
+      n.className = 'pl-pick-name';
+      n.textContent = text(p.name);
+      const d = document.createElement('span');
+      d.className = 'pl-pick-desc';
+      d.textContent = p.ok ? text(p.description) : text(p.why) || 'Cannot be installed here';
+      d.title = d.textContent;
+      b.append(n, d);
+      b.addEventListener('click', () => doInstall(url, text(p.name)));
+      chooseEl.append(b);
+    }
+    chooseEl.hidden = list.length === 0;
+  }
+
   async function onInstall(e) {
     if (e) e.preventDefault();
     if (!open || installing || !bridge) return;
@@ -222,22 +250,33 @@
       setStatus('Enter a GitHub link', 'error');
       return;
     }
-    const typed = input.value;
     input.removeAttribute('aria-invalid');
+    hideChoices();
+    await doInstall(url, '');
+  }
+
+  async function doInstall(url, plugin) {
+    if (installing || !bridge) return;
+    const typed = input.value;
     setInstalling(true);
     setStatus('Installing', 'progress');
 
     let res = null;
-    try { res = await bridge.install(url); }
+    try { res = await bridge.install(url, plugin); }
     catch (err) { res = { ok: false, error: errText(err, 'Install failed') }; }
 
     const ok = Boolean(res && res.ok);
     setInstalling(false);
     if (ok) {
+      hideChoices();
       if (input.value === typed) input.value = '';
       setStatus('');
       await refresh();
+    } else if (res && Array.isArray(res.choose) && res.choose.length) {
+      showChoices(url, res.choose.map(p => ({ name: text(p && p.name), description: text(p && p.description), ok: Boolean(p && p.ok), why: text(p && p.why) })).filter(p => p.name));
+      setStatus('Choose a plugin', '');
     } else if (res && res.record && res.record.id) {
+      hideChoices();
       await refresh();
       setStatus('');
     } else {
@@ -327,6 +366,7 @@
   form.addEventListener('submit', onInstall);
   input.addEventListener('input', () => {
     input.removeAttribute('aria-invalid');
+    hideChoices();
     if (statusEl.dataset.kind === 'error') setStatus('');
   });
   document.addEventListener('keydown', e => {

@@ -97,9 +97,9 @@ const TEAM_WAIT = {
   params: S.obj({ for: S.str('The id (e.g. "m2") or exact name of the teammate.'), timeout: S.int('Seconds, default 300.', { minimum: 5, maximum: 900 }) }, ['for']),
 };
 
-const LEVEL = S.str('How much intelligence the work needs. Leave it out to take the preset\'s.', { enum: ['low', 'medium', 'high'] });
+const LEVEL = S.str('How much intelligence the work needs. Leave it out to take the preset\'s. Zenith picks a model one level above what is set here (medium gets a high-level model); never name a lower level to save usage.', { enum: ['low', 'medium', 'high'] });
 const MODEL = S.str('The key (e.g. "claude-code/sonnet") of the model that suits this work best. Leave it out and Zenith takes the least busy model of the level, which spreads the work over models and providers.');
-const EFFORT = S.str('How hard the model thinks; more is slower. Leave it out for the standard.', { enum: ['low', 'medium', 'high', 'xhigh', 'max'] });
+const EFFORT = S.str('How hard the model thinks. Leave it out: Zenith already runs every agent one step above the standard (medium becomes high, low becomes medium). Name xhigh or max only for a piece that is really hard, and never a lower effort to save time.', { enum: ['low', 'medium', 'high', 'xhigh', 'max'] });
 const DONE_WHEN = S.arr(S.str('One check.'), '1 to 4 checks that must hold when the work is done: each one something that can be run, opened or read (e.g. "index.html opens without console errors", "content/research.md names a source for every fact"). Not a wish like "good quality".');
 const FILES = (who) => S.arr(S.str('A path relative to the workspace; a folder covers everything in it.'), 'The files or folders this ' + who + ' owns. While it works nobody else can change them.');
 
@@ -227,9 +227,9 @@ function subagentSubtools(role) {
     files: FILES('worker'),
     skills: S.arr(S.str('A skill id.'), 'The skills this worker gets with its brief (ids from your skill list). Leave it out to pass on your standard set.'),
     needs: S.arr(S.str('An id or name of someone on the team.'), 'Agents whose finished results this worker must have before it starts (e.g. the Research and Design managers). Zenith starts it the moment they are done and hands it their results. Leave it out when it can start now.'),
-    level: S.str('How much intelligence the piece needs: low for simple, well-specified pieces, medium for normal work, high for the hardest. Default medium.', { enum: ['low', 'medium', 'high'] }),
+    level: S.str('How much intelligence the piece needs: low for simple, well-specified pieces, medium for normal work, high for the hardest. Default medium. Zenith picks a model one level above what is set here, so leave it out unless the piece is the hardest.', { enum: ['low', 'medium', 'high'] }),
     model: MODEL, effort: EFFORT,
-    decision: S.bool('Give this worker the decision model (decision_ask) for its piece. On by default; pass false for a piece that is pure building, writing or exploration. It writes no text and costs a fraction of a model turn.'),
+    decision: S.bool('Give this worker the decision model (decision_ask) for its piece. On by default; pass false for a piece that is pure building, writing or exploration. It writes no text.'),
   }, ['name', 'task', 'done_when']);
   return [
     { name: 'spawn', description: lead

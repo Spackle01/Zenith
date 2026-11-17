@@ -1,7 +1,7 @@
 ---
 id: motion
 title: Motion
-use: A few well-timed movements instead of everything moving
+use: Motion in pages and apps, not films: a few well-timed movements instead of everything moving
 sources: pbakaus/impeccable (Apache-2.0); vercel-labs/web-interface-guidelines; zarazhangrui/frontend-slides (MIT)
 ---
 "Dynamic" means the piece responds and has rhythm, not that everything moves.

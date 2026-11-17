@@ -10,9 +10,11 @@
   // The veils are siblings placed over the list, so a list that redraws its rows does not lose them.
 
   const SELECTOR = '.log, .files-scroll, .ds-list, .pl-list, .bt, .hist, .nw-doc, .st, .sa-pane, .mg, .tab-panel';
-  // px of blur at the very edge, one per strip: many thin steps that overlap into one smooth ramp, and a small
-  // maximum (the content has faded out well before it gets there, see styles.css)
-  const BLUR = [0.12, 0.25, 0.45, 0.7, 1.0, 1.4, 1.8, 2.3, 2.8, 3.3, 3.8, 4.2];
+  // px of blur at the very edge, one per strip: steps that overlap into one smooth ramp, and a small maximum (the content
+  // has faded out well before it gets there, see styles.css). Every strip is a backdrop blur that the GPU redoes each time
+  // anything behind it changes (a streaming answer, a scroll): twelve of them per list took half a core of the GPU in a
+  // long chat, three look the same to the eye at a quarter of the cost.
+  const BLUR = [0.9, 2.5, 4.2];
   const ZONE = 48;                                              // px of the list the effect covers at most
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
   const state = new Map();

@@ -61,6 +61,10 @@ A decision provider (`typesafe`) has no chat endpoint: its key is verified again
 TypeSafe's own listing and its models never appear in the model picker
 (`catalog.cjs` skips `kind === 'decision'`).
 
+## Providers from plugins
+
+A DeepSeek Harness plugin can register a model provider of its own (an adapter on the `llm` service). Its models appear in the model picker and in Subagent use next to the built-in ones, under the provider's name, and run through the plugin's code. It needs no key here (the plugin decides how it reaches its models). How that works, and what was tried, is in [plugins.md](plugins.md).
+
 ## Adding a provider
 
 One line in the `CHAT` table of `app/providers.cjs`:

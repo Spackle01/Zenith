@@ -119,4 +119,31 @@ function agentService(register) {
   };
 }
 
-module.exports = { ensureHostModules, makeLogger, agentService, COMPAT_VERSION };
+// The Cordis context pieces a dsh plugin reaches for besides agents and tools: the llm service (when the host
+// provides one), get() for an optional service, inject() that runs its callback once the services exist, and
+// the fiber it runs in. A service Zenith does not have is absent, never faked: get() answers undefined and an
+// inject() callback never runs, which is how a dsh plugin is written to degrade (its account channels, its web
+// dashboard). `missing` reports the names so the plugin's entry can say so.
+function makeServices({ id, name, llm, onDispose, missing }) {
+  const have = { llm: llm ? llm.api : undefined };
+  if (llm && typeof onDispose === 'function') onDispose(() => llm.dispose());
+  const asNames = (deps) => {
+    if (Array.isArray(deps)) return deps.map(String);
+    if (deps && typeof deps === 'object') return [...(Array.isArray(deps.required) ? deps.required : []), ...Object.keys(deps).filter((k) => k !== 'required' && k !== 'optional' && deps[k])].map(String);
+    return deps == null ? [] : [String(deps)];
+  };
+  return {
+    llm: llm ? llm.api : undefined,
+    fiber: Object.freeze({ entry: Object.freeze({ options: Object.freeze({ id: name || id }) }) }),
+    get(service) { return have[String(service)]; },
+    inject(deps, callback) {
+      const names = asNames(deps);
+      const absent = names.filter((n) => have[n] === undefined);
+      if (typeof callback !== 'function') return;
+      if (absent.length) { try { if (typeof missing === 'function') missing(absent); } catch (e) { /* a note, never a failure */ } return; }
+      callback(this);
+    },
+  };
+}
+
+module.exports = { ensureHostModules, makeLogger, agentService, makeServices, COMPAT_VERSION };

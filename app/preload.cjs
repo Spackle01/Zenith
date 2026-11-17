@@ -164,7 +164,7 @@ contextBridge.exposeInMainWorld('zenith', {
   },
   plugins: {
     list: () => ipcRenderer.invoke('plugins:list'),
-    install: (url) => ipcRenderer.invoke('plugins:install', url),
+    install: (url, plugin) => ipcRenderer.invoke('plugins:install', url, plugin),
     remove: (id) => ipcRenderer.invoke('plugins:remove', id),
     toggle: (id, enabled) => ipcRenderer.invoke('plugins:toggle', id, enabled),
     onChange: (fn) => {

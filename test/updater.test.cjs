@@ -200,6 +200,7 @@ test('start: the first check comes by itself, and stop ends it', async () => {
     u.start();
     await new Promise((r) => setTimeout(r, 250));
     u.stop();
+    await new Promise((r) => setTimeout(r, 80));   // a check already on its way when stop() came still reaches the server
     const hits = fx.hits;
     assert.ok(hits >= 2, 'checked again on its own (' + hits + ')');
     assert.equal(u.state().available, true);

@@ -4,6 +4,8 @@
 // Nothing here is specific to rea; any server that speaks the protocol can be driven.
 
 const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const PROTOCOL_VERSION = '2025-06-18';
 const MAX_LINE = 4 * 1024 * 1024;
@@ -17,6 +19,32 @@ function killTree(child) {
       child.kill('SIGTERM');
     }
   } catch (e) { /* best effort */ }
+}
+
+// On Windows a command such as npx or a globally installed program is usually a .cmd shim, which cannot be
+// spawned directly (Node refuses .cmd/.bat without a shell). It is run through cmd.exe with every argument
+// quoted; an argument cmd.exe cannot carry safely is refused instead of being passed through.
+function findOnPath(command, env) {
+  const exts = String(env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
+  const dirs = /[\\/]/.test(command) ? [''] : String(env.PATH || env.Path || '').split(path.delimiter).filter(Boolean);
+  const names = path.extname(command) ? [command] : [...exts.map((e) => command + e), command];
+  for (const dir of dirs) {
+    for (const name of names) {
+      const p = dir ? path.join(dir, name) : path.resolve(name);
+      try { if (fs.statSync(p).isFile()) return p; } catch (e) { /* next */ }
+    }
+  }
+  return null;
+}
+function resolveCommand(command, args, env) {
+  if (process.platform !== 'win32') return { command, args, verbatim: false };
+  const found = findOnPath(command, env);
+  if (!found) return { command, args, verbatim: false };
+  if (!/\.(?:cmd|bat)$/i.test(found)) return { command: found, args, verbatim: false };
+  const bad = [found, ...args].find((a) => /["%\r\n]/.test(String(a)));
+  if (bad !== undefined) throw new Error('"' + command + '" is a .cmd program and an argument has characters (quotes or %) that cannot be passed to it safely.');
+  const quoted = [found, ...args].map((a) => '"' + String(a) + '"').join(' ');
+  return { command: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', '"' + quoted + '"'], verbatim: true };
 }
 
 class McpClient {
@@ -41,12 +69,17 @@ class McpClient {
   start(timeoutMs = 30000) {
     if (this.child) return Promise.resolve(this);
     return new Promise((resolve, reject) => {
-      const child = spawn(this.command, this.args, {
-        cwd: this.cwd, env: { ...process.env, ...this.env }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: false,
+      const env = { ...process.env, ...this.env };
+      let run;
+      try { run = resolveCommand(this.command, this.args, env); } catch (e) { reject(new Error('MCP server "' + this.name + '" could not start: ' + e.message)); return; }
+      const child = spawn(run.command, run.args, {
+        cwd: this.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: false, windowsVerbatimArguments: run.verbatim,
       });
       this.child = child;
       const fail = (error) => { if (!this.closed) { this.closed = true; killTree(child); reject(error); } };
-      child.on('error', (e) => fail(new Error('MCP server "' + this.name + '" could not start: ' + e.message)));
+      child.on('error', (e) => fail(new Error('MCP server "' + this.name + '" could not start: ' + (e && e.code === 'ENOENT'
+        ? 'the program "' + this.command + '" was not found on this computer. Install the program that provides it, then turn the plugin off and on again.'
+        : e.message))));
       child.on('exit', (code, signal) => {
         const reason = 'MCP server "' + this.name + '" stopped (' + (signal || 'exit ' + code) + ')' + (this.stderr ? ': ' + this.stderr.slice(-300) : '');
         for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error(reason)); }
@@ -140,4 +173,4 @@ class McpClient {
   }
 }
 
-module.exports = { McpClient, PROTOCOL_VERSION };
+module.exports = { McpClient, PROTOCOL_VERSION, resolveCommand };

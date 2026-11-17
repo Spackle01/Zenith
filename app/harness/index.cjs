@@ -36,6 +36,7 @@ const brainTasks = require('../brain-tasks.cjs');
 const plugins = require('../plugins.cjs');
 const pluginTools = require('./plugin-tools.cjs');
 const designTools = require('./design-tools.cjs');
+const skillTools = require('./skill-tools.cjs');
 const vision = require('../vision.cjs');
 
 const state = { root: null, access: 'turbo', approver: null, sink: () => {}, brain: false, work: 0, brainBase: 0 };
@@ -125,7 +126,7 @@ function defsFor(role, opts = {}) {
   if (opts.plan) {
     let planList = list.filter((d) => READ_ONLY.has(d.name));
     if (state.brain) planList = planList.concat(brainTools.defsFor(false));
-    return planList.concat(images.defs, designTools.lookDefs, plugins.defs({ plan: true }), TODO);
+    return planList.concat(images.defs, designTools.lookDefs, skillTools.readDefs, plugins.defs({ plan: true }), TODO);
   }
   // In Brain mode the todo list is the brain's (brain_task), for every role: one list the whole team shares.
   list = list.concat(shell.defs, view.defs, images.defs, web.defs, plugins.defs(), state.brain ? [] : [TODO]);
@@ -138,6 +139,8 @@ function defsFor(role, opts = {}) {
   // one for the user (/design-creator): a worker builds, it does not invent styles.
   list = list.concat(designTools.readDefs);
   if (role === 'main' || role === 'manager') list = list.concat(designTools.defs.filter((d) => d.name === 'design_save'));
+  // Skills: every agent, the workers and the one-agent mode included, can read the skills and make one (/skill-creator).
+  list = list.concat(skillTools.defs);
   // With Brain mode on and a project open the team talks in the brain (brain_talk), not through the board and messages.
   if (!opts.solo) list = list.concat(declared.forRole(role, { ...opts, brainTalk: state.brain && Boolean(brain.root()) }));
   if (role === 'main' && opts.goal) list.push(GOAL);
@@ -169,6 +172,8 @@ function describe(name, args) {
     case 'decision_ask': return 'Decided ' + (Array.isArray(a.questions) ? a.questions.length : 1) + ' question' + (Array.isArray(a.questions) && a.questions.length === 1 ? '' : 's');
     case 'design_get': return 'Read the design ' + cut(a.name, 40) + (a.section ? ' › ' + cut(a.section, 24) : '');
     case 'design_use': return 'Copied the design ' + cut(a.name, 40) + ' into the workspace';
+    case 'skill_get': return a.id ? 'Read the skill ' + cut(a.id, 40) : 'Listed the skills';
+    case 'skill_save': return 'Saved the skill ' + cut(a.id, 40);
     case 'brain_search': return 'Searched the brain for ' + cut(a.query, 45);
     case 'brain_read': return 'Read ' + (a.brain ? cut(a.brain, 24) + ' › ' : 'brain › ') + rel(a.path);
     case 'brain_write': return 'Wrote ' + (a.brain ? cut(a.brain, 24) + ' › ' : 'brain › ') + rel(a.path);
@@ -226,6 +231,15 @@ async function call(agent, name, args, signal) {
     if (pluginTools.defs.some((d) => d.name === name)) {
       if (agent !== 'main') return { error: 'Only the lead can work on plugins.' };
       return fit(await pluginTools.call(name, args || {}));
+    }
+    if (skillTools.NAMES.has(name)) {
+      // A skill changes how every later agent works: in Ask access the user allows it first, like a shell command.
+      if (name === 'skill_save' && state.access !== 'turbo') {
+        const id = String((args && args.id) || '').slice(0, 40);
+        const approved = state.approver && await state.approver({ agent, command: 'skill_save ' + id, description: 'Save a skill that every agent can use.' });
+        if (!approved) return { error: 'Saving the skill was not allowed.' };
+      }
+      return fit(await skillTools.call(name, args || {}, { brain: state.brain }));
     }
     if (designTools.defs.some((d) => d.name === name)) {
       // Which roles get which come from defsFor: a worker is never offered design_save.

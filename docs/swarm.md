@@ -62,11 +62,89 @@ shape exists.
 - No work-stealing mesh: the `needs` DAG plus the scheduler already keeps idle capacity low for the
   shapes Zenith builds (research → compose, structure → builders), and a mesh is where most swarms lose.
 
+## Specialists that carry a job alone
+
+Two presets are not links in the idea → research → design → composition → kritik line; each owns a whole kind of
+job and has a skill that is the user's own text, kept whole (`app/harness/skills/`, a header added and nothing else):
+
+| Preset | Skill | For | Time, level |
+|---|---|---|---|
+| `motion-designer` (Motion Designer Manager) | `film-in-code`, from "Motion Designer All-in-one" | a film made in code: brief, storyboard, style bible, audio and timing map, scene builders, a critic loop, MP4 | 30 min, high |
+| `research-god` (Research God Manager) | `deep-invention`, from "Research God" | finding out as the job itself: a hard problem, an original design, a comparison, a claim to verify | 12 min, high |
+
+The Research Manager stays the fast fact-finder a build needs (3 min); the Design Manager keeps motion inside pages
+and apps. How they are used:
+
+- The lead reads both in its preset list (the `use` line says when) and in `TEAM`: a film is `motion-designer` from
+  the brief to the MP4 with no research, design or kritik manager beside it (its critics are workers of its own), and
+  finding out as the product is `research-god`, alone or named in the `needs` of the builders who need its result.
+- The preset body says how the skill runs in Zenith, so the skill itself needs no edits: managers run unattended
+  (a ◆ is a checkpoint posted on the board; `autonomy: gated` ends the report at the first ◆ for the lead to show),
+  nobody answers a question (smallest assumption, labelled), critics are fresh workers, the deliverables go to the
+  folder the plan names (`film/` by default) and `docs/investigation.md`. Skills the lead adds from the web-page set
+  (motion, typography, colour) yield to `film-in-code` where they disagree.
+- Seen on the real lead (DeepSeek V4.1 Flash through OpenCode Go, six prompts, the managers stopped as soon as they
+  started): three film prompts (a showreel, a 30 s product film with voice-over, a 5 s logo intro) each got
+  `motion-designer` alone; "research properly ... compare ... tell me which to build" got `research-god` (and a
+  kritik after it); a seahorse deck and a bakery site got the usual idea/research/design/composition/kritik line.
+  Left running for a few minutes on that model, the motion designer checked node and ffmpeg in its first step,
+  wrote `brief.md`, pinned local fonts and wrote `timing.json` before any scene code; research-god posted its problem
+  brief on the board at once, started four workers in one step (capture feasibility, onset windows, benchmarks,
+  library facts) and wrote and ran a latency model itself. Neither ran to the end: a full film or investigation was
+  not produced in these checks.
+- Zenith has no music or voice tool. The motion designer uses the generator the brief names (keys from the
+  environment), builds the sound in code, or delivers silent, and says which; it is told never to report a track, a
+  voice or a loudness that was not made and measured. `ffmpeg` is not part of Zenith: it is checked first and
+  `ffmpeg-static` is installed into the project when it is missing.
+
+## How hard the subagents think, and on what model
+
+Every manager and worker runs **one step above** the effort that was asked for: a preset's `effort` (all of the
+built-in ones say `medium`), what the lead or a manager names in `team_start` / `subagent_spawn`, or `medium` when
+nothing is named. So `medium` becomes `high`, and `low` becomes `medium`. The reason is the one the user gave: held-back
+thinking costs more in a bad result than the extra time costs.
+
+The **model level** is lifted the same way (`catalog.liftLevel()`, in the same place in `app/swarm.cjs`): a part that
+asks for `medium` is given a model of the `high` tier, `low` gets `medium`, and `high` stays. What each tier holds is the
+user's choice in Settings > Subagent use, so with only one model in High, most work lands on that one; to spread it,
+put more models in High. A model the lead names by key is used as named, and a model that fails is still replaced by
+another of its (lifted) level.
+
+**Usage is never weighed by an agent.** The user pays for usage and has said it is theirs to worry about, so no agent
+is given a reason to hold back for it:
+
+- every prompt carries one rule (`QUALITY` in `app/harness/prompts.cjs`: the lead's `TEAM`, the one-agent `SOLO`, and the
+  team rules of every manager and worker): quality of the result is the only priority; never weigh usage, tokens, price or
+  subscriptions in any choice; when unsure take the stronger model, the higher effort and the more thorough check;
+- agents are **not shown** tokens, billing or cost: the lead's progress note and `subagent_status` no longer carry token
+  counts, the model list no longer says "subscription" or "paid per token", the model notes no longer say "cheap", and
+  the old rule to stop a manager "when the cost Zenith reports climbs past what the result is worth" is gone;
+- the tokens are still counted per agent (`usageOf`, the snapshot), for the user's own view of a job.
+
+The user's own note in Settings (for instance "I prefer DeepSeek because it is cheap") is still handed to the lead as
+theirs and takes priority; it is a preference, not a reason for the AI to count.
+
+- The lift is `catalog.lift()` in `app/catalog.cjs`, applied once when the agent is made (`app/swarm.cjs`, in the spec's
+  `want.effort`). The tree on the left and the run log show the lifted value, which is what the model gets.
+- It **stops at `high`** on its own: an effort named above that (`xhigh`, `max`) is kept as named, and nothing is lifted
+  to `xhigh` or `max` by itself. `LIFT_UP_TO` is the one constant to change for a different ceiling.
+- `catalog.effortFor()` still clamps the result to what a model offers (a model with `low, medium` gets `medium`),
+  and a provider that refuses an effort is stepped down by the engine as before.
+- The lead's own effort is the prompt bar's choice and is not lifted.
+- The lead is told that Zenith does this (`TEAM` in `app/harness/prompts.cjs`, and the `effort` and `level` parameters
+  of the tools), so that it leaves both out instead of naming a low one to save time.
+- The time each agent is told it has (`minutes` in the preset, 5 for a worker) and the "finish the essential now"
+  note at one and a half times that are unchanged. A higher effort makes a turn slower, so if agents are cut short
+  by that note, raise the `minutes` of the preset rather than lowering the effort.
+
 ## Tests
 
 `npm test` covers the scheduler in isolation (`test/scheduler.test.cjs`) and the swarm end to end against
 a scripted provider (`test/harness.test.cjs`, section L): board de-duplication and replacement, loop
-notes, check accounting, token accounting and the scheduler's limit.
+notes, check accounting, token accounting and the scheduler's limit. Section A2 starts both specialists and
+checks the role, the whole skill, the time and the lead's routing words. Section A3 checks the effort and level lift
+for presets, named values and workers, that the rule on usage reaches the lead, a manager and a worker, and that no
+agent is shown tokens or billing.
 
 ## Two ways of working: Subagents or one Agent
 
@@ -91,3 +169,17 @@ ownership checks, the lead write guard and the wait loop in that mode. The solo 
 Tests: `test/harness.test.cjs` section N checks that the team tools appear in subagent mode and disappear in
 one-agent mode, that the solo system prompt carries no lead instructions, that the agent writes the file
 itself, and that the next message without the mode runs the team harness again.
+
+## Seeing who runs on what
+
+Every agent shows the model it runs on, in two places, so that the mix of models is visible while the team works:
+
+- **The agent tree on the left** has a small second line under each name: the model and the effort it runs at
+  (`deepseek-v4.1-flash · high`; see "How hard the subagents think"). The lead's line is its effort, because the lead is already named after its model.
+- **The dots in the middle** carry the model's name in small type under the dot, for the lead's managers and
+  workers alike (the lead's label already is its model). A name that would land on another label moves one
+  line down, or above its dot; hovering an agent still brings its own name and its neighbours' up.
+
+What is shown is what the swarm reports, so it follows an agent that Zenith moves to another model after a
+failure (see `a.model` in `snapshot()` in `app/swarm.cjs`). The lead shows what its message was sent with while it
+works, and the prompt bar's choice while it waits. The renderer side is `runOf()` in `app/renderer/app.js`.

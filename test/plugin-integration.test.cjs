@@ -237,6 +237,80 @@ app.whenReady().then(async () => {
   check('the turn still finishes', out === 'done', out);
   await mock.close();
 
+  /* ---------- J. a plugin that provides models: the catalogue and a real engine turn ---------- */
+  console.log('\nJ. model provider plugin');
+  const { createLlmHost } = require('../app/plugin-llm.cjs');
+  const llm = createLlmHost({ reserved: () => new Set(['mockA']) });
+  facade.llm = { has: (r) => llm.has(r), routes: () => llm.routes(), catalog: () => llm.catalog(), stream: (...a) => llm.stream(...a), revision: () => llm.revision() };
+  const llmRuntime = createPluginRuntime({ getRoot: () => ws, dataRoot, llm, dshHome: path.join(tmp, 'dsh-home') });
+  const modelDir = path.join(tmp, 'plugins', 'echo-models');
+  fs.mkdirSync(modelDir, { recursive: true });
+  fs.writeFileSync(path.join(modelDir, 'package.json'), JSON.stringify({ name: 'echo-models', version: '1.0.0', main: 'index.cjs', dsh: {} }));
+  fs.writeFileSync(path.join(modelDir, 'index.cjs'), `'use strict';
+module.exports.inject = ['llm'];
+module.exports.apply = (ctx) => {
+  global.__echoCalls = [];
+  ctx.llm.registerAdapter(['echo'], {
+    providerInfo: () => ({ id: 'echo', name: 'Echo Models' }),
+    listModels: async () => [{ id: 'echo-1', name: 'Echo One', inputModalities: ['text'] }],
+    prepareCall: async (route, model) => ({
+      model: { reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } },
+      stream: (options) => {
+        global.__echoCalls.push(options);
+        const last = options.messages[options.messages.length - 1];
+        return (async function* () {
+          if (global.__echoFail) { yield { type: 'finish', reason: { kind: 'error', failure: { message: 'key rejected', code: 'AUTH', status: 401 } } }; return; }
+          if (last.role === 'tool') {
+            yield { type: 'text-delta', index: 0, text: 'FINAL:' + last.content[0].text };
+            yield { type: 'usage', usage: { inputTokens: 7, outputTokens: 3 } };
+            yield { type: 'finish', reason: { kind: 'stop' } };
+          } else {
+            yield { type: 'tool-call-delta', index: 0, id: 'c1', name: 'ping', argumentsDelta: '{"q":"x"}' };
+            yield { type: 'finish', reason: { kind: 'tool-calls' } };
+          }
+        })();
+      },
+    }),
+  });
+};`);
+  await llmRuntime.activate({ id: 'echo-models', directory: modelDir });
+  const modelCatalog = await require('../app/catalog.cjs').get({});
+  const echoProvider = (modelCatalog.api || []).find((p) => p.id === 'echo');
+  check('the model catalogue lists the plugin provider and its models', Boolean(echoProvider) && echoProvider.models.some((m) => m.id === 'echo-1'), text(modelCatalog.api.map((p) => p.id)));
+  let pingCall = null, streamedText = '', usage = null;
+  const echoOut = await engine.turn({
+    model: { group: 'api', provider: 'echo', id: 'echo-1', name: 'Echo One' }, sys: 'SYSTEM ECHO',
+    messages: [{ role: 'user', content: 'go' }], caller: 'main', session: 'sess-echo', effort: 'max',
+    tools: [{ name: 'ping', description: 'Ping', parameters: { type: 'object', properties: { q: { type: 'string' } } } }],
+    callTool: async (name, args) => { pingCall = { name, args }; return 'PONG'; },
+    onText: (t) => { streamedText += t; }, onUsage: (u) => { usage = u; },
+    maxRounds: 4, signal: new AbortController().signal,
+  });
+  check('a turn on a plugin model calls its tool with the model\'s arguments', Boolean(pingCall) && pingCall.name === 'ping' && pingCall.args.q === 'x', text(pingCall));
+  check('and ends with the plugin model\'s own answer', echoOut === 'FINAL:PONG' && streamedText.includes('FINAL:PONG'), echoOut + ' | ' + streamedText);
+  const echoCalls = global.__echoCalls || [];
+  check('the adapter got the system prompt, the session and a mapped effort', echoCalls.length === 2 && echoCalls[0].messages[0].role === 'system' && /SYSTEM ECHO/.test(echoCalls[0].messages[0].content[0].text) && echoCalls[0].sessionId === 'sess-echo' && echoCalls[0].reasoningEffort === 'high', text(echoCalls.map((c) => [c.sessionId, c.reasoningEffort])));
+  check('usage is reported from what the plugin counted', Boolean(usage) && usage.in === 7 && usage.out === 3, text(usage));
+  // Opt-in only: Zenith never picks a plugin's model on its own initiative.
+  const cat2 = require('../app/catalog.cjs');
+  cat2.invalidate();
+  const autoRoster = await cat2.roster();
+  check('a plugin\'s models are not in the automatic subagent pool', !autoRoster.some((m) => m.provider === 'echo'), text(autoRoster.map((m) => m.key)));
+  check('and not among the models Zenith may pick for a job (describing pictures)', !(await cat2.models()).some((m) => m.provider === 'echo'));
+  cat2.setPrefs({ tiers: { low: [], medium: ['echo/echo-1'], high: [] }, off: [], notes: '' });
+  const placed = await cat2.roster();
+  check('placed by the user in Subagent use, the model is in the pool', placed.some((m) => m.key === 'echo/echo-1'), text(placed.map((m) => m.key)));
+  cat2.setPrefs({ tiers: { low: [], medium: [], high: [] }, off: [], notes: '' });
+  global.__echoFail = true;
+  const refusal = await engine.turn({
+    model: { group: 'api', provider: 'echo', id: 'echo-1', name: 'Echo One' }, sys: 'S', messages: [{ role: 'user', content: 'go' }], caller: 'main', replay: true,
+    maxRounds: 2, signal: new AbortController().signal,
+  }).then(() => '', (e) => (e && e.message) || String(e));
+  check('a refusal that is not worth retrying ends the turn at once, with its reason', /key rejected \(401\)/.test(refusal) && (global.__echoCalls || []).length === 3, refusal + ' calls=' + (global.__echoCalls || []).length);
+  global.__echoFail = false;
+  await llmRuntime.deactivate('echo-models');
+  check('when the plugin is switched off its models are gone from the catalogue', !((await require('../app/catalog.cjs').get({})).api || []).some((p) => p.id === 'echo'));
+
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
   app.exit(failed ? 1 : 0);

@@ -160,6 +160,23 @@ test('every shipped design has a document that parses, tokens, rules, a brief th
   }
 });
 
+test('every shipped design has a small cover for the pane rows (144 px, a few KB)', () => {
+  const dir = path.join(APP, 'renderer', 'designs', 'thumbs');
+  for (const d of [...lib.systems, ...lib.templates]) {
+    const file = path.join(dir, d.id + '.jpg');
+    assert.ok(fs.existsSync(file), d.id + ' thumb');
+    const buf = fs.readFileSync(file);
+    assert.equal(buf[0], 0xff, d.id + ' is a jpeg');
+    assert.equal(buf[1], 0xd8, d.id + ' is a jpeg');
+    assert.ok(buf.length < 12000, d.id + ' thumb is small (' + buf.length + ')');
+    assert.ok(buf.length < fs.statSync(path.join(APP, 'renderer', d.image)).size, d.id + ' thumb is smaller than the cover');
+    // the width sits in the first SOF segment
+    let i = 2, w = 0;
+    while (i < buf.length) { if (buf[i] !== 0xff) { i++; continue; } const m = buf[i + 1]; if (m >= 0xc0 && m <= 0xc3) { w = buf.readUInt16BE(i + 7); break; } i += 2 + buf.readUInt16BE(i + 2); }
+    assert.equal(w, 144, d.id + ' thumb width');
+  }
+});
+
 test('every design system carries component CSS and markup an agent can use, and every template its html', () => {
   for (const d of lib.systems) {
     const body = D.parse(fs.readFileSync(path.join(APP, 'designs', d.doc), 'utf8')).body;

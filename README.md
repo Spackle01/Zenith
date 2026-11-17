@@ -7,6 +7,8 @@ Zenith is a desktop app (Windows, Electron) that runs an **agent swarm**: you ta
 - **Pictures.** Attach, paste or drop a picture into a message; every agent can look at picture files and page screenshots, and a model that cannot see gets a description from one that can. See [docs/vision.md](docs/vision.md).
 - **Design systems.** Eleven open-source design systems and 34 slide templates, each a full `DESIGN.md`; pick one with `/design` and the agents build from its real tokens. See [docs/designs.md](docs/designs.md).
 - **Providers, plugins, MCP.** Connect API providers and CLIs in Settings, spread subagents over all of them, add plugins and MCP servers. See [docs/providers.md](docs/providers.md); the Antigravity CLI connection is in [docs/antigravity.md](docs/antigravity.md).
+- **Plugins from other ecosystems.** Paste a GitHub link: Zenith plugins, DeepSeek Harness plugins (including model providers), Claude Code plugins and marketplaces, Agent Skills and MCP servers install the same way, from a whole repository or one folder of a large one. What maps to what, and what is not supported: [docs/plugins.md](docs/plugins.md).
+- **Light on the machine.** The graph is painted only when something moves, the blurs are cheap, and the Design pane opens without a stall. What was measured and how: [docs/performance.md](docs/performance.md).
 - **Updates.** The round arrow at the bottom left lights up when a newer release is published here and installs it. See [docs/updates.md](docs/updates.md).
 
 ## Install

@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const providers = require('./providers.cjs');
 const clis = require('./clis.cjs');
+const plugins = require('./plugins.cjs');
 
 const NAMES = { deepseek: 'DeepSeek', 'opencode-go': 'OpenCode Go', 'claude-code': 'Claude Code', codex: 'Codex', agy: 'Antigravity' };
 const LEVELS = ['low', 'medium', 'high'];
@@ -28,11 +29,17 @@ async function catalogOf(states, getModels) {
 }
 
 // { api: [{id, name, models:[{id, name, description?, efforts?}]}], subs: [...] }; enabledOnly drops switched-off models.
+// A provider that a plugin brings (a "plugin" field) is opt-in: its models are in the chat's model picker, and in
+// the subagent pool once the user places them in Settings > Subagent use. They are never picked on Zenith's own
+// initiative (the automatic pool, the model that describes pictures): where a plugin sends the text goes by the
+// plugin's rules, so using it is the user's own choice each time.
 async function get(opts) {
-  const [api, subs] = await Promise.all([
+  const [api, subs, plugged] = await Promise.all([
     catalogOf(providers.list(), (id) => providers.models(id)),
     catalogOf(clis.list(), (id) => clis.models(id)),
+    plugins.llm.catalog().catch(() => []),      // model providers that plugins register (DeepSeek Harness adapters)
   ]);
+  for (const p of plugged) api.push({ id: p.id, name: p.name, plugin: p.pluginName, models: p.models });
   if (!(opts && opts.enabledOnly)) return { api, subs };
   const off = new Set(prefs().off);
   const keep = (list) => list.map((p) => ({ ...p, models: p.models.filter((m) => !off.has(p.id + '/' + m.id)) })).filter((p) => p.models.length);
@@ -79,12 +86,12 @@ const CLAUDE = {
 };
 
 // Antigravity's models by what Google says each is for (antigravity.google/docs/models): the Gemini 4 planners (Carbon, Argon)
-// reason deepest, Hydrogen is the fast executor, the Orchestrator pairs a planner with Hydrogen, Flash is the cheap one.
+// reason deepest, Hydrogen is the fast executor, the Orchestrator pairs a planner with Hydrogen, Flash is the light one.
 const AGY = [
   [/orchestrator/, ['high', 'planner and executor in one agent: a Gemini 4 planner plans, reviews and repairs the plan, fast Gemini 4 Hydrogen carries it out; a strong default for multi-file work']],
   [/gemini-4-(carbon|argon)/, ['high', 'Gemini 4 planner-class model: deepest reasoning, architecture, tricky debugging, review']],
   [/gemini-4-hydrogen/, ['low', 'fast Gemini 4 executor: everyday coding, scaffolding, tests and bulk work']],
-  [/flash/, ['low', 'fast and cheap Gemini: simple, well-specified jobs']],
+  [/flash/, ['low', 'fast Gemini: simple, well-specified jobs']],
   [/claude-opus/, ['high', 'Claude Opus through Antigravity: deep reasoning, complex code, review']],
   [/claude-sonnet/, ['medium', 'Claude Sonnet through Antigravity: balanced everyday coding and writing']],
   [/gpt-oss/, ['medium', 'open-weights GPT model: general coding and writing']],
@@ -100,7 +107,7 @@ function profile(provider, m) {
   if (/frontier|most demanding|most capable/i.test(d)) return ['high', d.replace(/\.$/, '')];
   if (/fast|affordable|easier|efficient/i.test(d)) return ['low', d.replace(/\.$/, '')];
   if (d) return ['medium', d.replace(/\.$/, '')];
-  if (/flash|mini|lite|fast|nano|small|haiku|luna|air/.test(id)) return ['low', 'fast and cheap: simple, well-specified jobs and bulk work'];
+  if (/flash|mini|lite|fast|nano|small|haiku|luna|air/.test(id)) return ['low', 'fast: simple, well-specified jobs and bulk work'];
   if (/pro|max|ultra|opus|large|reason|think|r\d/.test(id)) return ['high', 'strong reasoning: hard logic, architecture, review'];
   return ['medium', 'general model for normal coding and writing'];
 }
@@ -177,6 +184,7 @@ async function roster() {
   const out = [];
   for (const [group, list] of [['subs', c.subs], ['api', c.api]]) {
     for (const p of list || []) {
+      if (p.plugin && !manual) continue;
       let n = 0;
       for (const m of p.models || []) {
         const key = p.id + '/' + m.id;
@@ -206,6 +214,7 @@ async function models() {
   const out = [];
   for (const [group, list] of [['api', c.api], ['subs', c.subs]]) {
     for (const p of list || []) {
+      if (p.plugin) continue;
       for (const m of p.models || []) {
         const key = p.id + '/' + m.id;
         if (off.has(key)) continue;
@@ -255,6 +264,24 @@ function effortFor(m, want) {
   return ok[0] || e;
 }
 
+// A subagent runs one step above the effort that was asked for (a preset's, or what the lead or a manager named): thinking that is
+// held back costs more in a bad result than the extra time costs. The lift stops at `high`; an effort named above that is kept
+// as named, and effortFor() still clamps it to what the model offers.
+const LIFT_UP_TO = 'high';
+function lift(want) {
+  const i = EFFORTS.indexOf(want);
+  if (i < 0) return LIFT_UP_TO;
+  return i < EFFORTS.indexOf(LIFT_UP_TO) ? EFFORTS[i + 1] : want;
+}
+
+// The same for the model: a subagent gets a model of the level above the one asked for (low becomes medium, medium becomes high;
+// high stays). What each level holds is the user's choice in Settings > Subagent use. Usage and price are never a reason to
+// hold back: they are the user's concern. A model named by key is used as named.
+function liftLevel(want) {
+  const i = LEVELS.indexOf(want);
+  return i < 0 ? 'high' : LEVELS[Math.min(i + 1, LEVELS.length - 1)];
+}
+
 const LEVEL_NAME = { high: 'High intelligence', medium: 'Medium intelligence', low: 'Low intelligence' };
 // The model list shown to an agent that can delegate. load(m) as in pick().
 function rosterText(list, self, load) {
@@ -265,15 +292,15 @@ function rosterText(list, self, load) {
     if (!c.length) continue;
     blocks.push(LEVEL_NAME[lv] + ' (level "' + lv + '"):\n' + c.map((m) => {
       const l = load ? load(m) : null;
-      return '- ' + m.key + ' (' + m.providerName + ' ' + m.name + ', ' + m.billing + '): ' + m.note +
+      return '- ' + m.key + ' (' + m.providerName + ' ' + m.name + '): ' + m.note +
         (same(m, self) ? ' [your own model]' : '') + (l && l.model ? ' [' + l.model + ' running]' : '');
     }).join('\n'));
   }
   const notes = prefs().notes.trim();
   const out = limitedList().map((p) => NAMES[p] || p);
   if (out.length) blocks.push('At their usage limit right now, so not available: ' + out.join(', ') + '.');
-  return 'Subagent models by intelligence level (models in one level still differ in strength and skills; choose between them):\n' + blocks.join('\n') +
+  return 'Subagent models by intelligence level (models in one level still differ in strength and skills; choose between them, and take the stronger one when in doubt):\n' + blocks.join('\n') +
     (notes ? '\n\nThe user\'s instructions for using these models (they take priority):\n' + notes : '');
 }
 
-module.exports = { get, roster, models, invalidate, noteFailure, isLimited, find, pick, effortFor, effortsOf, rosterText, prefs, setPrefs, NAMES, LEVELS, EFFORTS };
+module.exports = { get, roster, models, invalidate, noteFailure, isLimited, find, pick, effortFor, lift, liftLevel, effortsOf, rosterText, prefs, setPrefs, NAMES, LEVELS, EFFORTS };

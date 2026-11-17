@@ -53,6 +53,15 @@ function library() {
   }
 }
 
+// The rows of the Design pane show a cover at 54x34: a 144 px copy of it (renderer/designs/thumbs/<id>.jpg) is decoded and
+// uploaded instead of the 640 px original, which only the large preview needs. A design without one shows its cover.
+const THUMBS = path.join(__dirname, 'renderer', 'designs', 'thumbs');
+let thumbNames = null;
+function thumbOf(id) {
+  if (!thumbNames) { try { thumbNames = new Set(fs.readdirSync(THUMBS)); } catch (e) { thumbNames = new Set(); } }
+  return thumbNames.has(id + '.jpg') ? 'designs/thumbs/' + id + '.jpg' : '';
+}
+
 const customDir = () => path.join(app.getPath('userData'), 'designs');
 const text = (v, n) => String(v == null ? '' : v).replace(/[\r\n]+/g, ' ').trim().slice(0, n);
 const ID_RE = /^[a-z0-9][a-z0-9-]{2,60}$/;
@@ -112,7 +121,7 @@ function shipped(e, group) {
     description: text(e.description, 300), use: text(e.use, 240), avoid: text(e.avoid, 240),
     tags: strs(e.tags, 6, 24), colors: strs(e.colors, 6, 40), fonts: strs(e.fonts, 4, 40),
     mood: strs(e.mood, 6, 24), density: text(e.density, 20), slides: Number(e.slides) || 0,
-    image: String(e.image || ''), source: String(e.source || '').slice(0, 300), license: text(e.license, 80), credit: text(e.credit, 80),
+    image: String(e.image || ''), thumb: thumbOf(String(e.id)), source: String(e.source || '').slice(0, 300), license: text(e.license, 80), credit: text(e.credit, 80),
     brief: String(e.brief || '').slice(0, 4000),
     doc: SAFE_DOC.test(String(e.doc || '')) ? String(e.doc) : '',
   };

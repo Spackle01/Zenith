@@ -48,7 +48,8 @@ const defs = [
     parameters: {
       type: 'object', additionalProperties: false,
       properties: {
-        url: str('GitHub repository URL, e.g. https://github.com/owner/repo'),
+        url: str('GitHub repository URL, e.g. https://github.com/owner/repo. A plugin marketplace link installs one of its plugins: pass "plugin" too.'),
+        plugin: str('Only for a plugin marketplace: the name of the plugin to install from it.'),
         package: str('npm package name of the MCP server.'),
         version: str('Optional exact version.'),
         args: { type: 'array', items: { type: 'string' }, description: 'Arguments the docs give, e.g. ["mcp"].' },
@@ -76,8 +77,13 @@ async function call(name, args) {
   }
   if (name === 'connect_mcp') {
     if (a.url) {
-      const r = await host.connectUrl(String(a.url));
+      const r = await host.connectUrl(String(a.url), typeof a.plugin === 'string' ? a.plugin : '');
       if (r && r.ok) return 'Connected "' + r.record.name + '". Its tools are available as mcp_<id> and mcp_<id>_tools in your tool list now; use the _tools one to see what it offers.';
+      // A marketplace holds several plugins: tell the lead which, so it can ask the user and call again.
+      if (r && Array.isArray(r.choose) && r.choose.length) {
+        const names = r.choose.filter((p) => p.ok).map((p) => p.name + (p.description ? ' (' + String(p.description).slice(0, 80) + ')' : '')).join('; ');
+        return { error: r.error + ' Installable: ' + names + '. Ask the user which one, then call connect_mcp again with the same url and "plugin" set to its name.' };
+      }
       return { error: (r && r.error) || 'Could not connect that MCP server.' };
     }
     if (a.package) {
