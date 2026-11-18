@@ -44,16 +44,19 @@ const defs = [
   },
   {
     name: 'connect_mcp',
-    description: 'Connect an MCP server that the user explicitly asked for. Read the provider\'s MCP documentation first. Pass its GitHub repository URL (the repo must contain server.json) or the npm package and its arguments from the docs (for example package "rea-agents", args ["mcp"]). The user approves the connection in a dialog.',
+    description: 'Connect an MCP server that the user explicitly asked for. Read the provider\'s MCP documentation first. Pass its GitHub repository URL (the repo must contain server.json), or the npm package and its arguments from the docs (for example package "rea-agents", args ["mcp"]), or, for a server that is already on this computer (a folder the user names, anywhere on the disk), the program that starts it: command and args as its README gives them (for example command "node", args ["C:\\\\tools\\\\my-mcp\\\\build\\\\index.js"], or command "uvx", args ["my-mcp"]), with env for the API keys it wants and cwd for the folder it must run in. Read the server\'s folder and README first with the file tools (a path outside the workspace is fine here); install what it needs with the shell (workdir may be that folder). The user approves the connection in a dialog that shows exactly what will run.',
     parameters: {
       type: 'object', additionalProperties: false,
       properties: {
         url: str('GitHub repository URL, e.g. https://github.com/owner/repo. A plugin marketplace link installs one of its plugins: pass "plugin" too.'),
         plugin: str('Only for a plugin marketplace: the name of the plugin to install from it.'),
         package: str('npm package name of the MCP server.'),
-        version: str('Optional exact version.'),
-        args: { type: 'array', items: { type: 'string' }, description: 'Arguments the docs give, e.g. ["mcp"].' },
-        title: str('Optional display name.'),
+        version: str('Optional exact version (with package).'),
+        command: str('A server on this computer: the program that starts it, a name on the PATH ("node", "python", "uvx", "npx") or a full path.'),
+        args: { type: 'array', items: { type: 'string' }, description: 'Arguments the docs give, e.g. ["mcp"]; with command: the script and flags, e.g. ["C:\\\\tools\\\\my-mcp\\\\index.js", "--stdio"].' },
+        env: { type: 'object', additionalProperties: { type: 'string' }, description: 'With command: environment variables the server needs, e.g. { "API_KEY": "..." }. Only what its docs ask for, from what the user gave you.' },
+        cwd: str('With command: the full path of the folder the server must run in, when its docs say so.'),
+        title: str('Display name (give one for a server on this computer).'),
       },
     },
   },
@@ -86,12 +89,14 @@ async function call(name, args) {
       }
       return { error: (r && r.error) || 'Could not connect that MCP server.' };
     }
-    if (a.package) {
-      const r = await host.connectPackage({ package: a.package, version: a.version, args: a.args, title: a.title });
+    if (a.command || a.package) {
+      const r = await host.connectPackage(a.command
+        ? { command: a.command, args: a.args, env: a.env, cwd: a.cwd, title: a.title }
+        : { package: a.package, version: a.version, args: a.args, title: a.title });
       if (r && r.ok) return 'Connected "' + r.record.name + '". Its tools are available as mcp_<id> and mcp_<id>_tools in your tool list now; use the _tools one to see what it offers.';
       return { error: (r && r.error) || 'Could not connect that MCP server.' };
     }
-    return { error: 'Pass the MCP server GitHub URL as "url", or its npm package as "package" (with "args" from the docs).' };
+    return { error: 'Pass the MCP server GitHub URL as "url", its npm package as "package" (with "args" from the docs), or the program of a server on this computer as "command" (with "args").' };
   }
   return null;
 }

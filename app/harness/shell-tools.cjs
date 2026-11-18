@@ -1,8 +1,9 @@
 'use strict';
 
-// A shell inside the user's workspace for the agents: one-shot commands that can outlive their call as
+// A shell for the agents, started in the user's workspace: one-shot commands that can outlive their call as
 // background jobs. Windows runs PowerShell (pwsh when it exists), everywhere else bash or sh.
-// No dependencies. Every command is approved first; nothing runs outside the workspace root.
+// No dependencies. In Ask access every command is approved first (with the folder it runs in); a folder outside the workspace
+// is allowed as workdir, since the command itself is not confined to the workspace either.
 
 const fs = require('fs');
 const os = require('os');
@@ -139,16 +140,6 @@ async function launcher(command) {
 
 /* ---------- helpers ---------- */
 
-function inside(root, target) {
-  const fold = process.platform === 'win32';
-  const a = fold ? path.resolve(root).toLowerCase() : path.resolve(root);
-  const b = fold ? path.resolve(target).toLowerCase() : path.resolve(target);
-  if (a === b) return true;
-  const rel = path.relative(a, b);
-  // '..' and '../x' are outside; '..foo' is a sibling folder inside and stays allowed.
-  return rel !== '' && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
-}
-
 function secs(ms) {
   const s = ms / 1000;
   return (Number.isInteger(s) ? String(s) : String(Number(s.toFixed(1)))) + 's';
@@ -216,14 +207,14 @@ const defs = [
   {
     name: 'shell',
     description:
-      'Run a command in the workspace (' + shellLabel + '). Each call is a fresh shell; use workdir instead of cd. ' +
+      'Run a command, by default in the workspace (' + shellLabel + '). Each call is a fresh shell; use workdir instead of cd. ' +
       'Long-running commands continue as background jobs.',
     parameters: {
       type: 'object',
       properties: {
         description: { type: 'string', description: 'What the command does, in 5 to 10 words. Shown to the user.' },
         command: { type: 'string', description: 'The command line to run.' },
-        workdir: { type: 'string', description: 'Folder for the command, relative to the workspace. Defaults to the workspace root.' },
+        workdir: { type: 'string', description: 'Folder for the command: relative to the workspace, or an absolute path (~ is the home folder) when the user\'s request is about another folder. Defaults to the workspace root.' },
         timeout_ms: { type: 'integer', description: 'Milliseconds before a still-running command becomes a background job. Default 120000, max 600000.', minimum: 1, maximum: MAX_TIMEOUT },
         background: { type: 'boolean', description: 'Start it and return at once as a background job.' },
       },
@@ -301,8 +292,10 @@ function createShellTools(options) {
 
   function resolveCwd(workdir, root) {
     const base = path.resolve(root);
-    const target = typeof workdir === 'string' && workdir.trim() ? path.resolve(base, workdir.trim()) : base;
-    if (!inside(base, target)) fail('Workdir must be inside the workspace folder.');
+    const wd = typeof workdir === 'string' ? workdir.trim() : '';
+    // A folder outside the workspace is allowed (a project the user named, an MCP server's own folder): a command is not confined to
+    // the workspace either, and in Ask access the user sees the command with its folder before it runs.
+    const target = wd ? path.resolve(base, /^~(?:[\\/]|$)/.test(wd) ? path.join(os.homedir(), wd.slice(1)) : wd) : base;
     let st = null;
     try {
       st = fs.statSync(target);

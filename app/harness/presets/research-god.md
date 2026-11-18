@@ -1,7 +1,7 @@
 ---
 id: research-god
 title: Research God Manager
-use: When finding out is the job itself: a hard technical or creative problem, an original design, a comparison, a derivation, a claim to verify, "research this properly". Researches, derives, tests and documents it with evidence. Slower than Research, which stays for the plain facts a build needs.
+use: Finding out IS the job: a hard problem, an original design, a comparison, a derivation, a claim to verify. Slower than research.
 phase: research
 skills: deep-invention, web-research, fact-sheet
 worker_skills: web-research, fact-sheet

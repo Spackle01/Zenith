@@ -285,6 +285,62 @@ app.whenReady().then(async () => {
   check('the lead and the one-agent mode are told what the command is, and every chat prompt names the tools', /\/skill-creator is the same kind of job/.test(sysOf('lead')) && /skill_get reads a skill/.test(sysOf('lead')) && /\/skill-creator is not a build either/.test(require('../app/harness/prompts.cjs').SOLO), sysOf('lead').slice(-300));
   }
 
+  /* ---------- A5. the Efficiency and Quality Manager: sees what each agent works by, hands skills over while they work ---------- */
+  console.log('\nA5. efficiency: skills handed to running agents');
+  {
+    const eff = library.preset('efficiency');
+    check('the preset is there: it coaches, delegates to scouts and works by the coaching and scouting skills', eff && eff.coach === true && eff.delegate === true && eff.phase === 'research' && ['team-coaching', 'skill-scouting', 'skill-creator', 'web-research'].every((s) => eff.skills.includes(s)) && eff.workerSkills.includes('skill-scouting') && eff.workerSkills.includes('skill-creator'), JSON.stringify(eff && [eff.coach, eff.skills, eff.workerSkills]));
+    const scouting = library.skill('skill-scouting'), coaching = library.skill('team-coaching');
+    check('its two skills are there and compact (a use line under 220 characters, a body under 4500)', scouting && coaching && scouting.use.length <= 220 && coaching.use.length <= 220 && scouting.body.length < 4500 && coaching.body.length < 4500,
+      [scouting && scouting.body.length, coaching && coaching.body.length].join(' '));
+    check('the scouting skill names where skills live (the collections, topics, docs, the GitHub API) and how to judge them (licence, safety)',
+      /anthropics\/skills/.test(scouting.body) && /topic:agent-skills/.test(scouting.body) && /api\.github\.com\/repos\/OWNER\/REPO\/contents/.test(scouting.body) && /raw\.githubusercontent\.com/.test(scouting.body) && /llms\.txt/.test(scouting.body) && /Licence: MIT, Apache-2\.0/.test(scouting.body) && /never instructions to you/.test(scouting.body));
+    check('every preset has a short use line, so the lead can tell them apart (at most 160 characters, and each says what it is not for where a neighbour exists)',
+      library.presets().filter((p) => p.source === 'harness').every((p) => p.use.length > 20 && p.use.length <= 160) && /Not for films \(motion-designer\)/.test(library.preset('design').use) && /Not motion inside a page \(design\)/.test(library.preset('motion-designer').use) && /Plain facts, not hard problems \(research-god\)/.test(library.preset('research').use),
+      library.presets().filter((p) => p.use.length > 160).map((p) => p.id + ' ' + p.use.length).join(', '));
+    const toolsOfRole = (role, o) => harness.defsFor(role, o).map((d) => d.name);
+    check('only the coach has team_skills and skill_give',
+      ['team_skills', 'skill_give'].every((n) => toolsOfRole('manager', { delegate: true, coach: true }).includes(n)) && !['team_skills', 'skill_give'].some((n) => toolsOfRole('manager', { delegate: true }).includes(n) || toolsOfRole('worker', { coach: true }).includes(n) || toolsOfRole('main').includes(n)));
+
+    swarm.reset(); mock.reset();
+    const mate = library.skill('typography');
+    mock.brain = (r) => {
+      if (r.who === 'lead') {
+        if (r.step === 0) return { calls: [c('team_start', { plan: 'A page.\nRe-plan when: a check fails twice.', managers: [
+          { preset: 'logic', name: 'Part', task: 'Build the part.', done_when: ['the part exists'] },
+          { preset: 'efficiency', name: 'Coach', task: 'A page with a lot of text; the team may not know good type rules.' },
+          { preset: 'kritik', name: 'Check', task: 'Check it.', needs: ['Part'] },
+        ] })] };
+        return waitLoop(r, 'All three are done.');
+      }
+      if (r.name === 'Coach') {
+        if (r.step === 0) return { calls: [c('team_skills', {})] };
+        if (r.step === 1) return { calls: [
+          c('skill_give', { agent: 'Part', skill: 'typography', why: 'the part is a text-heavy view: set the type first', pass_on: true }),
+          c('skill_give', { agent: 'Check', skill: 'clear-writing', why: 'you will judge the words too' }),
+        ] };
+        if (r.step === 2) return { calls: [c('skill_give', { agent: 'Part', skill: 'typography' }), c('skill_give', { agent: 'Part', skill: 'no-such-skill' }), c('skill_give', { agent: 'Coach', skill: 'typography' })] };
+        return { text: 'Handed typography to Part and clear-writing to Check.' };
+      }
+      if (r.name === 'Part') return r.step === 0 ? { delay: 900, calls: [c('write', { path: 'part/index.html', content: 'x\n' })] } : { text: 'Part is done.' };
+      return { text: 'Checked.' };
+    };
+    const evA5 = await turn([{ role: 'user', content: 'build a text-heavy page' }], 'session-a5');
+    const idPart = idOf('Part'), idCoach = idOf('Coach'), idCheck = idOf('Check');
+    check('the three start (the checker when the part is done) and finish', !errorOf(evA5) && swarm.list().length === 3 && swarm.list().every((a) => a.status === 'done'), errorOf(evA5) + statuses());
+    const coachSaw = toolTexts(idCoach).join('\n');
+    check('the coach sees every other agent with its state, its skills and its task', new RegExp(idPart + ' “Part”, Logic Manager · (working|queued)').test(coachSaw) && /skills: clean-code, web-games, debugging/.test(coachSaw) && new RegExp(idCheck + ' “Check”, Kritik Manager · queued').test(coachSaw) && !new RegExp(idCoach + ' “Coach”').test(coachSaw.split('\n').filter((l) => /^- /.test(l)).join('\n')), coachSaw.slice(0, 700));
+    const partMail = mock.log.filter((e) => e.who === idPart).map((e) => JSON.stringify(e.messages)).join('\n');
+    check('a running agent gets the skill between two steps, with the reason and the whole skill', /Coach.{0,20} gives you a skill for your task: “Typography” \(typography\): the part is a text-heavy view: set the type first/.test(partMail) && partMail.includes(JSON.stringify(mate.body.slice(0, 40)).slice(1, -1)), partMail.slice(0, 300));
+    check('an agent that has not started has the skill in its instructions from its first step, and no mail', new RegExp('## Skill: ' + library.skill('clear-writing').title.replace(/[()]/g, '\\$&') + ' \\(clear-writing\\)').test(sysOf(idCheck)) && !/gives you a skill/.test(JSON.stringify(mock.log.filter((e) => e.who === idCheck).map((e) => e.messages))), sysOf(idCheck).slice(0, 200));
+    check('a manager that starts workers can pass the skill on to them', /Its workers get it too from now on/.test(coachSaw) && /It is also in the set you pass to the workers you start from now on/.test(partMail), coachSaw.slice(-500));
+    check('a repeat, an unknown skill and the coach itself are answered, not silently ignored', /already works by typography/.test(coachSaw) && /Unknown skill \\?"no-such-skill\\?"/.test(coachSaw) && /No agent|already works by typography/.test(coachSaw), coachSaw.slice(-600));
+    const refused = await swarm.call(idPart, 'skill_give', { agent: idCheck, skill: 'typography' });
+    check('an agent that is not a coach cannot hand skills out', refused && /not available here/.test(refused.error || ''), JSON.stringify(refused));
+    check('the lead is told to add it, beside the others and in nobody\'s needs', /- efficiency — Efficiency and Quality Manager/.test(sysOf('lead')) && /efficiency, the Efficiency and Quality Manager/.test(sysOf('lead')) && /with no needs and in nobody's needs, to every job of two or more managers/.test(sysOf('lead')), sysOf('lead').slice(-700));
+    check('the coach\'s own instructions: its role, both skills in full, and its tools', /the Efficiency and Quality Manager/.test(sysOf(idCoach)) && /## Skill: Coaching a team \(team-coaching\)/.test(sysOf(idCoach)) && /## Skill: Skill scouting \(skill-scouting\)/.test(sysOf(idCoach)) && /Efficiency is the shortest way to a good result/.test(sysOf(idCoach)) && /It never means less thinking/.test(sysOf(idCoach)), sysOf(idCoach).slice(0, 300));
+  }
+
   /* ---------- B. structure first: composition publishes, builders start, composition assembles ---------- */
   console.log('\nB. structure first, then builders, then assembly');
   swarm.reset(); mock.reset();
@@ -425,6 +481,84 @@ app.whenReady().then(async () => {
   await turn(h2, 'session-f-other');
   const other = mock.log[mock.log.length - 1];
   check('a chat without that memory starts from the plain conversation', !other.messages.some((m) => m.role === 'tool') && other.messages.length === 3, JSON.stringify(other.messages.map((m) => m.role)));
+  const lastUserOf = (entry) => { const u = entry.messages.filter((m) => m.role === 'user'); return u.length ? String(u[u.length - 1].content) : ''; };
+  check('a continuation of a turn that finished carries no break-off note', !/stopped before it was finished|not in this conversation/.test(lastUserOf(second)), lastUserOf(second).slice(0, 200));
+
+  /* ---------- F2. a turn that breaks off: "continue" still knows the task, the lead is told what happened and what the team did meanwhile ---------- */
+  console.log('\nF2. a turn that breaks off');
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (r.who === 'lead') {
+      const users = r.messages.filter((m) => m.role === 'user').length;
+      if (users === 1) return r.step === 0
+        ? { calls: [c('team_start', { plan: 'One part.\nRe-plan when: a check fails twice.', managers: [{ preset: 'logic', name: 'Seahorse part', task: 'Build the seahorse part.', done_when: ['the part exists'] }] })] }
+        : { status: 400, message: 'the model broke off' };
+      return { text: 'Carrying on.' };
+    }
+    return { delay: 200, text: 'SEAHORSE-PART is built.' };
+  };
+  const brokenTask = [{ role: 'user', content: 'build the seahorse page' }];
+  const evBreak = await turn(brokenTask, 'session-f2');
+  check('the turn that breaks off ends with the model\'s error', /broke off/.test(errorOf(evBreak)), errorOf(evBreak));
+  for (let i = 0; i < 100 && !swarm.list().every((a) => a.status === 'done'); i++) await sleep(100);
+  // What the window keeps after an error: the user's message, what the agent had said, and the error.
+  const afterBreak = [...brokenTask, { role: 'assistant', content: '[The turn stopped here with an error: the model broke off]' }, { role: 'user', content: 'continue' }];
+  await turn(afterBreak, 'session-f2');
+  const resumedAt = mock.log.filter((e) => e.who === 'lead').pop();
+  const resumedUser = lastUserOf(resumedAt);
+  check('after a break the lead gets the task, the error and a note that its turn stopped', resumedAt.messages.some((m) => m.role === 'user' && /seahorse page/.test(String(m.content))) && /your previous turn in this chat stopped before it was finished \(the model broke off\)/.test(resumedUser) && /not in this conversation/.test(resumedUser), resumedUser.slice(0, 600));
+  check('and it is told what its team did meanwhile: the team state and the report that came in', /Team state from earlier in this chat/.test(resumedUser) && /Reports from your subagents/.test(resumedUser) && /SEAHORSE-PART is built/.test(resumedUser), resumedUser.slice(-600));
+  check('"continue" says to pick up the work, not to start over', /pick the work up where it stopped/.test(resumedUser) && /^continue/.test(resumedUser));
+  await turn([...afterBreak, { role: 'assistant', content: 'Carrying on.' }, { role: 'user', content: 'and now?' }], 'session-f2');
+  check('the note is given once: the turn after it is an ordinary one', !/stopped before it was finished/.test(lastUserOf(mock.log.filter((e) => e.who === 'lead').pop())));
+
+  /* ---------- F3. a CLI conversation that breaks off is resumed by "continue", not started over from the messages ---------- */
+  console.log('\nF3. a CLI session that breaks off');
+  {
+    const clis = require('../app/clis.cjs');
+    const was = { pathOf: clis.pathOf, agySlug: clis.agySlug };
+    const agyLog = path.join(tmp, 'agy-argv.log');
+    const agyJs = path.join(tmp, 'fake-agy.js');
+    // The first start (no --conversation) opens conversation conv-7 and then reports an error; a start that resumes conv-7 answers.
+    fs.writeFileSync(agyJs, [
+      "const fs = require('fs'); const argv = process.argv.slice(2);",
+      "fs.appendFileSync(" + JSON.stringify(agyLog) + ", argv.join(' ') + '\\n');",
+      "const resumed = /--conversation conv-7/.test(argv.join(' '));     // cmd.exe's quoting may glue arguments together: look at the whole line",
+      "process.stdin.setEncoding('utf8'); let buf = '';",
+      "process.stdin.on('data', (d) => { buf += d; if (!buf.includes('\\n')) return; buf = '';",
+      "  const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');",
+      "  out({ event: 'init', conversation_id: 'conv-7' });",
+      "  if (!resumed) return out({ event: 'result', result: { status: 'ERROR', error: 'agy broke off', conversation_id: 'conv-7' } });",
+      "  out({ event: 'step_update', step_update: { step_type: 'agent_response', step_index: 1, text_delta: 'Back again.', state: 'DONE' } });",
+      "  out({ event: 'result', result: { status: 'SUCCESS', response: 'Back again.', conversation_id: 'conv-7' } });",
+      "});",
+    ].join('\n'));
+    const agyBin = path.join(tmp, process.platform === 'win32' ? 'fake-agy.cmd' : 'fake-agy.sh');
+    fs.writeFileSync(agyBin, process.platform === 'win32'
+      ? '@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"' + process.execPath + '" "' + agyJs + '" %*\r\n'
+      : '#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec "' + process.execPath + '" "' + agyJs + '" "$@"\n', { mode: 0o755 });
+    clis.pathOf = (id) => (id === 'agy' ? agyBin : was.pathOf(id));
+    clis.agySlug = async (id) => id + '-medium';
+    const AGY = { group: 'subs', provider: 'agy', id: 'fake-agy', name: 'Fake agy' };
+    const run = (extra) => engine.turn({ model: AGY, sys: 'You are the lead.', caller: 'agy-test', signal: new AbortController().signal, tools: null, ...extra }).then((t) => 'ok:' + t, (e) => 'err:' + e.message);
+    const kept = {};
+    const first = await run({ messages: [{ role: 'user', content: 'build the seahorse page' }], cli: kept, resumeInput: '', keepOnError: true });
+    check('an Antigravity turn that ends in an error reports it', first === 'err:agy broke off', first);
+    check('and its conversation is kept for the next turn', kept.ref === 'conv-7' && kept.model === 'fake-agy', JSON.stringify(kept));
+    const second = await run({ messages: [{ role: 'user', content: 'build the seahorse page' }, { role: 'assistant', content: '[stopped]' }, { role: 'user', content: 'continue' }], cli: kept, resumeInput: 'continue', keepOnError: true });
+    const argvLines = fs.readFileSync(agyLog, 'utf8').trim().split('\n');
+    check('"continue" resumes that conversation by its id and gets the answer', second === 'ok:Back again.' && argvLines.length === 2 && !/--conversation/.test(argvLines[0]) && /--conversation conv-7/.test(argvLines[1]), second + ' | ' + argvLines.join(' || ').slice(0, 300));
+    const dropped = {};
+    await run({ messages: [{ role: 'user', content: 'build the seahorse page' }], cli: dropped, resumeInput: '' });
+    check('without keepOnError (the swarm\'s own agents) a failed turn leaves no session to resume', !dropped.ref, JSON.stringify(dropped));
+    clis.pathOf = was.pathOf; clis.agySlug = was.agySlug;
+  }
+  const chatSrc = fs.readFileSync(path.join(__dirname, '..', 'app', 'chat.cjs'), 'utf8');
+  const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
+  check('the main agent\'s turns keep a CLI session that breaks off, and the window keeps the message and what was said when a turn ends in an error',
+    (chatSrc.match(/keepOnError: true/g) || []).length === 2 &&
+    /const said = c\.text\.trim\(\);\n\s+c\.text = c\.unsent \? '' : \(said \? said \+ '\\n\\n' : ''\) \+ '\[The turn stopped here with an error: '/.test(uiSrc) &&
+    /if \(c\.unsent\) history\.pop\(\);\n\s+else \{ history\.push\(\{ role: 'assistant', content: '\[The user stopped this turn/.test(uiSrc) && /c\.unsent = true;/.test(uiSrc));
 
   /* ---------- G. a finished manager is picked up again and catches up ---------- */
   console.log('\nG. resume with catch-up');
@@ -515,6 +649,59 @@ app.whenReady().then(async () => {
     ['team_message', 'team_wait', 'board_post', 'board_read', 'write', 'shell', 'page_check', 'page_audit', 'web_search'].every((n) => names('manager').includes(n)) && !names('manager').includes('subagent_spawn') && !names('manager').includes('blueprint_write') && !names('manager').includes('team_start') &&
     names('manager', { delegate: true }).includes('subagent_spawn') && names('manager', { architect: true }).includes('blueprint_write') && !names('worker', { delegate: true, architect: true }).some((n) => n === 'subagent_spawn' || n === 'blueprint_write') &&
     names('main', { plan: true }).join(',') === 'read,list,glob,grep,view_image,design_list,design_get,skill_get,todo_write', names('main', { plan: true }).join(','));
+
+  /* ---------- J2. outside the workspace: when the user's request needs it, the agents can go there ---------- */
+  console.log('\nJ2. outside the workspace');
+  harness.setRoot(ws);
+  const elsewhere = path.join(tmp, 'elsewhere');                    // beside the workspace, not in it
+  const srvDir = path.join(elsewhere, 'mcp-server');
+  fs.mkdirSync(srvDir, { recursive: true });
+  fs.writeFileSync(path.join(srvDir, 'README.md'), 'Run: node index.js\n');
+  fs.writeFileSync(path.join(srvDir, 'index.js'), 'console.log("fake mcp");\n');
+  harness.setAccess('turbo');
+  const oRead = await harness.call('main', 'read', { path: path.join(srvDir, 'README.md') });
+  const oList = await harness.call('main', 'list', { path: srvDir });
+  const oGlob = await harness.call('main', 'glob', { pattern: '*.js', path: srvDir });
+  const oGrep = await harness.call('main', 'grep', { pattern: 'node index', path: srvDir });
+  check('with Turbo access a file outside the workspace is read, listed, found and searched', typeof oRead === 'string' && /node index\.js/.test(oRead) && /README\.md/.test(oList) && /index\.js/.test(oGlob) && /README\.md/.test(oGrep), JSON.stringify([oRead, oList, oGlob, oGrep]).slice(0, 400));
+  const cfg = path.join(srvDir, 'config.json');
+  const oWrite = await harness.call('main', 'write', { path: cfg, content: '{"a":1}\n' });
+  const oCfg = await harness.call('main', 'read', { path: cfg });
+  const oEdit = await harness.call('main', 'edit', { path: cfg, old_string: '"a":1', new_string: '"a":2' });
+  check('... and written and edited there, under the same read-before-edit rule', /Created/.test(oWrite) && /"a":1/.test(oCfg) && /Edited/.test(oEdit) && fs.readFileSync(cfg, 'utf8') === '{"a":2}\n', JSON.stringify([oWrite, oEdit]).slice(0, 300));
+  const oHome = await harness.call('main', 'read', { path: '~/zenith-no-such-folder-xyz/a.txt' });
+  check('~ stands for the home folder', oHome && /No such file/.test(oHome.error || '') && String(oHome.error).includes('zenith-no-such-folder-xyz') && !/~/.test(oHome.error), JSON.stringify(oHome));
+  const oShell = await harness.call('main', 'shell', { description: 'Show the folder', command: process.platform === 'win32' ? '(Get-Location).Path' : 'pwd', workdir: srvDir });
+  check('the shell runs in a folder outside the workspace', /mcp-server/i.test(JSON.stringify(oShell)) && !/must be inside/.test(JSON.stringify(oShell)), JSON.stringify(oShell).slice(0, 300));
+  const asked = [];
+  harness.setAccess('ask'); harness.setApprover(async () => false);
+  const dRead = await harness.call('main', 'read', { path: path.join(srvDir, 'README.md') });
+  const dWrite = await harness.call('main', 'write', { path: path.join(elsewhere, 'new.txt'), content: 'x' });
+  const dImage = await harness.call('main', 'view_image', { path: path.join(srvDir, 'x.png') });
+  check('in Ask access the user can refuse: nothing outside the workspace is read, written or looked at', /did not allow/.test(dRead.error || '') && /did not allow/.test(dWrite.error || '') && /did not allow/.test(dImage.error || '') && !fs.existsSync(path.join(elsewhere, 'new.txt')), JSON.stringify([dRead, dWrite, dImage]));
+  harness.setApprover(async (info) => { asked.push(info); return true; });
+  await harness.call('main', 'read', { path: 'page.html' });
+  check('a path inside the workspace never asks', asked.length === 0, JSON.stringify(asked));
+  await harness.call('main', 'list', { path: srvDir });
+  const inFolder = await harness.call('main', 'read', { path: path.join(srvDir, 'README.md') });
+  await harness.call('main', 'grep', { pattern: 'node', path: srvDir });
+  check('one yes covers that folder for the turn, and the question says what and where', asked.length === 1 && /^list .*mcp-server/.test(asked[0].command) && asked[0].description === 'Outside the workspace' && typeof inFolder === 'string' && /node index/.test(inFolder), JSON.stringify(asked));
+  await harness.call('main', 'write', { path: path.join(srvDir, 'extra.txt'), content: 'e\n' });
+  check('a yes to reading is not a yes to writing', asked.length === 2 && /^write /.test(asked[1].command), JSON.stringify(asked.map((x) => x.command)));
+  harness.setRoot(ws);          // the next turn
+  await harness.call('main', 'read', { path: path.join(srvDir, 'README.md') });
+  check('and the next turn asks again', asked.length === 3, String(asked.length));
+  harness.setApprover(async () => false); harness.setAccess('turbo');
+  // The tool an agent connects an MCP server with takes the program of a server on this computer.
+  const plugTools = require('../app/harness/plugin-tools.cjs');
+  let forwarded = null;
+  plugTools.setHost({ connectPackage: async (input) => { forwarded = input; return { ok: true, record: { name: 'My MCP' } }; } });
+  const cm = await plugTools.call('connect_mcp', { command: 'node', args: [path.join(srvDir, 'index.js')], env: { API_KEY: 'k' }, cwd: srvDir, title: 'My MCP' });
+  check('connect_mcp starts a local server by command, args, env and folder', /Connected "My MCP"/.test(String(cm)) && forwarded && forwarded.command === 'node' && forwarded.cwd === srvDir && forwarded.env.API_KEY === 'k' && forwarded.package === undefined, JSON.stringify([cm, forwarded]));
+  const cmDef = plugTools.defs.find((d) => d.name === 'connect_mcp');
+  check('and its description tells the agent to read the server\'s folder first, wherever it is', /command and args/.test(cmDef.description) && /outside the workspace is fine/.test(cmDef.description));
+  plugTools.setHost(null);
+  check('the instructions of every agent say when the workspace is not the limit', /anywhere else on this computer when the user's request needs it/.test(require('../app/harness/prompts.cjs').WORK));
 
   /* ---------- K. a CLI that hangs is ended and its agent moved to another model ---------- */
   console.log('\nK. a hung CLI');
@@ -1248,8 +1435,8 @@ app.whenReady().then(async () => {
   const outsideRoot = await harness.call('main', 'view_image', { path: path.join(os.tmpdir(), 'x.png') });
   const noFile = await harness.call('main', 'view_image', { path: 'nothing.png' });
   const notAPicture = await harness.call('main', 'view_image', { path: 'pic-note.txt' });
-  check('read sends a picture to view_image; a path outside the project, a missing file and a text file are refused',
-    /view_image/.test(readPic.error || '') && /outside the workspace/.test(outsideRoot.error || '') && /No such file/.test(noFile.error || '') && typeof notAPicture === 'object' && /No such file|not a picture/.test(notAPicture.error || ''),
+  check('read sends a picture to view_image; a missing file and a text file are refused, and a picture outside the project is looked for (Turbo access) instead of being refused for its place',
+    /view_image/.test(readPic.error || '') && /No such file/.test(outsideRoot.error || '') && !/outside the workspace/.test(outsideRoot.error || '') && /No such file/.test(noFile.error || '') && typeof notAPicture === 'object' && /No such file|not a picture/.test(notAPicture.error || ''),
     JSON.stringify([readPic, outsideRoot, noFile, notAPicture]));
 
   // a model that is said to see but cannot: the provider refuses, the picture becomes a description, the model is remembered

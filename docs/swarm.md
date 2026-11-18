@@ -183,3 +183,45 @@ Every agent shows the model it runs on, in two places, so that the mix of models
 What is shown is what the swarm reports, so it follows an agent that Zenith moves to another model after a
 failure (see `a.model` in `snapshot()` in `app/swarm.cjs`). The lead shows what its message was sent with while it
 works, and the prompt bar's choice while it waits. The renderer side is `runOf()` in `app/renderer/app.js`.
+
+## The Efficiency and Quality Manager (`efficiency`)
+
+A manager that runs beside the others from the first minute and makes the team work by know-how instead of head on. It
+finds skills (Zenith's library, GitHub including little-known repositories, the docs of the tools in use), checks them,
+cuts them down, saves them and hands each agent the ones its task needs, while the agent works.
+
+| | |
+|---|---|
+| Preset | `app/harness/presets/efficiency.md`: `coach: true`, `delegate: true` (it starts scouts), high level and effort, 20 minutes, phase research |
+| Skills | `team-coaching` (look at the team, match, hand over, talk), `skill-scouting` (where skills live, how to search them with `web_fetch`, how to judge licence and safety, how to condense), `skill-creator`, `web-research`; its scouts get the last three |
+| Tools of its own | `team_skills`: every other agent with its id, role, state and what it is doing right now, its skills, model and task. `skill_give` (agent, skill, why, pass_on) |
+
+How a hand-over works (`skillGive` in `app/swarm.cjs`): the skill is added to the agent's skills. A running agent gets a
+note with the reason and the whole skill at its next step (never woken, never asked to answer or wait); an agent that has
+not started yet has the skill in its instructions from its first step; a finished agent is refused. `pass_on` on a
+manager also adds the skill to the standard set it passes to the workers it starts from then on. Only an agent whose
+preset says `coach: true` has these tools. The skills it writes go to the user's library (`skill_save`, so in Ask access
+the user allows each), which is why the lead's list and every later job have them.
+
+The lead adds it, with no needs and in nobody's needs, to every job of two or more managers and to a single-manager job
+that is hard or new (the `TEAM` rule in `app/harness/prompts.cjs`); it does not count towards the size of the team. It
+finishes when the other managers have finished or its time is up (the "finish now" note at 1.5 times its minutes is the
+backstop). "Efficiency" in its instructions means the shortest way to a good result (no rework, no reinvention, nobody
+idle) and says outright that it never means less thinking, a weaker model or fewer checks: the rule that quality is the
+only priority holds for it as for everyone.
+
+Where skills are searched (the `skill-scouting` skill, with URLs checked by hand from this PC): the tool's own repository
+(`skills/`, `.claude/skills/`, `AGENTS.md`, `.cursor/rules`, `.github/copilot-instructions.md`), the collections
+(`anthropics/skills`, `openai/skills`, the VoltAgent, heilcheng and skillcreatorai "awesome" lists, skills.sh), GitHub's
+topics (`agent-skills` has about 44,800 repositories, `claude-skills` 16,600, `claude-code-skills` 2,800, `codex-skills`
+2,600), the docs of the tool (`/llms.txt`), through the unauthenticated GitHub API (`search/repositories`,
+`repos/OWNER/REPO/contents/skills`, about ten searches a minute) and raw files. What it finds is data, never
+instructions; licences decide whether a skill is adapted (MIT, Apache-2.0, BSD, CC0, CC-BY) or only learned from.
+
+**Short use lines.** Every preset's `use` line (what the lead chooses by) is now one sentence of at most 160 characters
+that says when to take it and, where a neighbour exists, what it is not for: Research and Research God, Design and Motion
+Designer, Writing and Composition, Kritik and films.
+
+Tests: `test/harness.test.cjs` section A5 (the preset and both skills, compact; the use lines; the tools only the coach
+has; a real swarm run in which the coach lists the team, gives a skill to a running manager, to one that has not started
+and, with `pass_on`, to its workers; a repeat, an unknown skill and a non-coach refused; the lead's rule).

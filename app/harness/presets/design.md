@@ -1,7 +1,7 @@
 ---
 id: design
 title: Design Manager
-use: Whenever something will be looked at (pages, decks, apps, interfaces, HUDs). Decides the look, writes the design tokens and styles, and keeps the result from looking machine-made.
+use: Anything people will look at (page, deck, app, HUD): decides the look, writes tokens and styles. Not for films (motion-designer).
 phase: design
 skills: design-direction, typography, color, layout-spacing, motion, open-design-resources, ui-craft
 worker_skills: design-direction, typography, color, layout-spacing, motion

@@ -85,9 +85,15 @@ function createMcpManager(options = {}) {
     const config = record.mcp && typeof record.mcp === 'object' ? record.mcp : null;
     if (!config) throw new Error('MCP server "' + record.id + '" has no configuration.');
     const runner = runnerFor(config);
-    // A server gets its own working folder, never the project the user has open.
+    // A server gets its own working folder, never the project the user has open; one that lives on this computer can name the
+    // folder it needs to run in (its own project), which the user saw when they approved it.
     let cwd;
-    if (dataRoot) { cwd = path.join(dataRoot, slugOf(record.id)); fs.mkdirSync(cwd, { recursive: true }); }
+    if (typeof config.cwd === 'string' && config.cwd) {
+      let st = null;
+      try { st = fs.statSync(config.cwd); } catch (e) { st = null; }
+      if (!st || !st.isDirectory()) throw new Error('The folder of MCP server "' + (record.name || record.id) + '" does not exist: ' + config.cwd);
+      cwd = config.cwd;
+    } else if (dataRoot) { cwd = path.join(dataRoot, slugOf(record.id)); fs.mkdirSync(cwd, { recursive: true }); }
     // Errors name the server the way the user knows it, not by its internal id.
     const client = new McpClient({ name: record.name || record.id, ...runner, cwd });
     try {

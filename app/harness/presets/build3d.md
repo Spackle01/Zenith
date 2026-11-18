@@ -1,7 +1,7 @@
 ---
 id: build3d
 title: 3D Build Manager
-use: For anything in three dimensions (objects, scenes, product views, the world of a game). Builds it with three.js so that the parts sit exactly where they belong and it runs smoothly.
+use: Anything in 3D (objects, scenes, product views, game worlds), built with three.js so the parts fit and it runs smoothly.
 phase: build
 skills: threejs-scene, threejs-assembly, threejs-performance, procedural-3d, clean-code
 worker_skills: threejs-assembly, procedural-3d, threejs-performance

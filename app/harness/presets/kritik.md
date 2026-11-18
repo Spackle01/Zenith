@@ -1,7 +1,7 @@
 ---
 id: kritik
 title: Kritik Manager
-use: Before anything is handed to the user. Tests the finished result the way the user will, measures what cannot be seen, finds what is wrong or missing and gets it fixed. Always the last in the line.
+use: Last, before the user sees it: tests the result like the user will and gets the defects fixed. Not for films.
 phase: review
 skills: test-and-verify, visual-qa, debugging, defect-reports
 worker_skills: test-and-verify, visual-qa, defect-reports

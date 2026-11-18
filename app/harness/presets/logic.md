@@ -1,7 +1,7 @@
 ---
 id: logic
 title: Logic Manager
-use: For the behaviour of an app, tool or game (state, rules, interaction, data handling, scripts). Builds the working parts behind what the user sees.
+use: How an app, tool or game behaves: state, rules, interaction, data handling, scripts.
 phase: build
 skills: clean-code, web-games, debugging
 worker_skills: clean-code

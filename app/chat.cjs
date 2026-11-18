@@ -113,10 +113,11 @@ function cleanModel(m) {
 }
 
 /* ---------- what the main agent remembers of a chat ---------- */
-// Per chat session: the CLI session handle and, for API models, the full history of the last turn.
+// Per chat session: the CLI session handle and, for API models, the full history of the last turn; `broken` says why the last turn
+// broke off (an error, the user's Stop), so that the next one is told.
 // A turn continues from it when the conversation the window sends is the one this memory belongs to:
 // same model, and the exchange before the new message is the one that was answered last.
-const memory = new Map();           // session -> { key, cli, last, history }
+const memory = new Map();           // session -> { key, cli, last, history, broken }
 const hash = (s) => crypto.createHash('sha1').update(String(s)).digest('hex');
 function recall(session, model, messages) {
   const key = model.group + '/' + model.provider + '/' + model.id;
@@ -126,7 +127,7 @@ function recall(session, model, messages) {
   let mem = memory.get(session);
   const continued = Boolean(mem && mem.key === key && prior.length && prior[prior.length - 1].role === 'assistant' && prevUser && hash(prevUser.content) === mem.last);
   if (!continued) {
-    mem = { key, cli: {}, last: '', history: null };
+    mem = { key, cli: {}, last: '', history: null, broken: '' };
     memory.delete(session);
     memory.set(session, mem);
     if (memory.size > 30) memory.delete(memory.keys().next().value);
@@ -238,8 +239,18 @@ function send(contents, req) {
     // What is new for the main agent in this turn; everything before it comes from its memory when it has one.
     const { mem, continued } = recall(session, model, messages);
     let input = latest + attached;
-    const state = continued || solo ? '' : swarm.stateNote();
+    // A turn that broke off leaves the lead without its own account of it (an API model's history of the turn is dropped, a CLI's
+    // session may be gone): it is told that, and what the team did meanwhile, so "continue" never starts from nothing.
+    const remembered = Boolean(mem.history) || Boolean(mem.cli && mem.cli.ref && mem.cli.model === model.id);
+    const interrupted = continued ? mem.broken : '';
+    const gap = continued && (Boolean(interrupted) || !remembered);
+    mem.broken = '';
+    const state = (!continued || gap) && !solo ? swarm.stateNote() : '';
     if (state) input += '\n\n' + state;
+    if (gap) {
+      const meanwhile = solo ? '' : swarm.reportsMessage(swarm.childrenOf('main'));
+      input += '\n\n' + P.resumed(interrupted, remembered) + (meanwhile ? '\n\n' + meanwhile : '');
+    }
     if (goal) {
       input += '\n\n' + P.goalRound(goal.objective, 1, goal.max);
       job.emit('goal', null, { state: 'active', round: 1, max: goal.max });
@@ -258,7 +269,7 @@ function send(contents, req) {
           let fresh = true, hist = null;
           const text = await engine.turn({
             model, effort, sys, messages: msgs, caller: 'main', session, signal: job.abort.signal, tools: defs, priority: 1000,
-            cli: mem.cli, resumeInput,
+            cli: mem.cli, resumeInput, keepOnError: true,
             onText: (t) => { if (fresh && out) job.emit('delta', '\n\n'); fresh = false; job.emit('delta', t); },
             onThink: () => job.emit('think'),
             onRetry: (n) => job.emit('step', 'Retrying (' + n + ')'),
@@ -314,7 +325,7 @@ function send(contents, req) {
           let hist = null;
           await engine.turn({
             model, effort, sys, messages: [...msgs, { role: 'user', content: nudge }], caller: 'main', session, signal: job.abort.signal, tools: defs, priority: 1000,
-            cli: mem.cli, resumeInput: nudge,
+            cli: mem.cli, resumeInput: nudge, keepOnError: true,
             onText: () => {},
             onThink: () => job.emit('think'),
             onRetry: (n) => job.emit('step', 'Retrying (' + n + ')'),
@@ -328,13 +339,15 @@ function send(contents, req) {
       }
     } catch (e) {
       mem.history = null;             // an unfinished turn is not in it: the next one starts from the conversation
-      if (job.cancelled || (e && e.aborted)) return job.end();
+      const stopped = job.cancelled || (e && e.aborted);
+      mem.broken = stopped ? 'the user stopped it' : String((e && e.message) || 'an error').replace(/\s+/g, ' ').trim().slice(0, 200);
+      if (stopped) return job.end();
       catalog.noteFailure(model.provider, e && e.message);
       return job.fail((e && e.message) || 'Something went wrong.');
     }
-    if (job.cancelled) mem.history = null;
+    if (job.cancelled) { mem.history = null; mem.broken = 'the user stopped it'; }
     else if (mem.history) mem.history = forgetPictures(mem.history);
-    if (!out && !job.cancelled) return job.fail('No answer came back.');
+    if (!out && !job.cancelled) { mem.broken = 'no answer came back'; return job.fail('No answer came back.'); }
     job.end();
   })().catch((e) => { catalog.noteFailure(model && model.provider, e && e.message); job.fail((e && e.message) || 'Something went wrong.'); }));
   return id;

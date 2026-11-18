@@ -59,3 +59,11 @@ a worker lists and saves through the real pipeline, the file is the library's ow
 Ask access, and that `/skill-creator` is wired in the renderer (highlight, slash menu, handler, prompt). A real model
 (DeepSeek v4.1 flash on OpenCode Go) made a 1960-character pull-request-review skill from the command's prompt with no
 team and no retry.
+
+## Skills that come from the web, and handing them to a running agent
+
+The Efficiency and Quality Manager (docs/swarm.md) finds skills online with `skill-scouting`, saves them with
+`skill_save` like any other skill (so they are the user's, in `userData/extensions/skills`) and gives them to agents that
+are already working with `skill_give` (a note at the agent's next step, or in its instructions if it has not started).
+Only that manager has `skill_give` and `team_skills`; a lead or a manager that starts workers still chooses their skills
+when it starts them.

@@ -1033,24 +1033,53 @@ function createPluginStore(opts) {
       return rec.status === 'error' ? fail(rec.error, { record: clone(rec) }) : { ok: true, record: clone(rec) };
     });
   }
-  // Connecting an npm MCP server by package name (the form the provider's documentation gives).
+  // A server that lives on this computer: a program and its arguments as the server's own README gives them (node server.js,
+  // python -m x, uvx x), optionally with the API keys it wants as environment variables and the folder it runs in.
+  function idForCommand(name, command, args) {
+    const base = String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'local-mcp';
+    return base + '-' + crypto.createHash('sha256').update(JSON.stringify([command, args])).digest('hex').slice(0, 8);
+  }
+  function localServer(input) {
+    const command = String(input.command).trim();
+    if (!command || command.length > 400 || /[\u0000-\u001f]/.test(command)) return { error: 'The command must be one program (a name on the PATH, or a full path) on one line; its arguments go in args.' };
+    const args = (Array.isArray(input.args) ? input.args : []).map((a) => String(a)).filter((a) => a && a.length <= 600 && !/\u0000/.test(a)).slice(0, 30);
+    const env = {};
+    const given = input.env && typeof input.env === 'object' && !Array.isArray(input.env) ? Object.entries(input.env).slice(0, 20) : [];
+    for (const [k, v] of given) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,99}$/.test(k) || typeof v !== 'string' || v.length > 4000 || /\u0000/.test(v)) return { error: 'env: names like API_KEY with text values, at most 20.' };
+      env[k] = v;
+    }
+    let cwd = '';
+    if (input.cwd != null && String(input.cwd).trim()) {
+      cwd = String(input.cwd).trim();
+      let st = null;
+      try { st = fs.statSync(cwd); } catch (e) { st = null; }
+      if (!path.isAbsolute(cwd) || !st || !st.isDirectory()) return { error: 'cwd must be the full path of an existing folder.' };
+    }
+    return { command, args, env, cwd };
+  }
+  // Connecting an MCP server: an npm package by name (the form the provider's documentation gives), or a program on this computer.
   async function connectMcp(input) {
     return locked(async () => {
-      const pkg = String((input && input.package) || '').trim();
-      if (!NAME_RE.test(pkg) || pkg.length > 214) return fail('A valid npm package name is required (for example "rea-agents").');
-      const version = input && input.version ? String(input.version).trim() : '';
-      if (version && !VERSION_RE.test(version)) return fail('The version must be a semantic version.');
-      const args = (Array.isArray(input && input.args) ? input.args : []).map((a) => String(a)).filter((a) => a && a.length <= 300).slice(0, 20);
-      const id = idForPackage(pkg, version);
-      if (records.some((r) => r.id === id)) return fail('MCP server "' + pkg + '" is already connected.');
+      const title = input && typeof input.title === 'string' ? input.title.trim().slice(0, 120) : '';
+      const description = input && typeof input.description === 'string' ? input.description.slice(0, 500) : '';
+      const base = { version: '', description, repository: '', commit: null, directory: null, enabled: true, status: 'enabled', error: null, capabilities: ['mcp'] };
+      let record;
+      if (input && typeof input.command === 'string' && input.command.trim()) {
+        const s = localServer(input);
+        if (s.error) return fail(s.error);
+        const name = title || (s.cwd ? path.basename(s.cwd) : '') || path.basename(s.command).replace(/\.(?:exe|cmd|bat)$/i, '') || 'Local MCP server';
+        record = { ...base, id: idForCommand(name, s.command, s.args), name, manifest: { mcp: { command: s.command, args: s.args } }, mcp: { package: '', version: '', args: s.args, command: s.command, env: s.env, cwd: s.cwd } };
+      } else {
+        const pkg = String((input && input.package) || '').trim();
+        if (!NAME_RE.test(pkg) || pkg.length > 214) return fail('A valid npm package name is required (for example "rea-agents"), or the program of a server on this computer as "command" with its "args".');
+        const version = input && input.version ? String(input.version).trim() : '';
+        if (version && !VERSION_RE.test(version)) return fail('The version must be a semantic version.');
+        const args = (Array.isArray(input && input.args) ? input.args : []).map((a) => String(a)).filter((a) => a && a.length <= 300).slice(0, 20);
+        record = { ...base, id: idForPackage(pkg, version), name: title || pkg, version, manifest: { mcp: { package: pkg, version, args } }, mcp: { package: pkg, version, args, command: '', env: {} } };
+      }
+      if (records.some((r) => r.id === record.id)) return fail('MCP server "' + record.name + '" is already connected.');
       if (!approve) return fail('Connecting an MCP server needs the user\'s approval, but no approval handler is configured.');
-      const record = {
-        id, name: input && typeof input.title === 'string' && input.title.trim() ? input.title.trim().slice(0, 120) : pkg,
-        version: version || '', description: input && typeof input.description === 'string' ? input.description.slice(0, 500) : '',
-        repository: '', commit: null, directory: null, enabled: true, status: 'enabled', error: null,
-        capabilities: ['mcp'], manifest: { mcp: { package: pkg, version, args } },
-        mcp: { package: pkg, version, args, command: '', env: {} },
-      };
       const infoForUser = {
         id: record.id, name: record.name, version: record.version, description: record.description, repository: '',
         commit: null, capabilities: ['mcp'], manifest: record.manifest, dependencies: {},

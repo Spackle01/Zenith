@@ -1,7 +1,7 @@
 ---
 id: idea
 title: Idea Manager
-use: At the very start of anything creative or open. Finds the concept, the structure and the extras that lift the result above what was asked. Fast; the others build on its direction.
+use: Start of anything creative or open: the concept, the structure and the extras that lift the result. Quick; the others build on it.
 phase: concept
 skills: ideation
 worker_skills: ideation

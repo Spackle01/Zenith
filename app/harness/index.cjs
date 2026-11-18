@@ -2,8 +2,8 @@
 
 // Zenith's harness: the working environment every agent gets. Each group of tools is its own module with
 // the same shape ({ defs, call }), so a new group plugs in here without touching the others.
-//   files     read, write, edit, list, glob, grep        (fs-tools; workspace only; read before overwrite/edit)
-//   shell     shell, job_output, job_kill                (shell-tools; PowerShell/bash in the workspace; long runs become jobs)
+//   files     read, write, edit, list, glob, grep        (fs-tools; the workspace, and any path the user asks for: Ask access asks first; read before overwrite/edit)
+//   shell     shell, job_output, job_kill                (shell-tools; PowerShell/bash, in the workspace or another folder; long runs become jobs)
 //   view      page_check, page_audit                     (view-tools; opens a page like the user will and reports what happens;
 //                                                         the audit measures every view for visual defects in one call)
 //   image     view_image                                 (image-tools; a picture file comes into the conversation: seen, or described for a model that cannot see)
@@ -48,32 +48,24 @@ const spillDir = () => {
   return d;
 };
 
-const files = createFsTools({ getRoot: () => state.root, extraReadRoots: () => [spillDir()] });
-const shell = createShellTools({
-  getRoot: () => state.root,
-  spillDir,
-  approve: async (agent, info) => {
-    if (state.access === 'turbo') return true;
-    if (!state.approver) return false;
-    try { return Boolean(await state.approver({ agent, ...info })); } catch (e) { return false; }
-  },
-});
+// Ask access asks the user before a shell command, a web request and a path outside the workspace; Turbo lets them through.
+const askUser = async (agent, info) => {
+  if (state.access === 'turbo') return true;
+  if (!state.approver) return false;
+  try { return Boolean(await state.approver({ agent, ...info })); } catch (e) { return false; }
+};
+const files = createFsTools({ getRoot: () => state.root, extraReadRoots: () => [spillDir()], approveOutside: askUser });
+const shell = createShellTools({ getRoot: () => state.root, spillDir, approve: askUser });
 
 const view = createViewTools({ getRoot: () => state.root, spillDir });
 // view_image reads the workspace, the folder of the user's attachments and what Zenith writes for itself (page screenshots, pictures for a describer).
 const images = createImageTools({
   getRoot: () => state.root,
   extraRoots: () => [spillDir(), path.join(app.getPath('userData'), 'chat'), path.join(app.getPath('userData'), 'attachments')],
+  approveOutside: askUser,
 });
 // In Ask access a request to the web waits for the user's Allow, like a shell command.
-const web = createWebTools({
-  getRoot: () => state.root,
-  approve: async (agent, info) => {
-    if (state.access === 'turbo') return true;
-    if (!state.approver) return false;
-    try { return Boolean(await state.approver({ agent, ...info })); } catch (e) { return false; }
-  },
-});
+const web = createWebTools({ getRoot: () => state.root, approve: askUser });
 
 const S = {
   str: (description, extra) => ({ type: 'string', description, ...extra }),
@@ -326,7 +318,8 @@ function projectNotes() {
 
 module.exports = {
   defsFor, call, describe, environment, projectNotes,
-  setRoot(p) { state.root = p || null; },
+  // The user's yes to a path outside the workspace lasts for the turn (chat.cjs sets the root at the start of each): the next turn asks again.
+  setRoot(p) { state.root = p || null; files.forgetGrants(); images.forgetGrants(); },
   root: () => state.root,
   // Brain mode: read/write tools for every role while on. Counting starts with each turn, so the
   // chat can tell a turn that worked but wrote nothing down.
@@ -340,7 +333,8 @@ module.exports = {
   talkOn: () => state.brain && Boolean(brain.root()),      // the team talks in the brain (brain_talk) instead of through the board and messages
   brainPrompt: (opts) => (state.brain ? brainPrompt.text(opts) : ''),
   brainTasks,
-  setAccess(a) { state.access = a === 'ask' ? 'ask' : 'turbo'; },
+  // Changing the access forgets what the user let through before: a yes given in Turbo is not a yes in Ask.
+  setAccess(a) { state.access = a === 'ask' ? 'ask' : 'turbo'; files.forgetGrants(); images.forgetGrants(); },
   setApprover(fn) { state.approver = fn; },
   setSink(fn) { state.sink = typeof fn === 'function' ? fn : () => {}; },
   setPluginHost(h) { pluginTools.setHost(h); },

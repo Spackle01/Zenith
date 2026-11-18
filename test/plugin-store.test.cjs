@@ -531,3 +531,40 @@ test('an npm MCP server connects without a repository and survives a restart', a
   const rm = await second.store.remove(listed[0].id);
   assert.equal(rm.ok, true, rm.error);
 });
+test('an MCP server that is already on this computer connects by its command, in its own folder, with its keys', async () => {
+  const root = tempDir('root');
+  const server = tempDir('my-mcp');                       // a folder anywhere on the disk, outside the store
+  const { store, events } = makeStore(root, {});
+  await store.init();
+  const res = await store.connectMcp({ command: 'node', args: [path.join(server, 'index.js'), '--stdio'], env: { API_KEY: 'secret-1' }, cwd: server, title: 'My MCP' });
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.record.name, 'My MCP');
+  assert.equal(res.record.mcp.command, 'node');
+  assert.deepEqual(res.record.mcp.args, [path.join(server, 'index.js'), '--stdio']);
+  assert.equal(res.record.mcp.cwd, server);
+  assert.deepEqual(res.record.mcp.env, { API_KEY: 'secret-1' });
+  assert.equal(events.activated.length, 1);
+  // The user is told exactly what runs, where, and which variables it gets, never their values.
+  const text = require('../app/plugin-approval.cjs').describe(events.approved);
+  assert.match(text.detail, /MCP server: runs node .*index\.js --stdio/);
+  assert.match(text.detail, /In the folder: /);
+  assert.match(text.detail, /Given the environment variables: API_KEY/);
+  assert.doesNotMatch(text.detail, /secret-1/);
+  assert.match(text.detail, /runs this program on this computer/);
+  // It survives a restart, and the same server is not connected twice.
+  const again = await store.connectMcp({ command: 'node', args: [path.join(server, 'index.js'), '--stdio'], cwd: server, title: 'My MCP' });
+  assert.equal(again.ok, false);
+  assert.match(again.error, /already connected/);
+  const second = makeStore(root, {});
+  await second.store.init();
+  assert.equal(second.store.list()[0].mcp.command, 'node');
+});
+test('a local MCP server is refused when its folder is missing, its command is not one program, or its variables are odd', async () => {
+  const root = tempDir('root');
+  const { store } = makeStore(root, {});
+  await store.init();
+  assert.match((await store.connectMcp({ command: 'node', args: ['x.js'], cwd: path.join(root, 'no-such-folder') })).error, /cwd must be the full path of an existing folder/);
+  assert.match((await store.connectMcp({ command: 'node\nrm -rf /', args: [] })).error, /one program/);
+  assert.match((await store.connectMcp({ command: 'node', args: ['x.js'], env: { 'BAD NAME': 'x' } })).error, /env:/);
+  assert.match((await store.connectMcp({ args: ['x.js'] })).error, /npm package name is required.*"command"/);
+});

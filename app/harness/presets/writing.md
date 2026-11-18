@@ -1,7 +1,7 @@
 ---
 id: writing
 title: Writing Manager
-use: When text is the product itself (articles, documentation, long page copy, product texts, stories). Writes it clear, exact and free of the usual machine tone. Not needed for slides or short interface texts; the Composition Manager writes those.
+use: Text is the product: articles, docs, long copy, stories. Not slides or short interface text (composition writes those).
 phase: design
 skills: clear-writing
 worker_skills: clear-writing

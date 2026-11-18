@@ -1,7 +1,7 @@
 ---
 id: composition
 title: Composition Manager
-use: The one who makes many parts into one piece. Either lays out the structure first (files, interfaces, shared values) so that builders work side by side and then assembles their parts, or takes the material of others (concept, facts, design) and composes the result from it, words included.
+use: Makes many parts one piece: lays the structure for builders and assembles their parts, or composes the result from others' material, words included.
 phase: compose
 skills: structure-and-contract, integration, slide-decks, clear-writing, clean-code
 worker_skills: clean-code

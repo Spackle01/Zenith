@@ -12,6 +12,7 @@ arrive the same way and live in `%APPDATA%\Zenith\plugins`.
 | An **Agent Skill** (a folder with a `SKILL.md`) | The open Agent Skills format | One skill |
 | A **marketplace** (`.claude-plugin/marketplace.json`) | Claude Code | Lists its plugins; you pick one |
 | An **MCP server** (a repository with a `server.json`) | The MCP registry | Started with npx |
+| An **MCP server on this computer** (a program the user already has) | The user, through the agent | Started by its command, arguments, variables and folder; the approval says exactly what runs (docs/access.md) |
 
 ## Links Zenith accepts
 

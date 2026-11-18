@@ -91,6 +91,24 @@ const TALK_READ = {
   params: S.obj({ topic: S.str('A thread: its topic or [[name]]. Leave out for the overview.') }),
 };
 
+/* The coach (a preset with coach: true, the Efficiency and Quality Manager) sees what every agent works by and hands a skill to an
+   agent that is already working. Nobody else has these: a manager chooses its workers' skills when it starts them. */
+const TEAM_SKILLS = {
+  name: 'skills',
+  description: 'Who is on the team and what each one works by: for every agent its id, name, preset, state (and what it is doing right now), the skills it has and its task. Look here for agents that work without the know-how their task needs, and again after every wait: workers start while you work.',
+  params: S.obj({}),
+};
+const SKILL_GIVE = {
+  name: 'give',
+  description: 'Hand a skill to an agent of the team, a manager or a worker, while it works: it reads the skill at its next step and keeps it; an agent that has not started yet starts with it. The skill is from skill_get (Zenith\'s library, skills saved with skill_save, plugins). Nobody has to answer or wait for it. Give a skill only when it changes what this agent does next.',
+  params: S.obj({
+    agent: S.str('The agent\'s id (e.g. "m2" or "m2.w1") or exact name.'),
+    skill: S.str('The id of the skill.'),
+    why: S.str('One line for the agent: what the skill is for in its task and the first thing to do with it.'),
+    pass_on: S.bool('Only for a manager that starts workers: also add the skill to the standard set it passes to the workers it starts from now on.'),
+  }, ['agent', 'skill']),
+};
+
 const TEAM_WAIT = {
   name: 'wait',
   description: 'Wait for a teammate whose result you cannot go on without: returns the moment they have finished, with their report and their files (at once if they already have). First do everything you can do without it. Never wait by running a shell command or by reading a file again and again.',
@@ -251,10 +269,11 @@ function subagentSubtools(role) {
 const flat = (prefix, list) => list.map((s) => ({ name: prefix + '_' + s.name, description: s.description, parameters: s.params }));
 
 // What an agent role can call. opts.delegate: this manager may start workers. opts.architect: it publishes the structure.
+// opts.coach: it sees what every agent works by and hands skills to running ones (the Efficiency and Quality Manager).
 // opts.brainTalk (Brain mode with a project open): the team talks in the brain, so brain_talk and brain_talks stand where
 // board_post, board_read and team_message stand otherwise.
 //   lead      team_start, subagent_*, blueprint_write, board_post, board_read          (brain_talk, brain_talks)
-//   manager   (subagent_*), (blueprint_write), team_message, team_wait, board_post, board_read   (brain_talk, brain_talks, team_wait)
+//   manager   (subagent_*), (blueprint_write), (team_skills, skill_give), team_message, team_wait, board_post, board_read   (brain_talk, brain_talks, team_wait)
 //   worker    team_message, team_wait, board_post, board_read                          (brain_talk, brain_talks, team_wait)
 function forRole(role, opts = {}) {
   if (role !== 'main' && role !== 'manager' && role !== 'worker') return [];
@@ -263,7 +282,8 @@ function forRole(role, opts = {}) {
   if (role === 'main') return [...flat('team', [TEAM_START()]), ...flat('subagent', subagentSubtools('main')), ...flat('blueprint', [BLUEPRINT_WRITE]), ...board];
   const down = role === 'manager' && opts.delegate ? flat('subagent', subagentSubtools('manager')) : [];
   const plan = role === 'manager' && opts.architect ? flat('blueprint', [STRUCTURE_WRITE]) : [];
-  return [...down, ...plan, ...flat('team', talk ? [TEAM_WAIT] : [TEAM_MESSAGE, TEAM_WAIT]), ...board];
+  const coach = role === 'manager' && opts.coach ? [...flat('team', [TEAM_SKILLS]), ...flat('skill', [SKILL_GIVE])] : [];
+  return [...down, ...plan, ...coach, ...flat('team', talk ? [TEAM_WAIT] : [TEAM_MESSAGE, TEAM_WAIT]), ...board];
 }
 
 // Flat list of callable subtools: "artifact_create", ...

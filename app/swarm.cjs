@@ -122,7 +122,7 @@ const viaCli = (caller) => { const m = caller === 'main' ? mainModel : (agents.g
 const toolsOf = (caller) => {
   const a = agents.get(caller);
   const role = roleOf(caller);
-  const base = caller === 'main' ? mainOpts : { delegate: Boolean(a && a.delegate), architect: Boolean(a && a.architect) };
+  const base = caller === 'main' ? mainOpts : { delegate: Boolean(a && a.delegate), architect: Boolean(a && a.architect), coach: Boolean(a && a.coach) };
   // decision_ask is handed out, not global: the lead and managers decide who gets one (decision_grant).
   return harness.defsFor(role, {
     ...base,
@@ -1030,7 +1030,7 @@ async function draft(caller, args, taken) {
     spec: {
       role: parent ? 'worker' : 'manager', parent: caller, name, task: task.slice(0, 20000),
       preset: preset ? preset.id : '', presetTitle: preset ? preset.title : parent ? '' : cleanRole(args.role), presetBody: preset ? preset.body : '',
-      delegate: !parent && (preset ? preset.delegate : true), architect: Boolean(preset && preset.architect), reopen: Boolean(preset && preset.reopen), tests: Boolean(preset && preset.tests),
+      delegate: !parent && (preset ? preset.delegate : true), architect: Boolean(preset && preset.architect), reopen: Boolean(preset && preset.reopen), tests: Boolean(preset && preset.tests), coach: Boolean(preset && preset.coach),
       skills, passSkills: preset ? preset.workerSkills : [], after: preset ? preset.after : [],
       minutes: preset ? preset.minutes : parent ? WORKER_MINUTES : 6,
       want: { ref, level: catalog.liftLevel(catalog.LEVELS.includes(args.level) ? args.level : preset ? preset.level : 'medium'), effort: catalog.lift(catalog.EFFORTS.includes(args.effort) ? args.effort : preset ? preset.effort : 'medium') },
@@ -1491,7 +1491,41 @@ async function teamWait(caller, args, signal) {
   return out;
 }
 
-const TEAM_TOOLS = { team_start: teamStart, blueprint_write: blueprintWrite, board_post: boardPost, board_read: boardRead, team_message: teamMessage, team_wait: teamWait, brain_talk: brainTalk, brain_talks: brainTalks, decision_grant: decisionGrant };
+const TEAM_TOOLS = { team_start: teamStart, blueprint_write: blueprintWrite, board_post: boardPost, board_read: boardRead, team_message: teamMessage, team_wait: teamWait, brain_talk: brainTalk, brain_talks: brainTalks, decision_grant: decisionGrant, team_skills: teamSkills, skill_give: skillGive };
+
+// The coach (a preset with coach: true) sees what every agent of the team works by, and hands skills to agents that are already at work.
+const stateWord = (o) => (o.status === 'queued' ? 'queued' : isWorking(o) ? 'working' + (o.activity ? ': ' + oneLine(o.activity, 70) : '') : o.status);
+function teamSkills(caller) {
+  const rows = [...agents.values()].filter((o) => o.id !== caller && o.status !== 'failed' && o.status !== 'stopped');
+  if (!rows.length) return 'Nobody else is on the team yet. Look again after a short wait.';
+  return 'The team (id, name, role, state · skills · model · task). skill_get lists the skills you can give.\n' + rows.map((o) =>
+    '- ' + o.id + ' ' + label(o) + ', ' + (o.presetTitle || (o.role === 'worker' ? 'worker of ' + o.parent : 'manager')) + ' · ' + stateWord(o) + ' · skills: ' + (o.skills.length ? o.skills.join(', ') : 'none') +
+    (o.model ? ' · ' + (o.model.name || o.model.id) + (o.effort ? ' ' + o.effort : '') : '') + ' · ' + oneLine(o.task, 220)).join('\n');
+}
+function skillGive(caller, args) {
+  const me = agents.get(caller);
+  if (!me || !me.coach) return { error: 'Only the Efficiency and Quality Manager hands skills to other agents.' };
+  const o = findIn([...agents.values()].filter((x) => x.id !== caller), args.agent);
+  if (!o) return { error: 'No agent "' + String(args.agent || '') + '". team_skills lists them with their ids.' };
+  const id = library.known([args.skill])[0];
+  if (!id) return { error: 'Unknown skill "' + String(args.skill || '') + '". skill_get lists them; a skill you found is saved with skill_save first.' };
+  if (!isPending(o)) return { error: o.id + ' ' + label(o) + ' has finished (' + o.status + '): a skill changes nothing now.' };
+  const k = library.skill(id);
+  const pass = args.pass_on === true && o.role === 'manager' && o.delegate;
+  const had = o.skills.includes(id);
+  if (had && !(pass && !o.passSkills.includes(id))) return o.id + ' ' + label(o) + ' already works by ' + id + '.';
+  if (!had) o.skills = [...o.skills, id];
+  if (pass && !o.passSkills.includes(id)) o.passSkills = [...o.passSkills, id];
+  const why = oneLine(args.why, 300);
+  // A running agent reads the skill at its next step (it never wakes one that is waiting); one that has not started has it from its first.
+  if (!had && isWorking(o)) {
+    mail(o.id, 'Note from Zenith: ' + whoIs(caller) + ' gives you a skill for your task: “' + k.title + '” (' + k.id + ')' + (why ? ': ' + why : '') +
+      '.\nWork by it from now on; it adds to your skills and replaces none.' + (pass ? ' It is also in the set you pass to the workers you start from now on.' : '') + '\n\n' + tw(k.body), true);
+  }
+  setActivity(me, 'Gave ' + k.id + ' to ' + o.id);
+  runlog.log('skill.give', { by: caller, to: o.id, skill: k.id, why: why || undefined, state: o.status });
+  return 'Gave ' + k.id + ' to ' + o.id + ' ' + label(o) + (isWorking(o) ? ': it reads it at its next step.' : ': it has it from its first step.') + (pass ? ' Its workers get it too from now on.' : '');
+}
 
 // The lead and managers decide who gets the decision model: work that is many small bounded judgements
 // wants one; building and writing do not. A grant changes the agent's tool list from its next step.

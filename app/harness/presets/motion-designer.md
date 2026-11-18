@@ -1,7 +1,7 @@
 ---
 id: motion-designer
 title: Motion Designer Manager
-use: For a film made in code: a video, animation, showreel, product or launch film, explainer, motion graphics, an animated logo or intro. Owns it from brief to MP4 (storyboard, style, sound, build) with critics of its own. Not for motion inside a web page or app: that is the Design Manager's.
+use: A film made in code: video, animation, showreel, launch film, animated logo. Brief to MP4. Not motion inside a page (design).
 phase: build
 skills: film-in-code, web-research
 worker_skills: film-in-code

@@ -1,10 +1,15 @@
 'use strict';
 
-// File tools for an agent working inside a user-chosen workspace folder.
+// File tools for an agent working in a user-chosen workspace folder.
 // getRoot() is read on every call, so opening or closing a folder takes effect immediately.
 // Paths under extraReadRoots() are readable but never writable (spill files live outside the workspace).
+// A path outside the workspace is for what the user asks for (a folder they name, a config file elsewhere, a program to connect):
+// with approveOutside given, Zenith asks first (Ask access) or lets it through (Turbo), the same as for a shell command. One approval
+// covers the file, or the whole folder for list, glob and grep, until the turn ends (forgetGrants); a write also covers reading.
+// Without approveOutside a path outside the workspace is refused.
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const SKIP = new Set(['.git', 'node_modules', '.hg', '.svn', '__pycache__', '.DS_Store']);
@@ -24,8 +29,8 @@ const S = {
   obj: (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false }),
 };
 const def = (name, description, properties, required = []) => ({ name, description, parameters: S.obj(properties, required) });
-const FP = S.str('File path, relative to the workspace root or absolute.');
-const P = S.str('Path, relative to the workspace root or absolute; defaults to the workspace root.');
+const FP = S.str('File path, relative to the workspace root or absolute (~ is the home folder). A path outside the workspace is for what the user asked for.');
+const P = S.str('Path, relative to the workspace root or absolute (~ is the home folder); defaults to the workspace root. Outside the workspace only for what the user asked for.');
 
 const defs = [
   def('read', 'Read a text file from the workspace. Returns numbered lines; use offset/limit for long files.', {
@@ -153,10 +158,12 @@ async function walkFiles(dir, visit) {
   return true;
 }
 
-function createFsTools({ getRoot, extraReadRoots } = {}) {
+function createFsTools({ getRoot, extraReadRoots, approveOutside } = {}) {
   const extraFn = typeof extraReadRoots === 'function' ? extraReadRoots : () => [];
   const states = new Map();
   const reCache = new Map();
+  const grants = { read: [], write: [] };           // what the user let through outside the workspace: { abs, tree }
+  const forgetGrants = () => { grants.read = []; grants.write = []; };
 
   function stateFor(agentId) {
     if (!states.has(agentId)) states.set(agentId, new Map());
@@ -174,10 +181,26 @@ function createFsTools({ getRoot, extraReadRoots } = {}) {
     if (!root) return { error: 'No workspace folder is open. Ask the user to choose one with New Folder.' };
     if (p != null && typeof p !== 'string') return { error: 'path must be a string.' };
     const rootAbs = path.resolve(String(root));
-    const abs = path.resolve(rootAbs, p == null || p === '' ? '.' : p);
+    const raw = p == null || p === '' ? '.' : /^~(?:[\\/]|$)/.test(p) ? path.join(os.homedir(), p.slice(1)) : p;
+    const abs = path.resolve(rootAbs, raw);
     if (isInside(rootAbs, abs)) return { abs, rootAbs };
     if (allowExtra) for (const r of readRoots()) if (isInside(path.resolve(String(r)), abs)) return { abs, rootAbs };
+    if (typeof approveOutside === 'function') return { abs, rootAbs, outside: true };
     return { error: 'Path is outside the workspace.' };
+  }
+
+  const grantedFor = (list, abs) => list.some((g) => (g.tree ? isInside(g.abs, abs) : norm(g.abs) === norm(abs)));
+  // resolvePath, and for a path outside the workspace the user's say: verb is read (read, list, glob, grep) or write (write, edit).
+  async function locate(agentId, p, allowExtra, verb, what) {
+    const r = resolvePath(p, allowExtra);
+    if (r.error || !r.outside) return r;
+    if (grantedFor(grants.write, r.abs) || (verb === 'read' && grantedFor(grants.read, r.abs))) return r;
+    let ok = false;
+    try { ok = Boolean(await approveOutside(agentId, { command: what + ' ' + r.abs, description: 'Outside the workspace' })); } catch (e) { ok = false; }
+    if (!ok) return { error: 'The user did not allow access to ' + toSlash(r.abs) + ', which is outside the workspace. Work in the workspace, or ask the user to allow it.' };
+    const st = await fs.promises.stat(r.abs).catch(() => null);
+    grants[verb].push({ abs: r.abs, tree: Boolean(st && st.isDirectory()) });
+    return r;
   }
 
   // Relative to the workspace root with forward slashes; absolute for files in extra read roots.
@@ -204,7 +227,7 @@ function createFsTools({ getRoot, extraReadRoots } = {}) {
 
   async function readTool(agentId, a) {
     if (typeof a.path !== 'string' || a.path === '') return { error: 'path is required.' };
-    const r = resolvePath(a.path, true);
+    const r = await locate(agentId, a.path, true, 'read', 'read');
     if (r.error) return r;
     const rel = short(r.abs, r.rootAbs);
     const st = await statPath(r.abs, rel, 'file');
@@ -235,7 +258,7 @@ function createFsTools({ getRoot, extraReadRoots } = {}) {
   async function writeTool(agentId, a) {
     if (typeof a.path !== 'string' || a.path === '') return { error: 'path is required.' };
     if (typeof a.content !== 'string') return { error: 'content is required.' };
-    const r = resolvePath(a.path, false);
+    const r = await locate(agentId, a.path, false, 'write', 'write');
     if (r.error) return r;
     const rel = short(r.abs, r.rootAbs);
     const st = await fs.promises.stat(r.abs).catch(() => null);
@@ -261,7 +284,7 @@ function createFsTools({ getRoot, extraReadRoots } = {}) {
     if (typeof a.old_string !== 'string' || a.old_string === '') return { error: 'old_string must not be empty.' };
     if (typeof a.new_string !== 'string') return { error: 'new_string is required.' };
     if (a.old_string === a.new_string) return { error: 'old_string and new_string are the same.' };
-    const r = resolvePath(a.path, false);
+    const r = await locate(agentId, a.path, false, 'write', 'edit');
     if (r.error) return r;
     const rel = short(r.abs, r.rootAbs);
     const st = await statPath(r.abs, rel, 'file');
@@ -288,8 +311,8 @@ function createFsTools({ getRoot, extraReadRoots } = {}) {
     return `Edited ${rel} (${a.replace_all ? count : 1} replacement(s))\n` + snippet(out, idx, newS);
   }
 
-  async function listTool(_agentId, a) {
-    const r = resolvePath(a.path, false);
+  async function listTool(agentId, a) {
+    const r = await locate(agentId, a.path, false, 'read', 'list');
     if (r.error) return r;
     const rel = short(r.abs, r.rootAbs);
     const st = await statPath(r.abs, rel, 'folder');
@@ -315,9 +338,9 @@ function createFsTools({ getRoot, extraReadRoots } = {}) {
     return out.join('\n');
   }
 
-  async function globTool(_agentId, a) {
+  async function globTool(agentId, a) {
     if (typeof a.pattern !== 'string' || a.pattern === '') return { error: 'pattern is required.' };
-    const r = resolvePath(a.path, false);
+    const r = await locate(agentId, a.path, false, 'read', 'glob');
     if (r.error) return r;
     const rel = short(r.abs, r.rootAbs);
     const st = await statPath(r.abs, rel, 'folder');
@@ -339,7 +362,7 @@ function createFsTools({ getRoot, extraReadRoots } = {}) {
     return out.join('\n');
   }
 
-  async function grepTool(_agentId, a) {
+  async function grepTool(agentId, a) {
     if (typeof a.pattern !== 'string' || a.pattern === '') return { error: 'pattern is required.' };
     let re;
     try {
@@ -347,7 +370,7 @@ function createFsTools({ getRoot, extraReadRoots } = {}) {
     } catch (e) {
       return { error: 'Invalid regular expression: ' + e.message };
     }
-    const r = resolvePath(a.path, false);
+    const r = await locate(agentId, a.path, false, 'read', 'grep');
     if (r.error) return r;
     const rel = short(r.abs, r.rootAbs);
     const st = await statPath(r.abs, rel, 'file or folder');
@@ -400,7 +423,7 @@ function createFsTools({ getRoot, extraReadRoots } = {}) {
     }
   }
 
-  return { defs, call, forget: (agentId) => { states.delete(agentId); } };
+  return { defs, call, forget: (agentId) => { states.delete(agentId); }, forgetGrants };
 }
 
 module.exports = { createFsTools };

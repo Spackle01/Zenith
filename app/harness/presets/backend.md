@@ -1,7 +1,7 @@
 ---
 id: backend
 title: Backend Manager
-use: When the job needs a server, an API, stored data, accounts or integrations. Designs the interface first so that others can build against it, then builds and proves it.
+use: Needs a server, an API, stored data, accounts or integrations: interface first so others can build against it, then the build.
 phase: build
 skills: api-design, backend-security, service-basics, clean-code, debugging
 worker_skills: api-design, backend-security, service-basics, clean-code

@@ -428,6 +428,11 @@ async function seeing(o, shown) {
 // result, instead of starting a new process from a text transcript that remembers none of it.
 const resumeOf = (o) => (o.cli && o.cli.ref && o.cli.model === o.model.id && typeof o.resumeInput === 'string' && o.resumeInput.trim() ? o.cli.ref : null);
 const keepSession = (o, ref) => { if (o.cli && ref) { o.cli.ref = ref; o.cli.model = o.model.id; } };
+// A turn that broke off (an error, the user's Stop) leaves the CLI's own session behind, with every tool call and result of it.
+// With o.keepOnError (the user's own conversation: chat.cjs) the handle keeps it, so that "continue" resumes that session and the agent
+// still knows what it was doing, instead of starting a new process from a transcript of the messages only. If the session turns out to
+// be gone, withSession starts over from the transcript.
+const keepBroken = (o, ref) => { if (o.keepOnError) keepSession(o, ref); };
 // A resumed session that is gone (cleaned up, another machine) fails before it does anything: start over from the transcript.
 async function withSession(run, o) {
   if (!resumeOf(o)) return run(o);
@@ -511,6 +516,7 @@ async function runClaude(o) {
       settled = true;
       o.signal.removeEventListener('abort', onAbort);
       watch.stop();
+      keepBroken(o, sid);
       if (code === 'result') setTimeout(() => killTree(child), EXIT_GRACE).unref();
       if (o.signal.aborted) return reject(new Aborted());
       if (dead) return reject(new Error('Claude Code stopped responding.'));
@@ -601,6 +607,7 @@ async function runCodex(o) {
       settled = true;
       o.signal.removeEventListener('abort', onAbort);
       watch.stop();
+      keepBroken(o, thread);
       if (code === 'turn') setTimeout(() => killTree(child), EXIT_GRACE).unref();
       if (o.signal.aborted) return reject(new Aborted());
       if (dead) return reject(new Error('Codex stopped responding.'));
@@ -685,6 +692,7 @@ async function runAgy(o) {
       settled = true;
       o.signal.removeEventListener('abort', onAbort);
       watch.stop();
+      keepBroken(o, conversation);
       if (code === 'result') { try { child.stdin.end(); } catch (e) {} setTimeout(() => killTree(child), EXIT_GRACE).unref(); }
       if (o.signal.aborted) return reject(new Aborted());
       if (dead) return reject(new Error('Antigravity stopped responding.'));
@@ -713,6 +721,7 @@ async function runAgy(o) {
         session, signal, onText(t), onThink(), callTool(name,args), inbox()->[string],
         replay: true when the text is not shown live (a broken stream may then be replayed),
         cli: {ref,model} session handle kept by the caller, resumeInput: what is new since the last turn,
+        keepOnError: true keeps the CLI session when the turn breaks off, so the next turn resumes it,
         maxRounds }  ->  final text */
 function turn(o) {
   const m = o.model || {};

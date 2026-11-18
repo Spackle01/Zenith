@@ -1798,8 +1798,13 @@ function chatFinish(c) {
   if (c.thought) { c.thought.settle(); c.thought = null; }
   if (!c.err) chatFlush(c); else { cancelAnimationFrame(c.raf); c.raf = 0; }
   c.text = c.text.trim();
-  if (c.text.trim()) { history.push({ role: 'assistant', content: c.text }); saveChat(); }
-  else if (history.length && history[history.length - 1].role === 'user') history.pop();
+  // A message the agent never received leaves no trace. One it did receive stays in the conversation, even when its turn broke off
+  // (an error, Stop) with nothing said: the agent's next turn is built from this history, and "continue" must still know the task.
+  if (c.text) { history.push({ role: 'assistant', content: c.text }); saveChat(); }
+  else if (history.length && history[history.length - 1].role === 'user') {
+    if (c.unsent) history.pop();
+    else { history.push({ role: 'assistant', content: '[The user stopped this turn before any answer came.]' }); saveChat(); }
+  }
   current = null;
   PB.setBusy(false);
   scroll();
@@ -1860,7 +1865,9 @@ function onChatEvent(ev) {
     c.el = el;
     c.el.className = 'msg zen err';
     c.el.textContent = ev.text || 'Something went wrong.';
-    c.text = '';
+    // What the agent had said before it broke off stays in the conversation, with the error: "continue" starts from it.
+    const said = c.text.trim();
+    c.text = c.unsent ? '' : (said ? said + '\n\n' : '') + '[The turn stopped here with an error: ' + (ev.text || 'Something went wrong.') + ']';
     c.err = true;
     c.finished = true;
     chatFinish(c);
@@ -2208,6 +2215,7 @@ async function ask(text, meta, extra, shown) {
   try {
     await shell.chat.send({ id: c.id, model: modelOf(meta.model), messages: history.slice(), session, access: accessMode(), effort: meta.effort || PB.effort(), work: WorkMode.get(), brain: BrainMode.get(), ...extra });
   } catch (e) {
+    c.unsent = true;          // nothing reached the agent: the message is taken back out of the conversation
     onChatEvent({ id: c.id, type: 'error', text: 'Could not send the message.' });
   }
 }

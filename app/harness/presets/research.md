@@ -1,7 +1,7 @@
 ---
 id: research
 title: Research Manager
-use: Whenever the result depends on facts, sources, real examples or pictures. Finds and checks them on the web and hands them over ready to use.
+use: The job needs facts, sources, real examples or pictures: finds and checks them on the web. Plain facts, not hard problems (research-god).
 phase: research
 skills: web-research, fact-sheet, image-sourcing
 worker_skills: web-research, fact-sheet
