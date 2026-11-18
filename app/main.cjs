@@ -174,7 +174,7 @@ ipcMain.on('settings:open', openSettings);
 ipcMain.handle('app:version', () => app.getVersion());
 
 // Updates: the button in the corner lights up by itself when a newer Zenith has been released (updater.cjs).
-// 0.0.16-a is written the way the releases are named: 0.0.16a.
+// 0.0.17-a is written the way the releases are named: 0.0.17a.
 const shownVersion = (v) => String(v || '').replace(/-(?=[a-z])/i, '');
 const updater = require('./updater.cjs').createUpdater({
   version: app.getVersion(),
