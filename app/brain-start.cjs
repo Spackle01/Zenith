@@ -101,9 +101,9 @@ function ensure() {
   }
   brain.ensureKindGroups(name);
   const seeded = [];
-  const info = brain.list(name);
-  const marker = path.join(info.root, '.zenith', 'seeded.json');
-  if (info.count <= 1 && !fs.existsSync(marker)) {
+  const rootDir = path.join(brain.brainsRoot(), name);
+  const marker = path.join(rootDir, '.zenith', 'seeded.json');
+  if (!fs.existsSync(marker) && brain.list(name).count <= 1) {
     const entries = topLevel(root);
     const notes = [entries.length ? layoutNote(entries) : null, stackNote(root, entries), overviewNote(root, entries)].filter(Boolean);
     // An empty workspace has nothing to read: no seed, the first job's notes come from the agents.

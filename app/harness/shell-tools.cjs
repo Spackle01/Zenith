@@ -74,7 +74,18 @@ class Sink {
   // Text from an absolute character position to now; pos may point into dropped output.
   since(pos) {
     const from = Math.max(pos, this.dropped);
-    return { text: this.text().slice(from - this.dropped), from, cut: pos < this.dropped };
+    const offset = from - this.dropped;
+    if (!offset) return { text: this.text(), from, cut: pos < this.dropped };
+
+    // Walk backward from the end, so a short poll never joins the entire retained log.
+    const suffix = [];
+    let remaining = this.size - offset;
+    for (let i = this.chunks.length - 1; remaining > 0; i--) {
+      const chunk = this.chunks[i];
+      suffix.push(remaining >= chunk.length ? chunk : chunk.slice(-remaining));
+      remaining -= chunk.length;
+    }
+    return { text: suffix.reverse().join(''), from, cut: pos < this.dropped };
   }
 }
 
@@ -207,16 +218,15 @@ const defs = [
   {
     name: 'shell',
     description:
-      'Run a command, by default in the workspace (' + shellLabel + '). Each call is a fresh shell; use workdir instead of cd. ' +
-      'Long-running commands continue as background jobs.',
+      'Run a command in workspace by default (' + shellLabel + '). Fresh shell each call (use workdir, not cd); slow runs become background jobs.',
     parameters: {
       type: 'object',
       properties: {
-        description: { type: 'string', description: 'What the command does, in 5 to 10 words. Shown to the user.' },
-        command: { type: 'string', description: 'The command line to run.' },
-        workdir: { type: 'string', description: 'Folder for the command: relative to the workspace, or an absolute path (~ is the home folder) when the user\'s request is about another folder. Defaults to the workspace root.' },
-        timeout_ms: { type: 'integer', description: 'Milliseconds before a still-running command becomes a background job. Default 120000, max 600000.', minimum: 1, maximum: MAX_TIMEOUT },
-        background: { type: 'boolean', description: 'Start it and return at once as a background job.' },
+        description: { type: 'string', description: '5-10 word summary shown to user.' },
+        command: { type: 'string', description: 'Command to run.' },
+        workdir: { type: 'string', description: 'Working folder (workspace-relative, or absolute/~ when task targets elsewhere). Default: workspace root.' },
+        timeout_ms: { type: 'integer', description: 'Ms before becoming background job (120000 default, 600000 max).', minimum: 1, maximum: MAX_TIMEOUT },
+        background: { type: 'boolean', description: 'Run in background and return immediately.' },
       },
       required: ['description', 'command'],
       additionalProperties: false,
@@ -224,12 +234,12 @@ const defs = [
   },
   {
     name: 'job_output',
-    description: 'Read new output of a background job, optionally waiting for it to finish.',
+    description: 'Read new output of a background job, optionally waiting.',
     parameters: {
       type: 'object',
       properties: {
         id: { type: 'string', description: 'Job id, e.g. "j3".' },
-        wait_ms: { type: 'integer', description: 'Milliseconds to wait for the job to finish. Default 0, max 600000.', minimum: 0, maximum: MAX_TIMEOUT },
+        wait_ms: { type: 'integer', description: 'Ms to wait for completion (0 default, 600000 max).', minimum: 0, maximum: MAX_TIMEOUT },
       },
       required: ['id'],
       additionalProperties: false,
@@ -237,7 +247,7 @@ const defs = [
   },
   {
     name: 'job_kill',
-    description: 'Stop a background job and everything it started.',
+    description: 'Stop a background job and its child processes.',
     parameters: {
       type: 'object',
       properties: {

@@ -80,13 +80,26 @@ const NOT_CHAT = /(embed|embedding|whisper|tts|speech|audio|moderation|rerank|da
 
 const file = () => path.join(app.getPath('userData'), 'providers.json');
 
+// Store cache keyed by (file path, mtimeMs) so tests calling app.setPath('userData', ...)
+// or external edits never read stale data, while hot-path checks skip disk reads and decryption.
+let storeCache = null; // { file, mtimeMs, data }
+let keyCache = new Map();
+
 function load() {
-  try {
-    const data = JSON.parse(fs.readFileSync(file(), 'utf8'));
-    return data && typeof data === 'object' ? data : {};
-  } catch (e) {
-    return {};
+  const f = file();
+  let mtimeMs = -1;
+  try { mtimeMs = fs.statSync(f).mtimeMs; } catch (e) {}
+  if (storeCache && storeCache.file === f && storeCache.mtimeMs === mtimeMs) return storeCache.data;
+  let data = {};
+  if (mtimeMs >= 0) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(f, 'utf8'));
+      if (parsed && typeof parsed === 'object') data = parsed;
+    } catch (e) {}
   }
+  storeCache = { file: f, mtimeMs, data };
+  keyCache = new Map();
+  return data;
 }
 
 function save(data) {
@@ -94,6 +107,9 @@ function save(data) {
   fs.mkdirSync(path.dirname(f), { recursive: true });
   fs.writeFileSync(f + '.tmp', JSON.stringify(data, null, 2));
   fs.renameSync(f + '.tmp', f);
+  let mtimeMs = -1;
+  try { mtimeMs = fs.statSync(f).mtimeMs; } catch (e) {}
+  storeCache = { file: f, mtimeMs, data };
 }
 
 // Last verification result per provider (false = key rejected). Unknown until checked.
@@ -113,10 +129,23 @@ function list() {
   return catalog().map((p) => ({ ...p, connected: !!(data[p.id] && data[p.id].key) && live[p.id] !== false }));
 }
 
+function hasKey(id) {
+  const p = PROVIDERS[id];
+  if (!p || live[id] === false) return false;
+  const e = load()[id];
+  return Boolean(e && e.key);
+}
+
 function storedKey(id) {
   const e = load()[id];
-  if (!e || !e.key || !safeStorage.isEncryptionAvailable()) return null;
-  try { return safeStorage.decryptString(Buffer.from(e.key, 'base64')); } catch (err) { return null; }
+  if (!e || !e.key) return null;
+  if (keyCache.has(id)) return keyCache.get(id);
+  if (!safeStorage.isEncryptionAvailable()) return null;
+  try {
+    const dec = safeStorage.decryptString(Buffer.from(e.key, 'base64'));
+    keyCache.set(id, dec);
+    return dec;
+  } catch (err) { return null; }
 }
 
 // GET the listing: proves the key works (no model call, no cost) and returns the models.
@@ -166,8 +195,9 @@ async function verify(id, key) {
 
 // Re-check every stored key; a rejected key shows as disconnected.
 async function verifyAll() {
+  const data = load();
   await Promise.all(Object.keys(PROVIDERS).map(async (id) => {
-    const key = storedKey(id);
+    const key = data[id] && data[id].key ? storedKey(id) : null;
     if (!key) { delete live[id]; return; }
     const error = await verify(id, key);
     if (error === 'invalid') live[id] = false;
@@ -192,18 +222,20 @@ async function connect(id, key) {
   if (!safeStorage.isEncryptionAvailable()) return { ok: false, error: 'storage' };
   const error = await verify(id, key);
   if (error) return { ok: false, error };
-  const data = load();
+  const data = { ...load() };
   data[id] = { key: safeStorage.encryptString(key).toString('base64'), connectedAt: new Date().toISOString() };
   save(data);
+  keyCache.set(id, key);
   live[id] = true;
   return { ok: true };
 }
 
 function disconnect(id) {
   if (!PROVIDERS[id]) return { ok: false, error: 'unknown' };
-  const data = load();
+  const data = { ...load() };
   delete data[id];
   save(data);
+  keyCache.delete(id);
   delete live[id];
   return { ok: true };
 }
@@ -224,4 +256,4 @@ function decisionTarget(id) {
   return key ? { url: p.decisionUrl, key } : null;
 }
 
-module.exports = { catalog, list, connect, disconnect, verifyAll, models, chatTarget, decisionTarget };
+module.exports = { catalog, list, hasKey, connect, disconnect, verifyAll, models, chatTarget, decisionTarget };

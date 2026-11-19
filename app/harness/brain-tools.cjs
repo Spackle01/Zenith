@@ -14,69 +14,69 @@ const S = {
   obj: (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false }),
 };
 
-const BRAIN = S.str('Name of the brain. Leave out to use all brains of the project (search) or the selected one (everything else).');
+const BRAIN = S.str('Brain name. Default: selected (search: all).');
 
 const SEARCH = {
   name: 'brain_search',
-  description: 'Search the project\'s brains before you explore, decide or ask: they hold what earlier agents learned, chose and got wrong. Searches every brain of the project at once and returns brain, path, title and a snippet. Query with the nouns of your task: a feature, a file, an error message, a library.',
+  description: 'Search project brains before exploring, deciding or asking (captures prior lessons and choices). Query with task nouns; returns brain, path, title, snippet.',
   parameters: S.obj({
-    query: S.str('Words to look for.'),
+    query: S.str('Search words.'),
     brain: BRAIN,
-    limit: { type: 'integer', description: 'How many notes to return (1-20, default 8).' },
+    limit: { type: 'integer', description: 'Max notes (1-20, default 8).' },
   }, ['query']),
 };
 
 const READ = {
   name: 'brain_read',
-  description: 'Read one brain note in full. Notes are short by rule, so this is cheap; read the note before you change it or build on it. Give the brain from the search result, or leave it out and the selected brain is tried first, then the others.',
+  description: 'Read one brain note in full before editing or building on it. Omit brain to try selected first, then others.',
   parameters: S.obj({
-    path: S.str('Note path inside the brain, like Decisions/Refresh tokens rotate on use.md.'),
+    path: S.str('Note path, e.g. Decisions/Refresh tokens rotate on use.md.'),
     brain: BRAIN,
   }, ['path']),
 };
 
 const LIST = {
   name: 'brain_list',
-  description: 'See the shape of the project\'s brains: which brains exist, their folders, and the notes of one brain with one-line summaries. Use it when you do not know what is there, then brain_read or brain_search what matters.',
+  description: 'List project brains and note summaries. Use to discover contents before brain_read/brain_search.',
   parameters: S.obj({
-    brain: S.str('Name of the brain to open. Leave out to see all brains and the selected one in outline.'),
-    folder: S.str('Only notes in this folder.'),
-    limit: { type: 'integer', description: 'How many notes to list (1-200, default 80).' },
+    brain: S.str('Brain to list; default all brains in outline plus selected.'),
+    folder: S.str('Filter to folder.'),
+    limit: { type: 'integer', description: 'Max notes (1-200, default 80).' },
   }),
 };
 
 const WRITE = {
   name: 'brain_write',
-  description: 'Write or update one short note while you work: a decision and why, a verified fact, a how-to, a gotcha, a source, a concept. The file name is the title (Decisions/Refresh tokens rotate on use.md) and links are [[Refresh tokens rotate on use]]. One note answers one thing and stays under 140 lines / 6000 characters. Search first and update the note that covers it. Link every note to at least two others. A new note is listed in Home.md for you, and the answer names links that point at nothing yet.',
+  description: 'Write or update one short note (<140 lines / 6000 chars): decision, fact, how-to, gotcha, source or concept. Filename is title, links are [[Title]]. Search and update existing notes first; link >=2 notes. Updates Home.md and reports dead links.',
   parameters: S.obj({
-    path: S.str('Note path inside the brain; the file name is the title, like Decisions/Refresh tokens rotate on use.md. Reuse the existing path to update.'),
-    body: S.str('The Markdown body, without frontmatter: the answer first, the facts, the [[links]].'),
-    summary: S.str('One line for retrieval and for the index. Omit to derive it from the body.'),
+    path: S.str('Note path, e.g. Decisions/Refresh tokens rotate on use.md (reuse to update).'),
+    body: S.str('Markdown body without frontmatter: answer first, facts, [[links]].'),
+    summary: S.str('One-line index summary; omit to auto-derive.'),
     brain: BRAIN,
-    title: S.str('Only when the title must differ from the file name.'),
-    color: S.str('Optional colour of the note\'s dot: red, orange, yellow, green, cyan, blue, purple, pink.'),
-    tags: S.arr('Optional Obsidian tags, lowercase, without the #. Most notes need none.', S.str('A tag.')),
-    append: { type: 'boolean', description: 'Add the body to the end of the note instead of replacing it (for a log or a table).' },
+    title: S.str('Only if title differs from filename.'),
+    color: S.str('Optional dot colour (red, orange, yellow, green, cyan, blue, purple, pink).'),
+    tags: S.arr('Optional lowercase tags without #.', S.str('Tag.')),
+    append: { type: 'boolean', description: 'Append to note instead of replacing (for logs/tables).' },
   }, ['path', 'body']),
 };
 
 const NEW = {
   name: 'brain_new',
-  description: 'Make a new brain: an empty Obsidian-style vault with a Home.md. Use one brain per subject (the project itself, a research topic, a design system). Check brain_list first; never make a second brain for the same subject. Pass the returned name as brain in brain_write.',
+  description: 'Create a new brain vault (with Home.md), one per subject; check brain_list first to avoid duplicates.',
   parameters: S.obj({
-    name: S.str('A short name for the subject, without slashes or colons.'),
-    purpose: S.str('One line: what this brain is for. It becomes the first line of Home.md.'),
+    name: S.str('Short subject name (no slashes/colons).'),
+    purpose: S.str('One line for Home.md.'),
   }, ['name']),
 };
 
 const GROUP = {
   name: 'brain_group',
-  description: 'Colour a group of a brain. A group is a folder (Decisions, Gotchas, Project…) whose notes share one colour in the graph, so the user and every agent see the vault as coloured clusters and find their way. Every top-level folder gets a colour automatically with its first note; call this to choose colours that mean something (for example red for Gotchas, green for Decisions) or to colour a sub-folder. The answer lists the brain\'s groups.',
+  description: 'Colour a brain folder group in the graph (e.g. red Gotchas, green Decisions) or sub-folder; returns group list.',
   parameters: S.obj({
-    folder: S.str('The folder of the group, like Decisions or Decisions/Auth.'),
+    folder: S.str('Group folder, e.g. Decisions or Decisions/Auth.'),
     color: S.str('red, orange, yellow, green, cyan, blue, purple or pink.', { enum: ['red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'pink'] }),
     brain: BRAIN,
-    remove: { type: 'boolean', description: 'Take the group off instead of colouring it.' },
+    remove: { type: 'boolean', description: 'Remove group colouring.' },
   }, ['folder']),
 };
 
@@ -84,43 +84,43 @@ const GROUP = {
 // (the lead's), one for each manager; workers claim, tick and extend their manager's.
 const TASKS = {
   name: 'brain_tasks',
-  description: 'Read the team\'s todo lists in the brain (Tasks/): each item with its state, who has it, what is free to take now, and the result of the finished ones. Read it when you start, before you pick the next piece and before you report. Without file you get your own list and the job\'s; with file any list, including unfinished lists from earlier work.',
+  description: 'Read team brain todo lists (Tasks/): states, owners, unblocked items and results. Check at start, between tasks and before reporting.',
   parameters: S.obj({
-    file: S.str('A task file by name, like Deck look. Leave out for your own list and the job\'s.'),
-    show: S.str('open (default: what is not finished), mine (only your items) or all.', { enum: ['open', 'mine', 'all'] }),
+    file: S.str('Task file name, e.g. Deck look; omit for yours and job\'s.'),
+    show: S.str('open (default), mine, or all.', { enum: ['open', 'mine', 'all'] }),
   }),
 };
 
 const TASK_PLAN = {
   name: 'brain_task_plan',
-  description: 'Make a task file in the brain (Tasks/<name>.md): a todo list the team coordinates on. One line per piece of work, each something that can be checked off ("Slide 3 shows the chart and loads without console errors"). A manager makes the list its workers claim, tick and extend; a lead working without a team makes the list of the job. team_start already makes the job\'s list and one per manager, so use this for a list of your own: an area, a phase, a job done alone. The list is linked into the brain and shows in the graph.',
+  description: 'Create a linked todo list (Tasks/<name>.md) for an area, phase or solo job (team_start already creates job and manager lists).',
   parameters: S.obj({
-    name: S.str('What the list covers, short: the job or the area. It becomes the file name.'),
-    goal: S.str('One line: what is done when every item is ticked.'),
-    items: S.arr('The pieces of work, in order. Up to 60.', S.obj({
-      text: S.str('The item, one imperative line.'),
-      owner: S.str('Who takes it: an agent id like m1.w2, lead or user. Leave out for an item anyone can claim.'),
-      after: S.arr('Item numbers that must be done first, like ["T1"].', S.str('An item number.')),
+    name: S.str('Short list/file name.'),
+    goal: S.str('One-line completion goal.'),
+    items: S.arr('Ordered work items (up to 60).', S.obj({
+      text: S.str('Imperative checkable item.'),
+      owner: S.str('Agent id (m1.w2), lead or user; omit if open.'),
+      after: S.arr('Prerequisite item ids, e.g. ["T1"].', S.str('Item id.')),
     }, ['text'])),
-    part_of: S.str('The task file this list belongs to (default: your own list or the job\'s).'),
+    part_of: S.str('Parent task file; default yours or job\'s.'),
   }, ['name', 'items']),
 };
 
 const TASK = {
   name: 'brain_task',
-  description: 'Work the todo list in the brain. claim: take items before you start them (others see you have them). done: tick items you have checked, with the result (a path, a command that passed). block: you cannot go on; say what is in the way. add: put in the items the work shows are missing; anyone may, that is how the list grows. assign: give items to a teammate (they are told). reopen: put a finished item back. drop: take an item off, with the reason. The answer shows the progress and what is free to take next. Without file it works on your own list.',
+  description: 'Update brain todo list: claim, done (with proof), block (reason), add, assign, reopen or drop. Returns progress and free items. Defaults to your list.',
   parameters: S.obj({
-    action: S.str('claim, done, block, add, assign, reopen or drop.', { enum: ['claim', 'done', 'block', 'add', 'assign', 'reopen', 'drop'] }),
-    ids: S.arr('Item numbers, like ["T2","T3"] (claim, done, block, assign, reopen, drop).', S.str('An item number.')),
-    result: S.str('done: what proves it (a path, a command that passed). block, drop: the reason. reopen: what is wrong.'),
-    text: S.str('add: one new item, one imperative line.'),
-    items: S.arr('add: several new items at once.', S.obj({
-      text: S.str('The item.'),
-      owner: S.str('An agent id like m1.w2, lead or user; leave out for an item anyone can claim.'),
-      after: S.arr('Item numbers that must be done first.', S.str('An item number.')),
+    action: S.str('claim, done, block, add, assign, reopen, or drop.', { enum: ['claim', 'done', 'block', 'add', 'assign', 'reopen', 'drop'] }),
+    ids: S.arr('Item ids, e.g. ["T2","T3"].', S.str('Item id.')),
+    result: S.str('done: proof (path/command). block/drop: reason. reopen: defect.'),
+    text: S.str('add: single imperative item.'),
+    items: S.arr('add: batch of items.', S.obj({
+      text: S.str('Item.'),
+      owner: S.str('Agent id, lead or user; omit if open.'),
+      after: S.arr('Prerequisite ids.', S.str('Item id.')),
     }, ['text'])),
-    owner: S.str('assign: who gets the items (an agent id like m1.w2, lead or user). add with text: who takes the new item.'),
-    file: S.str('The task file by name. Leave out for your own list.'),
+    owner: S.str('assign/add: target owner (agent id, lead or user).'),
+    file: S.str('Task file name; omit for your list.'),
   }, ['action']),
 };
 

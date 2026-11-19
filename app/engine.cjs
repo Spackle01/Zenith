@@ -41,6 +41,9 @@ const KEEP_TOOL_RESULTS = 8;    // newest tool results kept whole when compactin
 const OLD_RESULT_CHARS = 1200, OLD_RESULT_TAIL = 300;
 const OLD_ARG_CHARS = 600;
 const CLI_IDLE_MS = Number(process.env.ZENITH_CLI_IDLE_MS) || 600000;        // a CLI with no output and no tool call running for this long is ended
+// A CLI gets this long to print its first line: a cold shell start on Windows is slow. Read per turn, so
+// a test can set it small for one case and leave the default everywhere else.
+const cliStartMs = () => Number(process.env.ZENITH_CLI_START_MS) || 20000;
 const LAST_ROUND = 'You have reached the step limit of this turn. Do not call any more tools: answer now with what is done, what is left, and the files you changed.';
 const CUT_OFF = 'Your output was cut off at the provider\'s length limit before this call was complete, so it was not carried out. Send it again in smaller pieces: for a long file, write the first part, then add the rest with write and append: true.';
 
@@ -82,8 +85,8 @@ function shrinkArgs(c) {
   }
   return changed ? { ...c, function: { ...f, arguments: JSON.stringify(a) } } : c;
 }
-function compact(msgs, force) {
-  if (!force && sizeOf(msgs) < CONTEXT_CHARS) return false;
+function compact(msgs, force, chars) {
+  if (!force && (chars === undefined ? sizeOf(msgs) : chars) < CONTEXT_CHARS) return false;
   const idx = [];
   for (let i = 0; i < msgs.length; i++) if (msgs[i].role === 'tool') idx.push(i);
   const keep = force ? Math.min(3, KEEP_TOOL_RESULTS) : KEEP_TOOL_RESULTS;
@@ -110,13 +113,35 @@ function compact(msgs, force) {
   return changed;
 }
 
+// One temp folder for the files of a turn (bridge config, system prompt, an agy workspace). Its path is
+// worked out once; a killed run leaves files behind, so it is swept once per process for what is old.
+const SWEEP_AGE_MS = 24 * 60 * 60 * 1000;
+const SWEEP_PREFIXES = ['bridge-', 'mcp-', 'instructions-', 'agy-', 'vision-'];
+function sweepStale(dir) {
+  let names; try { names = fs.readdirSync(dir); } catch (e) { return; }
+  const old = Date.now() - SWEEP_AGE_MS;
+  for (const name of names) {
+    if (!SWEEP_PREFIXES.some((p) => name.startsWith(p))) continue;
+    const full = path.join(dir, name);
+    try { if (fs.statSync(full).mtimeMs < old) fs.rmSync(full, { recursive: true, force: true }); } catch (e) {}
+  }
+}
+let work = null;
 const workDir = () => {
   const d = path.join(app.getPath('userData'), 'chat');
-  fs.mkdirSync(d, { recursive: true });
-  return d;
+  if (work !== d) {
+    work = d;
+    fs.mkdirSync(work, { recursive: true });
+    sweepStale(work);
+  }
+  return work;
 };
 let fileSeq = 0;
-const tmpFile = (prefix, ext) => path.join(workDir(), prefix + '-' + process.pid + '-' + (++fileSeq) + ext);
+const tmpFile = (prefix, ext) => {
+  const dir = workDir();
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });   // an outside cleanup may have removed it
+  return path.join(dir, prefix + '-' + process.pid + '-' + (++fileSeq) + ext);
+};
 const short = (s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 240);
 
 // CLIs take one prompt: fold the conversation into a short transcript.
@@ -152,8 +177,9 @@ function lines(stream, onLine) {
   stream.setEncoding('utf8');
   stream.on('data', (d) => {
     buf += d;
-    let i;
-    while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (l) onLine(l); }
+    let pos = 0, i;
+    while ((i = buf.indexOf('\n', pos)) >= 0) { const l = buf.slice(pos, i).trim(); pos = i + 1; if (l) onLine(l); }
+    if (pos) buf = buf.slice(pos);          // one slice per chunk, not one per line
   });
   stream.on('end', () => { const l = buf.trim(); if (l) onLine(l); });
 }
@@ -213,12 +239,16 @@ function ensureBridge() {
   return bridge;
 }
 
+// A path that another program opens (a CLI, node) must point into app.asar.unpacked when the app runs
+// from an asar: only the main process can read inside app.asar. Unchanged when there is no asar segment.
+const asarUnpacked = (p) => String(p).replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
+
 // Per-run file the MCP bridge reads (keeps the token off command lines).
 async function bridgeRun(caller) {
   const b = await ensureBridge();
   const run = tmpFile('bridge', '.json');
   fs.writeFileSync(run, JSON.stringify({ url: b.url, token: b.token, agent: caller }));
-  const script = path.join(__dirname, 'harness', 'mcp-bridge.cjs');
+  const script = asarUnpacked(path.join(__dirname, 'harness', 'mcp-bridge.cjs'));
   return { run, script, node: process.execPath, cleanup: () => { try { fs.unlinkSync(run); } catch (e) {} } };
 }
 
@@ -238,7 +268,7 @@ const MAX_OUT = 8192;
 // are retried with backoff. Text already shown to the user is never produced twice: a broken stream is
 // replayed only when nothing was shown yet (or the caller is a subagent, whose text is not shown live).
 // `make()` builds a fresh wire request each attempt, so a rethink never sends a half-mutated body.
-async function request(o, make, wire, msgs, hadText) {
+async function request(o, make, wire, msgs, hadText, chars) {
   const effKey = o.model.provider + '/' + o.model.id + '/' + (o.effort || '');
   const effTries = o.effort ? (apiEffort.has(effKey) ? [apiEffort.get(effKey)] : effortLadder(o.effort)) : [null];
   let effIdx = 0, squeezed = false, empty = 0, blinded = false;
@@ -266,7 +296,7 @@ async function request(o, make, wire, msgs, hadText) {
         if (sched) sched.note(providerOf(o), { ok: true });
         const r = await wire.read(res, watched, alive, hadText);
         if (o.onUsage && (r.text || r.calls.length)) {
-          o.onUsage({ in: estimate(sizeOf(msgs)), out: estimate(r.text.length + r.calls.reduce((n, c) => n + c.args.length + c.name.length, 0)) });
+          o.onUsage({ in: estimate(chars === undefined ? sizeOf(msgs) : chars), out: estimate(r.text.length + r.calls.reduce((n, c) => n + c.args.length + c.name.length, 0)) });
         }
         if (r.text || r.calls.length || empty >= 2) return r;
         empty++;                                   // an answer with nothing in it: ask again
@@ -332,7 +362,7 @@ async function pluginExchange(o, step) {
       }, { onText: (t) => { shown = true; o.onText(t); }, onThink: () => o.onThink() });
       if (sched) sched.note(providerOf(o), { ok: true });
       if (o.onUsage && (r.text || r.calls.length)) {
-        o.onUsage(r.usage || { in: estimate(sizeOf(step.msgs)), out: estimate(r.text.length + r.calls.reduce((n, c) => n + c.args.length + c.name.length, 0)) });
+        o.onUsage(r.usage || { in: estimate(step.chars === undefined ? sizeOf(step.msgs) : step.chars), out: estimate(r.text.length + r.calls.reduce((n, c) => n + c.args.length + c.name.length, 0)) });
       }
       if (r.text || r.calls.length || empty >= 2) return r;
       empty++;                                   // an answer with nothing in it: ask again
@@ -357,25 +387,42 @@ async function runApi(o, exchange) {
   const wire = exchange ? null : wires.of(target.api);
   let definitions = o.tools;
   let pluginRevision = plugins.revision();
+  // The tool schemas (40 defs, ~28 KB of JSON) and the system text are the same every round of a turn:
+  // they are built once and rebuilt only when the plugin revision or the tool list changes.
+  const toSchema = (t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } });
+  let tools = definitions && definitions.length ? definitions.map(toSchema) : null;
+  const withInstructions = (sys) => {
+    const instructions = plugins.instructions();
+    return sys + (instructions ? '\n\n' + instructions : '');
+  };
+  let system = withInstructions(o.sys);
+  const refresh = () => {
+    const revision = plugins.revision();
+    if (revision === pluginRevision) return;
+    pluginRevision = revision;
+    if (definitions) definitions = toolList(o.caller);
+    tools = definitions && definitions.length ? definitions.map(toSchema) : null;
+    system = withInstructions(o.sys);
+  };
   // Messages may carry a full earlier history (tool calls and results) when the caller keeps it across turns.
   // The reasoning of finished turns is dropped: providers want it back only inside the turn it belongs to.
-  const msgs = [{ role: 'system', content: o.sys }, ...o.messages.map(({ trimmed, reasoning_content, ...m }) => m)];
+  const drop = (m) => {
+    if (m.trimmed === undefined && m.reasoning_content === undefined) return m;
+    const { trimmed, reasoning_content, ...rest } = m;
+    return rest;
+  };
+  const msgs = [{ role: 'system', content: system }, ...o.messages.map(drop)];
   const rounds = Math.max(2, Number(o.maxRounds) || MAX_ROUNDS);
   let out = '';
   for (let round = 0; round < rounds; round++) {
-    if (pluginRevision !== plugins.revision()) {
-      pluginRevision = plugins.revision();
-      if (definitions) definitions = toolList(o.caller);
-    }
-    const instructions = plugins.instructions();
-    msgs[0].content = o.sys + (instructions ? '\n\n' + instructions : '');
-    const tools = definitions && definitions.length
-      ? definitions.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }))
-      : null;
+    refresh();
+    if (msgs[0].content !== system) msgs[0].content = system;
     if (round > 0 && o.inbox) for (const m of o.inbox()) msgs.push({ role: 'user', content: m });
     const last = round === rounds - 1;
     if (last) msgs.push({ role: 'user', content: LAST_ROUND });
-    compact(msgs, false);
+    // One size count per round: compact() is given it, and only a compaction makes it count again.
+    let chars = sizeOf(msgs);
+    if (compact(msgs, false, chars)) chars = sizeOf(msgs);
     const make = exchange ? null : () => {
       const req = wire.build({
         target, model: o.model.id, system: msgs[0].content, messages: msgs.slice(1),
@@ -385,8 +432,8 @@ async function runApi(o, exchange) {
       return req;
     };
     const r = exchange
-      ? await exchange(o, { msgs, system: msgs[0].content, tools: last ? null : definitions })
-      : await request(o, make, wire, msgs, Boolean(out));
+      ? await exchange(o, { msgs, system: msgs[0].content, tools: last ? null : definitions, chars })
+      : await request(o, make, wire, msgs, Boolean(out), chars);
     if (r.text) out += (out ? '\n\n' : '') + r.text;
     if (!r.calls.length || last) {
       if (o.onHistory) o.onHistory([...msgs.slice(1), { role: 'assistant', content: r.text || out || '(no report)' }]);
@@ -452,8 +499,12 @@ const EXIT_GRACE = 15000;   // a CLI that has answered gets this long to exit on
 // while it prints something or has a tool call running; silent beyond the limit, it is ended and the turn fails,
 // which lets the swarm move the agent to another model.
 function watchCli(o, child, onDead) {
-  let last = Date.now();
+  let first = true, last = Date.now();
+  const started = last;
   const t = setInterval(() => {
+    // A CLI that has not printed its first line yet gets the start-up grace: a cold cmd.exe start on
+    // Windows is slow and says nothing while it happens.
+    if (first && Date.now() - started < cliStartMs()) return;
     const seen = Math.max(last, lastCall.get(o.caller) || 0);
     if ((busy.get(o.caller) || 0) > 0 || Date.now() - seen < CLI_IDLE_MS) return;
     clearInterval(t);
@@ -461,7 +512,14 @@ function watchCli(o, child, onDead) {
     killTree(child);
   }, Math.min(15000, Math.max(1000, CLI_IDLE_MS / 4)));
   t.unref();
-  return { alive: () => { last = Date.now(); }, stop: () => clearInterval(t) };
+  return {
+    alive: () => { first = false; last = Date.now(); },
+    stop: () => {
+      clearInterval(t);
+      // The signs of life of this agent are only needed while its turn runs.
+      if ((busy.get(o.caller) || 0) === 0) { busy.delete(o.caller); lastCall.delete(o.caller); }
+    },
+  };
 }
 
 /* ---------- Claude Code CLI ---------- */
@@ -516,6 +574,7 @@ async function runClaude(o) {
       settled = true;
       o.signal.removeEventListener('abort', onAbort);
       watch.stop();
+      cleanup.forEach((f) => f());         // the CLI read these files at start-up; it needs none of them now
       keepBroken(o, sid);
       if (code === 'result') setTimeout(() => killTree(child), EXIT_GRACE).unref();
       if (o.signal.aborted) return reject(new Aborted());
@@ -607,6 +666,7 @@ async function runCodex(o) {
       settled = true;
       o.signal.removeEventListener('abort', onAbort);
       watch.stop();
+      cleanup.forEach((f) => f());         // the CLI read these files at start-up; it needs none of them now
       keepBroken(o, thread);
       if (code === 'turn') setTimeout(() => killTree(child), EXIT_GRACE).unref();
       if (o.signal.aborted) return reject(new Aborted());
@@ -743,4 +803,4 @@ function turn(o) {
   return Promise.reject(new Error('Unknown model.'));
 }
 
-module.exports = { turn, setTools, setScheduler, Aborted, compact, sizeOf };
+module.exports = { turn, setTools, setScheduler, Aborted, compact, sizeOf, asarUnpacked };

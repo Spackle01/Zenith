@@ -282,27 +282,30 @@ function linksOf(body) {
 
 /* ---------- reading a vault ---------- */
 
-function walk(ctx, dir, depth, files, folders) {
+function walk(ctx, dir, depth, files, folders, folderFilter) {
   let entries;
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
   for (const entry of entries) {
     if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
     const abs = path.join(dir, entry.name);
     if (entry.isDirectory()) {
+      if (folderFilter && lower(entry.name) !== folderFilter) continue;
       folders.push(relOf(ctx, abs));
-      if (depth < MAX_DEPTH) walk(ctx, abs, depth + 1, files, folders);
-    } else if (entry.isFile() && /\.md$/i.test(entry.name)) {
+      if (depth < MAX_DEPTH) walk(ctx, abs, depth + 1, files, folders, '');
+    } else if (!folderFilter && entry.isFile() && /\.md$/i.test(entry.name)) {
       files.push(abs);
     }
   }
 }
 
-function readCached(ctx, abs) {
-  let st;
-  try { st = fs.statSync(abs); } catch (e) { return null; }
+function readCached(ctx, abs, preStat) {
+  let st = preStat || null;
+  if (!st) {
+    try { st = fs.statSync(abs); } catch (e) { return null; }
+  }
   if (!st.isFile() || st.size > 400 * 1024) return null;
   const hit = cache.get(abs);
-  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit;
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.ctimeMs === st.ctimeMs && hit.size === st.size) return hit;
   let text;
   try { text = fs.readFileSync(abs, 'utf8'); } catch (e) { return null; }
   const parsed = splitText(text);
@@ -325,7 +328,7 @@ function readCached(ctx, abs) {
     lines: parsed.body ? parsed.body.split('\n').length : 0,
     chars: parsed.body.length,
   };
-  const entry = { mtimeMs: st.mtimeMs, size: st.size, text, head: parsed.head, body: parsed.body, hasHead: parsed.has, meta };
+  const entry = { mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, text, head: parsed.head, body: parsed.body, hasHead: parsed.has, meta };
   cache.set(abs, entry);
   return entry;
 }
@@ -335,18 +338,33 @@ function purge(prefix) {
   for (const key of [...cache.keys()]) if (key === p || key.startsWith(p + path.sep)) cache.delete(key);
 }
 
-function all(ctx) {
+function scanNotes(ctx, opts) {
   const files = [], folders = [];
-  walk(ctx, ctx.dir, 0, files, folders);
+  const folderFilter = opts && opts.folder ? lower(opts.folder) : '';
+  const namesOnly = Boolean(opts && opts.namesOnly);
+  walk(ctx, ctx.dir, 0, files, folders, folderFilter);
   const notes = [];
   for (const abs of files.slice(0, MAX_NOTES)) {
-    const entry = readCached(ctx, abs);
-    if (entry) notes.push(entry.meta);
+    if (namesOnly) {
+      let st;
+      try { st = fs.statSync(abs); } catch (e) { continue; }
+      if (!st.isFile() || st.size > 400 * 1024) continue;
+      notes.push({ brain: ctx.name, path: relOf(ctx, abs), name: path.basename(abs).replace(/\.md$/i, ''), tags: [] });
+    } else {
+      const entry = readCached(ctx, abs);
+      if (entry) notes.push(entry.meta);
+    }
   }
+  return { notes, folders: [...new Set(folders)].sort(), truncated: files.length > MAX_NOTES };
+}
+
+function all(ctx, opts) {
+  const data = scanNotes(ctx, opts);
+  if (opts && opts.namesOnly) return { notes: data.notes, folders: data.folders, tags: [], truncated: data.truncated };
   const tagCount = new Map();
-  for (const note of notes) for (const tag of note.tags) tagCount.set(tag, (tagCount.get(tag) || 0) + 1);
+  for (const note of data.notes) for (const tag of note.tags) tagCount.set(tag, (tagCount.get(tag) || 0) + 1);
   const tags = [...tagCount.entries()].map(([tag, count]) => ({ tag, count })).sort((a, b) => b.count - a.count || (a.tag < b.tag ? -1 : 1));
-  return { notes, folders: [...new Set(folders)].sort(), tags, truncated: files.length > MAX_NOTES };
+  return { notes: data.notes, folders: data.folders, tags, truncated: data.truncated };
 }
 
 // How links find their notes: by title, file name or path (without .md), case-blind.
@@ -487,10 +505,10 @@ function brains(project) {
 
 /* ---------- the public shape of one brain ---------- */
 
-function list(id) {
+function list(id, opts) {
   const ctx = ctxOf(id);
   if (!ctx) return { root: rootOf() ? brainsRoot() : null, brain: '', exists: false, notes: [], folders: [], tags: [], truncated: false, count: 0 };
-  const data = all(ctx);
+  const data = all(ctx, opts);
   return { root: ctx.dir, brain: ctx.name, exists: true, notes: data.notes.sort((a, b) => (a.path < b.path ? -1 : 1)), folders: data.folders, tags: data.tags, truncated: data.truncated, count: data.notes.length };
 }
 
@@ -500,8 +518,9 @@ function read(id, notePath) {
   const relPath = safeNote(notePath);
   if (!relPath) return { ok: false, error: 'That is not a note path in the brain.' };
   const abs = absOf(ctx, relPath);
-  if (!fs.existsSync(abs)) return { ok: false, error: 'That note does not exist.' };
-  const entry = readCached(ctx, abs);
+  let st;
+  try { st = fs.statSync(abs); } catch (e) { return { ok: false, error: 'That note does not exist.' }; }
+  const entry = readCached(ctx, abs, st);
   if (!entry) return { ok: false, error: 'That note could not be read.' };
   return {
     ok: true, brain: ctx.name, path: relPath, body: entry.body, title: entry.meta.title, tags: entry.meta.tags,
@@ -561,12 +580,9 @@ function indexFor(ctx, relPath) {
 }
 
 // Keeps the graph connected: a note nothing links to is listed in its index note.
-function linkIntoIndex(ctx, relPath) {
+function linkIntoIndex(ctx, me, notes, index) {
+  const relPath = me.path;
   if (isIndexNote(relPath)) return null;
-  const notes = all(ctx).notes;
-  const me = notes.find((n) => n.path === relPath);
-  if (!me) return null;
-  const index = linkIndex(notes);
   for (const n of notes) {
     if (n.path === relPath) continue;
     if ((n.links || []).some((l) => resolveLink(index, l) === relPath)) return null;
@@ -574,8 +590,10 @@ function linkIntoIndex(ctx, relPath) {
   const target = indexFor(ctx, relPath);
   const abs = absOf(ctx, target);
   let head = [], body = '';
-  if (fs.existsSync(abs)) {
-    const old = readCached(ctx, abs);
+  let st = null;
+  try { st = fs.statSync(abs); } catch (e) { st = null; }
+  if (st) {
+    const old = readCached(ctx, abs, st);
     if (!old) return null;
     head = old.head.slice();
     body = old.body;
@@ -594,11 +612,34 @@ function linkIntoIndex(ctx, relPath) {
 
 // Links in a note that point at nothing: the next agent should create the note or fix the name.
 function deadLinks(ctx, relPath) {
-  const notes = all(ctx).notes;
+  const notes = scanNotes(ctx).notes;
   const me = notes.find((n) => n.path === relPath);
   if (!me) return [];
-  const index = linkIndex(notes);
-  return (me.links || []).filter((l) => !resolveLink(index, l));
+  return unresolvedLinks(me, linkIndex(notes));
+}
+
+const unresolvedLinks = (note, index) => (note.links || []).filter((l) => !resolveLink(index, l));
+
+// Reuse the post-write scan. Only the index can change before dead links are checked.
+function checkLinks(ctx, relPath, notes, truncated) {
+  const note = notes.find((n) => n.path === relPath);
+  if (!note) return { indexed: null, dead: [] };
+  let index = linkIndex(notes);
+  const indexed = linkIntoIndex(ctx, note, notes, index);
+  if (indexed) {
+    const at = notes.findIndex((n) => n.path === indexed);
+    // A new or case-aliased index may change which notes the walk sees at the cap.
+    if (at < 0 && truncated) return { indexed, dead: deadLinks(ctx, relPath) };
+    const entry = readCached(ctx, absOf(ctx, indexed));
+    if (at >= 0) {
+      if (entry) notes[at] = entry.meta;
+      else notes.splice(at, 1);
+    } else if (entry) {
+      notes.push(entry.meta);
+    }
+    index = linkIndex(notes);
+  }
+  return { indexed, dead: unresolvedLinks(note, index) };
 }
 
 /* ---------- groups: the colours of the graph, kept in the vault ---------- */
@@ -662,10 +703,10 @@ function addFolderGroup(s, folder) {
 }
 
 // The groups of a brain. A vault seen for the first time gets one per top-level folder that holds notes.
-function groupsOf(ctx) {
-  const s = readSettings(ctx);
+function groupsOf(ctx, notes, preSettings) {
+  const s = preSettings || readSettings(ctx);
   if (s.exists) return s;
-  const tops = [...new Set(all(ctx).notes.filter((n) => n.path.includes('/')).map((n) => n.path.split('/')[0]))].sort();
+  const tops = [...new Set((notes || scanNotes(ctx).notes).filter((n) => n.path.includes('/')).map((n) => n.path.split('/')[0]))].sort();
   let changed = false;
   for (const folder of tops) if (addFolderGroup(s, folder)) changed = true;
   if (changed && saveSettings(ctx, s)) s.exists = true;
@@ -673,12 +714,13 @@ function groupsOf(ctx) {
 }
 
 // A note in a new top-level folder opens that folder's group; returns it when it is new.
-function ensureFolderGroup(ctx, relPath) {
+function ensureFolderGroup(ctx, relPath, notes) {
   if (!relPath.includes('/')) return null;
   const folder = relPath.split('/')[0];
   const query = lower(folderQuery(folder));
-  const had = readSettings(ctx).groups.some((g) => lower(g.query) === query);
-  const s = groupsOf(ctx);
+  const raw = readSettings(ctx);
+  const had = raw.groups.some((g) => lower(g.query) === query);
+  const s = raw.exists ? raw : groupsOf(ctx, notes, raw);
   if (!s.groups.some((g) => lower(g.query) === query) && addFolderGroup(s, folder)) saveSettings(ctx, s);
   const g = s.groups.find((x) => lower(x.query) === query);
   return !had && g ? { folder, color: g.color } : null;
@@ -783,8 +825,10 @@ function write(input) {
   if (!relPath) return { ok: false, error: 'Give the note a path in the brain, like Decisions/Refresh tokens rotate on use.md.' };
   const abs = absOf(ctx, relPath);
   let head = [], oldBody = '', existed = false;
-  if (fs.existsSync(abs)) {
-    const old = readCached(ctx, abs);
+  let st = null;
+  try { st = fs.statSync(abs); } catch (e) { st = null; }
+  if (st) {
+    const old = readCached(ctx, abs, st);
     if (!old) return { ok: false, error: 'That note could not be read.' };
     head = old.head.slice();
     oldBody = old.body;
@@ -822,18 +866,16 @@ function write(input) {
   }
   cache.delete(abs);
   if (!i.bookkeeping) writes++;      // keeping a task list is not writing down what was learned
-  let indexed = null, dead = [], newGroup = null;
-  if (!existed) newGroup = ensureFolderGroup(ctx, relPath);
-  if (i.autoLink) {
-    indexed = linkIntoIndex(ctx, relPath);
-    dead = deadLinks(ctx, relPath);
-  }
-  const entry = readCached(ctx, abs);
-  notify({ op: existed ? 'update' : 'create', brain: ctx.name, path: relPath, title: entry ? entry.meta.title : relPath });
+  const scan = i.autoLink ? scanNotes(ctx) : null;
+  const notes = scan ? scan.notes : null;
+  const newGroup = existed ? null : ensureFolderGroup(ctx, relPath, notes);
+  const { indexed, dead } = notes ? checkLinks(ctx, relPath, notes, scan.truncated) : { indexed: null, dead: [] };
+  const meta = (notes && notes.find((n) => n.path === relPath)) || (readCached(ctx, abs) || {}).meta || null;
+  notify({ op: existed ? 'update' : 'create', brain: ctx.name, path: relPath, title: meta ? meta.title : relPath });
   wrote({ op: existed ? 'update' : 'create', brain: ctx.name, path: relPath, by: typeof i.by === 'string' ? i.by : '', body });
   return {
     ok: true, brain: ctx.name, path: relPath, created: !existed, indexed, dead, newGroup,
-    ...(entry ? { title: entry.meta.title, tags: entry.meta.tags, color: entry.meta.color, summary: entry.meta.summary, updated: entry.meta.updated, lines: entry.meta.lines, chars: entry.meta.chars, links: entry.meta.links } : {}),
+    ...(meta ? { title: meta.title, tags: meta.tags, color: meta.color, summary: meta.summary, updated: meta.updated, lines: meta.lines, chars: meta.chars, links: meta.links } : {}),
   };
 }
 
@@ -868,8 +910,9 @@ function remove(id, notePath) {
   const relPath = safeNote(notePath);
   if (!relPath) return { ok: false, error: 'That is not a note path in the brain.' };
   const abs = absOf(ctx, relPath);
-  if (!fs.existsSync(abs)) return { ok: false, error: 'That note does not exist.' };
-  try { fs.unlinkSync(abs); } catch (e) { return { ok: false, error: 'The note could not be removed.' }; }
+  try { fs.unlinkSync(abs); } catch (e) {
+    return { ok: false, error: e && (e.code === 'ENOENT' || e.code === 'ENOTDIR') ? 'That note does not exist.' : 'The note could not be removed.' };
+  }
   cache.delete(abs);
   notify({ op: 'remove', brain: ctx.name, path: relPath });
   return { ok: true, brain: ctx.name, path: relPath };
@@ -902,11 +945,19 @@ function snippet(body, terms) {
 function search(query, limit, id) {
   const q = oneLine(query);
   const max = Math.max(1, Math.min(20, Number(limit) || 8));
-  const names = lower(id) ? [resolveName(id)].filter(Boolean) : brainNames();
+  const p = rootOf();
+  if (!p) return [];
+  const allNames = brainNames(p);
+  const want = lower(id);
+  const names = want ? [allNames.find((n) => lower(n) === want)].filter(Boolean) : allNames;
+  const root = brainsRoot(p);
   const pool = [];
   for (const name of names) {
-    const ctx = ctxOf(name);
-    if (ctx) for (const note of all(ctx).notes) pool.push({ ctx, note });
+    const dir = path.join(root, name);
+    if (isDir(dir)) {
+      const ctx = { name, dir };
+      for (const note of scanNotes(ctx).notes) pool.push({ ctx, note });
+    }
   }
   if (!q) return pool.sort((a, b) => b.note.mtimeMs - a.note.mtimeMs).slice(0, max).map(({ note }) => ({ ...note, score: 0, snippet: note.summary }));
   const tokens = q.split(/\s+/).filter(Boolean);
@@ -939,20 +990,54 @@ function search(query, limit, id) {
   return out.sort((a, b) => b.score - a.score || (a.updated < b.updated ? 1 : -1)).slice(0, max);
 }
 
+function digestBrain(ctx) {
+  const files = [], folders = [];
+  walk(ctx, ctx.dir, 0, files, folders, '');
+  const top = [...new Set(folders.filter((f) => !f.includes('/')))].sort().slice(0, 8);
+  const s = readSettings(ctx);
+  const needTops = !s.exists;
+  const noteTops = needTops ? new Set() : null;
+  let count = 0, updated = 0;
+  const candidates = [];
+  for (const abs of files.slice(0, MAX_NOTES)) {
+    let st;
+    try { st = fs.statSync(abs); } catch (e) { continue; }
+    if (!st.isFile() || st.size > 400 * 1024) continue;
+    count++;
+    if (st.mtimeMs > updated) updated = st.mtimeMs;
+    const rel = relOf(ctx, abs);
+    if (needTops && rel.includes('/')) noteTops.add(rel.split('/')[0]);
+    if (!isWorkNote(rel)) candidates.push({ abs, mtimeMs: st.mtimeMs, st });
+  }
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const recent = [];
+  for (const c of candidates) {
+    const entry = readCached(ctx, c.abs, c.st);
+    if (entry) recent.push(entry.meta);
+    if (recent.length >= 4) break;
+  }
+  let groups = s.groups;
+  if (needTops) {
+    let changed = false;
+    for (const folder of [...noteTops].sort()) if (addFolderGroup(s, folder)) changed = true;
+    if (changed && saveSettings(ctx, s)) s.exists = true;
+    groups = s.groups;
+  }
+  return { name: ctx.name, count, top, recent, groups, updated };
+}
+
 // A few lines for the agents' prompt: which brains the project has, and where to look first.
 function digest() {
   const p = rootOf();
   if (!p) return '';
-  const names = brainNames();
+  const names = brainNames(p);
   if (!names.length) return 'This project has no brain yet. Make one with brain_new (name it after the project or its subject) before you write notes.';
-  const sel = resolveName('');
+  const root = brainsRoot(p);
+  const selName = selectedOf();
+  const sel = (selName && names.find((n) => lower(n) === lower(selName))) || (names.length === 1 ? names[0] : (names.find((n) => n === DEFAULT_NAME) || names[0]));
   const infos = names.map((name) => {
-    const ctx = ctxOf(name);
-    const data = ctx ? all(ctx) : { notes: [], folders: [] };
-    const top = [...new Set(data.folders.filter((f) => !f.includes('/')))].slice(0, 8);
-    const recent = data.notes.filter((n) => !isWorkNote(n.path)).sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, 4);   // knowledge, not the team's lists, plan and talk
-    const groups = ctx ? groupsOf(ctx).groups : [];
-    return { name, count: data.notes.length, top, recent, groups, updated: data.notes.reduce((m, n) => Math.max(m, n.mtimeMs), 0) };
+    const dir = path.join(root, name);
+    return isDir(dir) ? digestBrain({ name, dir }) : { name, count: 0, top: [], recent: [], groups: [], updated: 0 };
   });
   const lines = ['Brains in this project (' + infos.length + '): ' + infos.map((b) => b.name + ' (' + b.count + (b.count === 1 ? ' note' : ' notes') + ')').join(', ') + '. Selected: ' + sel + '.'];
   const shown = infos.slice().sort((a, b) => (b.name === sel) - (a.name === sel) || b.updated - a.updated).slice(0, 4);
@@ -968,7 +1053,7 @@ function digest() {
 function graph(id) {
   const ctx = ctxOf(id);
   if (!ctx) return { brain: '', nodes: [], edges: [], folders: [] };
-  const data = all(ctx);
+  const data = scanNotes(ctx);
   const notes = data.notes;
   const index = linkIndex(notes);
   const edges = new Map();
@@ -1001,7 +1086,7 @@ function graph(id) {
     nodes.push({ path: d.path, title: d.title, name: d.title, color: '', tags: [], summary: '', folder: '', type: 'unresolved', ctime: 0, mtime: 0 });
     for (const from of d.from) edgeList.push({ source: from, target: d.path });
   }
-  return { brain: ctx.name, nodes, edges: edgeList, folders: data.folders.filter((f) => !f.includes('/')), groups: groupsOf(ctx).groups };
+  return { brain: ctx.name, nodes, edges: edgeList, folders: data.folders.filter((f) => !f.includes('/')), groups: groupsOf(ctx, notes).groups };
 }
 
 module.exports = {

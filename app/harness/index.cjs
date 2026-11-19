@@ -161,6 +161,7 @@ function describe(name, args) {
     case 'web_search': return 'Searched the web for ' + cut(a.query, 50);
     case 'image_search': return 'Looked for pictures of ' + cut(a.query, 50);
     case 'web_fetch': return a.save_as ? 'Saved ' + rel(a.save_as) : 'Read ' + cut(String(a.url || '').replace(/^https?:[/][/](www[.])?/, ''), 60);
+    case 'news_post': return 'News · ' + cut(a.title || a.key, 50);
     case 'decision_ask': return 'Decided ' + (Array.isArray(a.questions) ? a.questions.length : 1) + ' question' + (Array.isArray(a.questions) && a.questions.length === 1 ? '' : 's');
     case 'design_get': return 'Read the design ' + cut(a.name, 40) + (a.section ? ' › ' + cut(a.section, 24) : '');
     case 'design_use': return 'Copied the design ' + cut(a.name, 40) + ' into the workspace';
@@ -285,7 +286,7 @@ async function call(agent, name, args, signal) {
       return (shown.length ? 'The user can open: ' + shown.map((f) => f.name).join(', ') + '.' : 'Nothing was shown.')
         + (missing.length ? ' Not handed over because they are not files in the workspace: ' + missing.join(', ') + '.' : '');
     }
-    return declared.call(name);
+    return { error: 'Unknown tool: ' + name };
   } catch (e) {
     return { error: (e && e.message) || 'The tool failed.' };
   }

@@ -4,15 +4,13 @@ title: Debugging
 use: Find the cause before changing anything and fix it where it starts
 sources: obra/superpowers systematic-debugging (MIT)
 ---
-No fix without a cause. A change that makes the symptom disappear without explaining it will come back.
+1. Read the full error: message, file, line and stack.
+2. Reproduce with one minimal page_check or command. If it won't recur, gather facts before editing.
+3. Check the last changes and who touches the same area (board and file notices).
+4. Inspect inputs and outputs at each seam; find the part that turns correct input into wrong output.
+5. Trace the bad value to where it first goes wrong. Fix it there, not at the symptom.
+6. State the cause in one sentence before editing ("X is null because init runs before the shared file has loaded"). If you can't, keep tracing.
+7. Make one minimal fix; rerun the failed check.
+8. If it fails, undo the fix and return to step 1 with what you learned. Don't stack fixes. After three failures, question the structure and tell the owner or lead.
 
-1. Read the error completely: the message, the file, the line and the stack. Most answers are in there.
-2. Reproduce it on purpose, in the smallest way (one page_check or one command). If it does not reproduce, collect more facts before changing anything.
-3. Look at what changed last and at who else touches the same thing (the board and the file notices tell you).
-4. In a result made of several parts, find the seam that fails: read what goes in and what comes out at each boundary, until you know which part receives correct input and gives wrong output.
-5. Follow the wrong value back to where it is first wrong. Fix it there, not where it shows.
-6. State the cause in one sentence ("X is null because init runs before the shared file has loaded") before you touch the code. If you cannot, you are not there yet.
-7. Change one thing, the smallest that addresses the cause, and run the check that failed.
-8. If it still fails, undo the change and go back to step 1 with what you learned. Do not stack fixes. After three failed attempts, question the structure and tell the owner or the lead.
-
-Signs that you are guessing: "let me just try", "it is probably", several changes at once, a fix you cannot explain.
+Guessing signs: "let me just try", "it is probably", multiple changes at once, or an unexplained fix.

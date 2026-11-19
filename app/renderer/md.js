@@ -522,6 +522,10 @@ window.ZMD = (() => {
   const ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(.*)$/;
   const STARTS = (line) => FENCE.test(line) || /^#{1,6}\s/.test(line) || /^\s{0,3}>/.test(line) ||
     /^\s*([-*_])(\s*\1){2,}\s*$/.test(line) || ITEM.test(line);
+  const fenceClose = (line, mark) => {
+    const m = String(line).match(/^\s*([`~]+)\s*$/);
+    return !!(m && m[1][0] === mark[0] && m[1].length >= mark.length);
+  };
 
   function fenceBlock(lines, i) {
     const open = FENCE.exec(lines[i]);
@@ -531,7 +535,7 @@ window.ZMD = (() => {
     let j = i + 1, closed = false;
     for (; j < lines.length; j++) {
       const line = lines[j];
-      if (new RegExp('^\\s*' + mark[0] + '{' + mark.length + ',}\\s*$').test(line)) { closed = true; j++; break; }
+      if (fenceClose(line, mark)) { closed = true; j++; break; }
       body.push(line);
     }
     const code = body.join('\n');
@@ -753,9 +757,8 @@ window.ZMD = (() => {
       if (!line.trim()) { i = add('blank', i, i + 1); continue; }
       if (FENCE.test(line)) {
         const mark = FENCE.exec(line)[2];
-        const close = new RegExp('^\\s*' + mark[0] + '{' + mark.length + ',}\\s*$');
         let j = i + 1;
-        while (j < lines.length && !close.test(lines[j])) j++;
+        while (j < lines.length && !fenceClose(lines[j], mark)) j++;
         i = add('fence', i, Math.min(j + 1, lines.length));
         continue;
       }

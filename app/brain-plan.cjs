@@ -41,7 +41,9 @@ const nameOf = (rel) => String(rel).replace(/^.*\//, '').replace(/\.md$/i, '');
 const SECTIONS = ['Plan', 'Structure', 'Shared files', 'Changes'];
 
 function render(o) {
-  const out = ['Goal: ' + oneLine(o.request || o.plan, 400), 'Version: ' + o.version];
+  const out = ['Goal: ' + oneLine(o.goal || o.request || o.plan, 600)];
+  if (o.success && o.success.length) out.push('Done when: ' + o.success.map((s) => oneLine(s, 200)).join(' · '));
+  out.push('Version: ' + o.version);
   if (o.master) out.push('- tasks [[' + o.master + ']]');
   out.push('', '## Plan', String(o.plan || '(not written yet)').trim());
   if (o.structure) out.push('', '## Structure', '> By ' + (o.structureBy || 'a manager'), '', String(o.structure).trim());
@@ -50,7 +52,7 @@ function render(o) {
   return out.join('\n');
 }
 
-// o: { request, version, plan, structure, structureBy, shared: [{path, owner}], change, by }. Makes the note on the first
+// o: { request, goal, success: [string], version, plan, structure, structureBy, shared: [{path, owner}], change, by }. Makes the note on the first
 // call, rewrites it after that. The change line is the reason the plan is what it is now.
 function save(o) {
   const b = tasks.brainName();

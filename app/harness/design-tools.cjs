@@ -25,44 +25,38 @@ function setHost(h) { if (h && typeof h === 'object') host = { ...host, ...h }; 
 
 const DESIGN_LIST = {
   name: 'design_list',
-  description: 'List the designs Zenith has: design systems (Carbon, Primer, Mantine, shadcn/ui, daisyUI, Zag, Arwes, Wired Elements, ascii/ui, clay, Frontend Slides), slide templates, and designs made here (name and one line each). ' +
-    'Use it before you pick a style or when the user asks what designs there are.',
+  description: 'List Zenith design systems (Carbon, Primer, Mantine, shadcn/ui, daisyUI, Zag, Arwes, Wired Elements, ascii/ui, clay, Frontend Slides), slide templates, and custom designs.',
   parameters: S.obj({}),
 };
 
 const DESIGN_GET = {
   name: 'design_get',
-  description: 'Read a design in full. A design system comes back whole: its tokens as :root variables, the idea, colours, typography, layout, depth and shape, motion, the component CSS and markup, and the do and don\'t. ' +
-    'A slide template is long, so you get its short version and the list of sections; pass `section` (e.g. "Components", "Typography") to read one. A design made here comes back as its style guide. ' +
-    'Read the design before you style anything in it, and take every colour, size and radius from it instead of guessing.',
+  description: 'Read a design in full: design systems return tokens, colours, typography, layout, depth, motion, component CSS and rules; slide templates return overview plus sections (pass section to read one); custom designs return style guide. Read before styling.',
   parameters: S.obj({
-    name: S.str('The design\'s name or id from design_list, e.g. "Carbon" or "shadcn/ui".'),
-    section: S.str('Optional: the heading of one section to read, e.g. "Components".'),
+    name: S.str('Design name or id from design_list.'),
+    section: S.str('Optional section heading, e.g. "Components".'),
   }, ['name']),
 };
 
 const DESIGN_USE = {
   name: 'design_use',
-  description: 'Copy a design into the workspace as design/<id>/: DESIGN.md, and for a slide template its template.html (and the scripts it needs). ' +
-    'Do it once when a design is picked, then tell every builder in its task to follow design/<id>/DESIGN.md; the builders read it with the file tools, so they work from the real design and not from your summary.',
+  description: 'Copy picked design to design/<id>/ (DESIGN.md plus template.html/scripts for slide templates). Run once, then point builders to design/<id>/DESIGN.md.',
   parameters: S.obj({
-    name: S.str('The design\'s name or id from design_list.'),
+    name: S.str('Design name or id from design_list.'),
   }, ['name']),
 };
 
 const DESIGN_SAVE = {
   name: 'design_save',
-  description: 'Save a design made here, so it appears under "Custom designs" in the Design pane and can be picked with /design <name>. ' +
-    'The sample page you pass is rendered offscreen at 1200×630 and becomes the design\'s preview picture: write a real page in the style (a hero, a card or a screen), not a list of colors. ' +
-    'Saving again under the same name replaces that design.',
+  description: 'Save a custom design to "Custom designs" (/design <name>); overwrites matching name. Renders html offscreen at 1200x630 as preview (build a real screen, not swatches).',
   parameters: S.obj({
-    name: S.str('The name the user will pick, 2 to 40 characters, e.g. "Copper Editorial".'),
-    description: S.str('One sentence, at most 160 characters: what it looks like and where it fits.'),
-    style: S.str('The style family in a word or two, e.g. "Editorial", "Neubrutalism", "Glass".'),
-    colors: S.arr(S.str('A hex colour.'), 'The palette, 3 to 6 colours, most important first.'),
-    fonts: S.arr(S.str('A font family.'), 'The typefaces it uses, 1 to 3.'),
-    guide: S.str('The style guide an agent works by when this design is picked: background and text colours with hex, accent, type scale, radii, spacing, the signature effect, and one do and one avoid. Plain instructions, at most 4000 characters.'),
-    html: S.str('A complete, self-contained sample page (HTML with its own CSS) that shows the look. It is rendered at 1200×630, so make one strong screen. No external scripts; inline SVG icons only.'),
+    name: S.str('Design name (2-40 chars), e.g. "Copper Editorial".'),
+    description: S.str('One sentence (<=160 chars): look and fit.'),
+    style: S.str('1-2 word style family, e.g. "Editorial".'),
+    colors: S.arr(S.str('Hex colour.'), '3-6 palette colours, primary first.'),
+    fonts: S.arr(S.str('Font family.'), '1-3 typefaces.'),
+    guide: S.str('Plain style guide (<=4000 chars): bg/text hex, accent, type scale, radii, spacing, signature effect, 1 do and 1 avoid.'),
+    html: S.str('Self-contained sample HTML/CSS rendered at 1200x630 (no external scripts; inline SVG only).'),
   }, ['name', 'description', 'guide', 'html']),
 };
 

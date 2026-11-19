@@ -187,7 +187,15 @@ function filterProvs() {
 // The decision provider keeps its own card (it has a switch); everything else is built.
 document.querySelectorAll('.prov').forEach(adoptProv);
 if (provSearch) provSearch.addEventListener('input', filterProvs);
-if (provList && 'ResizeObserver' in window) new ResizeObserver(() => filterProvs()).observe(provList);
+// The observer fires on every frame the list's height changes; one filter per frame is enough,
+// and it keeps filterProvs from forcing a layout inside each observer callback.
+let filterQueued = false;
+const queueFilter = () => {
+  if (filterQueued) return;
+  filterQueued = true;
+  requestAnimationFrame(() => { filterQueued = false; filterProvs(); });
+};
+if (provList && 'ResizeObserver' in window) new ResizeObserver(queueFilter).observe(provList);
 if (shell && shell.providers) {
   shell.providers.list().then((list) => {
     const items = Array.isArray(list) ? list : [];
@@ -523,10 +531,14 @@ const mgList = document.getElementById('mgList');
 const MG_CHEV = '<svg class="chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg>';
 const MG_PHASES = [['concept', 'Concept'], ['research', 'Research'], ['design', 'Design'], ['build', 'Build'], ['compose', 'Compose'], ['review', 'Review']];
 let mgDrawn = '';
+let mgBusy = false;
 async function mgLoad() {
-  if (!shell || !shell.library) return;
+  // window focus fires this on every focus; one list in flight is enough, the next focus re-checks.
+  if (!shell || !shell.library || mgBusy) return;
+  mgBusy = true;
   let list = null;
   try { list = await shell.library.list(); } catch (e) {}
+  mgBusy = false;
   if (!Array.isArray(list)) return;
   const sig = JSON.stringify(list);
   if (sig === mgDrawn) return;

@@ -341,6 +341,239 @@ app.whenReady().then(async () => {
     check('the coach\'s own instructions: its role, both skills in full, and its tools', /the Efficiency and Quality Manager/.test(sysOf(idCoach)) && /## Skill: Coaching a team \(team-coaching\)/.test(sysOf(idCoach)) && /## Skill: Skill scouting \(skill-scouting\)/.test(sysOf(idCoach)) && /Efficiency is the shortest way to a good result/.test(sysOf(idCoach)) && /It never means less thinking/.test(sysOf(idCoach)), sysOf(idCoach).slice(0, 300));
   }
 
+  /* ---------- A6. lanes and goals: never one agent at work while the rest waits; the job has a goal and checks ---------- */
+  console.log('\nA6. lanes and goals');
+  {
+    const P = require('../app/harness/prompts.cjs');
+    const tools = require('../app/harness/tools.cjs');
+    const tidy = library.preset('tidy'), cleanup = library.skill('code-cleanup');
+    check('the Cleanup Manager is there: it delegates, works by the cleanup, clean-code and test skills, and is not a coach or a specialist that works alone',
+      tidy && tidy.title === 'Cleanup Manager' && tidy.delegate === true && !tidy.coach && !tidy.alone && ['code-cleanup', 'clean-code', 'test-and-verify'].every((s) => tidy.skills.includes(s)) && tidy.workerSkills.includes('code-cleanup') && cleanup && cleanup.body.length < 3000 && /Beside the builders/.test(tidy.use),
+      JSON.stringify(tidy && [tidy.title, tidy.skills, tidy.use]));
+    check('the two specialists that carry a job alone say so, the others do not', library.preset('motion-designer').alone === true && library.preset('research-god').alone === true && library.presets().filter((p) => p.alone).length === 2);
+    check('the lead is told to think in lanes: never a team of one, never one agent at work while the rest wait, side lanes that need nothing from the critical path',
+      /Think in lanes/.test(P.TEAM) && /Never a team of one/.test(P.TEAM) && /never one agent at work while all the others wait for it/.test(P.TEAM) && /Cleanup Manager \(tidy:/.test(P.TEAM) && /when one agent is at work and the rest wait, start the next lane now/.test(P.TEAM) && /Zenith tells you when only one agent is at work/.test(P.TEAM) && !/one manager for a small job/.test(P.TEAM) && /never spawn one, wait for it, then spawn the next/.test(P.PARALLEL) && /side pieces beside it/.test(P.PARALLEL),
+      'TEAM');
+    check('the lead is told to set a goal and checks, and to hold them against the reports at the end',
+      /goal and success_when/.test(P.TEAM) && /its first sentence is the manager's goal/.test(P.TEAM) && /hold each success_when check against the reports/.test(P.TEAM) && /blueprint_write \(goal, success_when/.test(P.TEAM), 'TEAM');
+    const start = tools.forRole('main').find((t) => t.name === 'team_start'), bw = tools.forRole('main').find((t) => t.name === 'blueprint_write');
+    check('team_start asks for the goal and its checks (the goal is required), and blueprint_write can change them',
+      start && start.parameters.required.includes('goal') && start.parameters.properties.success_when.type === 'array' && bw && bw.parameters.properties.goal && bw.parameters.properties.success_when && !tools.forRole('manager', { architect: true }).find((t) => t.name === 'blueprint_write').parameters.properties.goal,
+      JSON.stringify(start && start.parameters.required));
+
+    const GOAL = 'A part file a6/part.js that defines COLOR, ready to be used by a page.';
+    const CHECKS = ['a6/part.js exists and loads without errors', 'COLOR is a CSS colour string'];
+    const partBrain = (r) => (r.step === 0 ? { delay: 900, calls: [c('write', { path: 'a6/part.js', content: 'const COLOR = "BLUE";\n' })] } : { text: 'Part is done.' });
+    const leadTexts = () => toolTexts('lead');
+
+    // 1. The lead starts one manager and waits: it is stopped once, told which lanes to start, and starts one that runs beside it.
+    swarm.reset(); mock.reset();
+    mock.brain = (r) => {
+      if (r.who === 'lead') {
+        if (r.step === 0) return { calls: [c('team_start', { goal: GOAL, success_when: CHECKS, plan: 'One part: a6/part.js defines COLOR.', managers: [{ preset: 'logic', name: 'Part', task: 'Write a6/part.js.', done_when: ['a6/part.js exists'], files: ['a6/part.js'] }] })] };
+        if (r.step === 1) return { calls: [c('subagent_wait', { timeout: 30 })] };
+        if (r.step === 2) return { calls: [c('subagent_spawn', { preset: 'tidy', name: 'Side work', task: 'Write tests/part.test.js against the contract and a README, in your own files.', files: ['tests/', 'README.md'] })] };
+        return waitLoop(r, 'Done.');
+      }
+      if (r.name === 'Part') return partBrain(r);
+      return { delay: 60, text: 'Tidied: tests/ and README.md written.' };
+    };
+    const ev1 = await turn([{ role: 'user', content: 'make the part' }], 'session-a6a');
+    const started = leadTexts().map(json).find((x) => x && x.blueprint);
+    const nudged = leadTexts().filter((t) => /Not waiting yet/.test(t));
+    const waits = leadTexts().map(json).filter((x) => x && Array.isArray(x.finished));
+    check('team_start says at once that only one lane is at work, and what to start beside it', !errorOf(ev1) && started && /Only m1 “Part” is at work and nothing else runs/.test(started.note) && /Cleanup Manager, preset tidy/.test(started.note) && !/gave no goal/.test(started.note), errorOf(ev1) + ' | ' + JSON.stringify(started));
+    check('the first wait beside one lane comes back at once, once, with the same advice', nudged.length === 1 && json(nudged[0]).all_finished === false && /a team that waits for one agent is a queue/.test(nudged[0]) && /subagent_spawn, one per lane/.test(nudged[0]), nudged.join(' || ') || 'no nudge');
+    check('the side lane the lead started ran beside the part, not after it', firstAt('m2') > 0 && firstAt('m2') < (mock.log.filter((e) => e.who === 'm1').pop() || {}).t, 'm2 starts ' + firstAt('m2'));
+    check('with two lanes at work the next wait is not stopped again, and returns the reports', nudged.length === 1 && waits.some((w) => w.finished.length > 0 && !/Not waiting yet/.test(w.note || '')), JSON.stringify(waits.map((w) => w.note)).slice(0, 300));
+    const briefP = first(mock.log, 'm1'), briefT = first(mock.log, 'm2');
+    check('every agent gets the goal and the checks of the whole job with the blueprint, and is told to say so when its part cannot reach it',
+      [briefP, briefT].every((b) => /## The goal of the whole job\nA part file a6\/part\.js that defines COLOR/.test(b) && /1\. a6\/part\.js exists and loads without errors\n2\. COLOR is a CSS colour string/.test(b) && /Your part is one share of it/.test(b) && /say so at once \(team_message, to the lead\)/.test(b)),
+      briefT.slice(0, 700));
+    const done1 = leadTexts().map(json).filter((x) => x && x.all_finished === true && x.goal_check).pop();
+    check('when the last report is in, the lead is handed the job\'s checks to hold against the reports', done1 && /The goal was: A part file/.test(done1.goal_check) && /1\. a6\/part\.js exists/.test(done1.goal_check) && /A check that no report proves goes back to its owner/.test(done1.goal_check), JSON.stringify(done1));
+    check('the progress note carries the goal, and the checks once everything has finished', /Goal: A part file/.test(swarm.progressNote()) && /The job is done when:\n1\. a6\/part\.js exists/.test(swarm.progressNote()), swarm.progressNote());
+
+    // 2. A lead that ignores the advice is not stopped again for the same state.
+    swarm.reset(); mock.reset();
+    mock.brain = (r) => {
+      if (r.who === 'lead') {
+        if (r.step === 0) return { calls: [c('team_start', { plan: 'One part: a6/part.js defines COLOR.', managers: [{ preset: 'logic', name: 'Part', task: 'Write a6/part.js.', done_when: ['a6/part.js exists'], files: ['a6/part.js'] }] })] };
+        return waitLoop(r, 'Done.');
+      }
+      return partBrain(r);
+    };
+    const ev2 = await turn([{ role: 'user', content: 'make the part without a goal' }], 'session-a6b');
+    const started2 = toolTexts('lead').map(json).find((x) => x && x.blueprint);
+    check('the same state is pointed out once: the next wait goes on to wait and returns the report', !errorOf(ev2) && toolTexts('lead').filter((t) => /Not waiting yet/.test(t)).length === 1 && toolTexts('lead').map(json).some((x) => x && x.all_finished === true && x.finished && x.finished.length === 1), errorOf(ev2) + ' | ' + toolTexts('lead').join(' || ').slice(0, 400));
+    check('a lead that gives no goal is told so, and the user\'s request stands as the goal for every agent', started2 && /You gave no goal, so the user's request stands as the goal/.test(started2.note) && /## The goal of the whole job\nmake the part without a goal/.test(first(mock.log, 'm1')), JSON.stringify(started2) + ' | ' + first(mock.log, 'm1').slice(0, 400));
+
+    // 3. A specialist that carries the whole job alone is left alone; a new goal replaces the old one and reaches those at work.
+    swarm.reset(); mock.reset();
+    mock.brain = (r) => {
+      if (r.who === 'lead') {
+        if (r.step === 0) return { calls: [c('team_start', { goal: 'A 5 s logo film as MP4.', success_when: ['film/logo.mp4 plays for 5 s'], plan: 'One film.', managers: [{ preset: 'motion-designer', name: 'Film', task: 'A 5 s logo film.' }] })] };
+        if (r.step === 1) return { calls: [c('blueprint_write', { text: 'One film, 6 s.', goal: 'A 6 s logo film as MP4.', success_when: ['film/logo.mp4 plays for 6 s'], note: 'the user wants 6 s' })] };
+        return waitLoop(r, 'Done.');
+      }
+      return r.step === 0 ? { delay: 700, calls: [c('write', { path: 'film/brief.md', content: 'brief\n' })] } : { text: 'Film done.' };
+    };
+    const ev3 = await turn([{ role: 'user', content: 'make a 5 s logo film' }], 'session-a6c');
+    check('a specialist that carries the job alone is not asked for lanes beside it', !errorOf(ev3) && !toolTexts('lead').some((t) => /Not waiting yet|is a queue/.test(t)), errorOf(ev3) + ' | ' + toolTexts('lead').join(' || ').slice(0, 400));
+    check('a new goal with blueprint_write replaces the old goal and checks, and the agent at work is told', /A 6 s logo film as MP4/.test(heard(mock.log, 'm1')) && /film\/logo\.mp4 plays for 6 s/.test(heard(mock.log, 'm1')) && !/film\/logo\.mp4 plays for 5 s/.test(heard(mock.log, 'm1').split('Note from Zenith: the lead updated the plan')[1] || ''), heard(mock.log, 'm1').slice(-500));
+
+    // 4. A side lane (the Cleanup Manager) starts at once even when the lead gave it something to wait for.
+    swarm.reset(); mock.reset();
+    mock.brain = (r) => {
+      if (r.who === 'lead') {
+        if (r.step === 0) return { calls: [c('team_start', { goal: GOAL, plan: 'One part with a side lane.', managers: [
+          { preset: 'logic', name: 'Part', task: 'Write a6/part.js.', done_when: ['a6/part.js exists'], files: ['a6/part.js'] },
+          { preset: 'tidy', name: 'Side', task: 'README and tests.', needs: ['Part'], files: ['a6/README.md'] },
+        ] })] };
+        if (r.step === 1) return { calls: [c('subagent_spawn', { preset: 'tidy', name: 'Side two', task: 'More tests.', needs: ['Part'], files: ['a6/tests2/'] })] };
+        return waitLoop(r, 'Done.');
+      }
+      if (r.name === 'Part') return partBrain(r);
+      return { delay: 60, text: 'Tidied.' };
+    };
+    const ev4 = await turn([{ role: 'user', content: 'make the part with a side lane' }], 'session-a6d');
+    const started4 = toolTexts('lead').map(json).find((x) => x && x.blueprint);
+    const spawned4 = toolTexts('lead').map(json).find((x) => x && x.name === 'Side two');
+    const partEnd = (mock.log.filter((e) => e.who === 'm1').pop() || {}).t;
+    check('a side lane starts at once whatever it was told to wait for, and the lead is told its needs were ignored',
+      !errorOf(ev4) && firstAt('m2') > 0 && firstAt('m2') < partEnd && started4 && /The needs given to Side were ignored: a side lane starts at once/.test(started4.note) && spawned4 && spawned4.status !== undefined && !/starts when/.test(spawned4.status) && /The needs given to Side two were ignored/.test(spawned4.note || ''),
+      errorOf(ev4) + ' | ' + JSON.stringify([started4 && started4.note, spawned4]).slice(0, 500));
+  }
+
+  /* ---------- A7. the news column: the lead and the managers write it, Zenith keeps the block of the whole job ---------- */
+  console.log('\nA7. the news column');
+  {
+    const P = require('../app/harness/prompts.cjs');
+    const news = require('../app/news.cjs');
+    const toolsOfRole = (role, o) => harness.defsFor(role, o).map((d) => d.name);
+    check('the lead and every manager (the coach too) have news_post; no worker and no agent working alone has it',
+      toolsOfRole('main').includes('news_post') && toolsOfRole('manager', { delegate: true }).includes('news_post') && toolsOfRole('manager').includes('news_post')
+        && toolsOfRole('manager', { delegate: true, coach: true }).includes('news_post') && !toolsOfRole('worker').includes('news_post')
+        && !toolsOfRole('worker', { coach: true, delegate: true, architect: true }).includes('news_post') && !toolsOfRole('main', { solo: true }).includes('news_post'));
+    const post = harness.defsFor('main').find((d) => d.name === 'news_post');
+    check('the tool lists every template, asks only for a key and keeps its description short',
+      post && JSON.stringify(post.parameters.properties.template.enum) === JSON.stringify(news.TEMPLATES) && post.parameters.required.length === 1 && post.parameters.required[0] === 'key' && post.description.length < 2000 && post.parameters.properties.from && post.parameters.properties.items, post && post.description.length);
+    check('the lead is told it is the news desk and a manager what to post: one block per topic, the same key, a few blocks',
+      /You are also the news desk/.test(P.TEAM) && /always under the same key/.test(P.TEAM) && /Zenith keeps the whole-task donut live by itself/.test(P.TEAM) && /at most three blocks/.test(P.NEWS_MANAGER) && /never news that only says work is going on/.test(P.NEWS_MANAGER));
+
+    swarm.reset(); mock.reset(); news.reset();
+    mock.brain = (r) => {
+      if (r.who === 'lead') {
+        if (r.step === 0) return { calls: [c('team_start', { goal: 'A part file a7/part.js.', plan: 'One part.', managers: [
+          { preset: 'logic', name: 'Part', task: 'Write a7/part.js.', done_when: ['a7/part.js exists'], files: ['a7/part.js'] },
+          { preset: 'efficiency', name: 'Coach', task: 'A page; the team may not know good rules.' },
+        ] })] };
+        if (r.step === 1) return { calls: [
+          c('news_post', { key: 'plan', template: 'steps', tag: 'Plan', title: 'The part', steps: [{ text: 'Write the part', state: 'active' }] }),
+          c('news_post', { key: 'job', template: 'progress', title: 'The part file', text: 'One manager at work' }),
+        ] };
+        return waitLoop(r, 'Done.');
+      }
+      if (r.name === 'Part') {
+        if (r.step === 0) return { delay: 600, calls: [c('news_post', { key: 'one', template: 'stat', number: '1', title: 'file' }), c('news_post', { key: 'bad', template: 'picture' }), c('write', { path: 'a7/part.js', content: 'x\n' })] };
+        if (r.step === 1) return { calls: [c('news_post', { key: 'two', template: 'finding', title: 'two' }), c('news_post', { key: 'three', template: 'milestone', title: 'three' }), c('news_post', { key: 'four', template: 'gauge', value: 0.5, title: 'four' })] };
+        return { text: 'Part is done.' };
+      }
+      return r.step === 0 ? { calls: [c('news_post', { key: 'x', template: 'finding', title: 'from the coach' })] } : { text: 'Coach done.' };
+    };
+    const evA7 = await turn([{ role: 'user', content: 'make the part' }], 'session-a7');
+    await sleep(250);
+    const idPartA7 = idOf('Part'), idCoachA7 = idOf('Coach');
+    const partSaw = toolTexts(idPartA7).join('\n'), coachSaw7 = toolTexts(idCoachA7).join('\n'), leadSaw7 = toolTexts('lead').join('\n');
+    const blocks = news.list();
+    check('the kick-off asks for the first block, and the lead\'s blocks arrive', !errorOf(evA7) && /post its first block with news_post now/.test(leadSaw7) && /Posted "plan" \(steps\)/.test(leadSaw7) && blocks.some((b) => b.key === 'plan' && b.by === 'main' && b.who === 'Lead'), errorOf(evA7) + ' | ' + leadSaw7.slice(0, 300));
+    check('a manager\'s block says who wrote it, and a block that cannot be drawn is refused with what is missing', /Posted "one" \(stat\)/.test(partSaw) && /picture needs image/.test(partSaw) && blocks.some((b) => b.key === 'one' || b.key === 'four') && blocks.filter((b) => b.by === idPartA7).every((b) => b.who === 'Part'), partSaw.slice(0, 400));
+    check('a manager holds three blocks: the fourth replaces its oldest, and says so', /Your oldest block "file" was replaced/.test(partSaw) && blocks.filter((b) => b.by === idPartA7).map((b) => b.title).sort().join(',') === 'four,three,two', blocks.map((b) => b.id + ':' + b.title).join(' | '));
+    check('the coach is a manager: it writes news too', /Posted "x" \(finding\)/.test(coachSaw7) && blocks.some((b) => b.title === 'from the coach' && b.by === idCoachA7 && b.who === 'Coach'), coachSaw7.slice(0, 300));
+    const job = blocks.find((b) => b.id === 'job');
+    check('the whole-task block is Zenith\'s: it follows the managers (the coach is not one), and the lead only worded it',
+      job && job.live === true && job.value === 1 && job.items.length === 1 && job.items[0].label === 'Part' && job.items[0].state === 'done' && job.title === 'The part file' && job.text === 'One manager at work' && blocks[0].id === 'job', JSON.stringify(job));
+    check('every manager\'s instructions carry the news duty, the coach\'s too', /The user reads a news column, not the agent tree/.test(sysOf(idPartA7)) && /The user reads a news column, not the agent tree/.test(sysOf(idCoachA7)), sysOf(idPartA7).slice(-300));
+    swarm.reset();
+    await sleep(200);
+    check('a new chat starts an empty column', news.list().length === 0 && news.count() === 0);
+
+    // A7b. variety, live blocks and tidiness through the real swarm
+    swarm.reset(); mock.reset(); news.reset();
+    fs.mkdirSync(path.join(ws, 'a7b'), { recursive: true });
+    const sigOf = (p) => { try { const s = fs.statSync(path.join(ws, p)); return s.mtimeMs + '|' + s.size; } catch (e) { return null; } };
+    news.configure({ stat: sigOf, read: (p) => { try { return fs.readFileSync(path.join(ws, p), 'utf8'); } catch (e) { return null; } } });
+    mock.brain = (r) => {
+      if (r.who === 'lead') {
+        if (r.step === 0) return { calls: [c('team_start', { goal: 'A part file a7b/part.js.', plan: 'One part.', managers: [{ preset: 'logic', name: 'Part', task: 'Write a7b/part.js and a7b/q.json.', done_when: ['a7b/part.js exists'], files: ['a7b/'] }] })] };
+        if (r.step === 1) return { calls: [
+          c('news_post', { key: 'a', template: 'finding', title: 'first finding' }),
+          c('news_post', { key: 'b', template: 'finding', title: 'second finding' }),
+          c('news_post', { key: 'c', template: 'finding', title: 'third finding' }),
+        ] };
+        return waitLoop(r, 'Done.');
+      }
+      if (r.step === 0) return { delay: 400, calls: [c('write', { path: 'a7b/part.js', content: 'x\n' }), c('write', { path: 'a7b/q.json', content: '{"value":0.3,"title":"Quality"}\n' })] };
+      if (r.step === 1) return { calls: [
+        c('news_post', { key: 'made', template: 'files', title: 'Made so far', from: 'files' }),
+        c('news_post', { key: 'q', template: 'gauge', from: 'a7b/q.json' }),
+        c('news_post', { key: 'later', template: 'dots', from: 'a7b/progress.log' }),
+        c('news_post', { key: 'nope', template: 'columns', from: 'a7b/q.json' }),
+      ] };
+      return { text: 'Part is done.' };
+    };
+    const evB = await turn([{ role: 'user', content: 'make the part, live' }], 'session-a7b');
+    await sleep(250);
+    const idP = idOf('Part');
+    const lead7 = toolTexts('lead').join('\n'), part7 = toolTexts(idP).join('\n');
+    const blocks7 = news.list();
+    check('a third block of one template is refused and the lead is told which templates the column does not show yet', !errorOf(evB) && /Posted "a" \(finding\)/.test(lead7) && /The column already shows 2 finding blocks\. Show this news with another template \(not on the column yet: line \(/.test(lead7) && !blocks7.some((b) => b.title === 'third finding'), errorOf(evB) + ' | ' + lead7.slice(-400));
+    const made = blocks7.find((b) => b.key === 'made'), qb = blocks7.find((b) => b.key === 'q');
+    check('"files" is live: the block lists the files the manager wrote, and the agent is told not to repost it', /Live: it follows files by itself, do not repost it/.test(part7) && made && made.bound === 'files' && made.items.some((i) => /part\.js$/.test(i.path)), part7.slice(0, 500) + ' | ' + JSON.stringify(made));
+    check('a block connected to a file the work wrote shows it', /Live: it follows a7b\/q\.json/.test(part7) && qb && qb.bound === 'file' && qb.value === 0.3 && qb.title === 'Quality', JSON.stringify(qb));
+    check('a block whose file is not there yet waits quietly; a file that does not fit the template is refused with what it needs', /Connected to a7b\/progress\.log: it shows as soon as there is something to show/.test(part7) && !blocks7.some((b) => b.key === 'later') && /The source \\?"a7b\/q\.json\\?" does not fit a columns block: columns needs items/.test(part7), part7.slice(-600));
+    fs.writeFileSync(path.join(ws, 'a7b', 'q.json'), '{"value":0.9,"title":"Quality"}\n');
+    fs.writeFileSync(path.join(ws, 'a7b', 'progress.log'), 'slides built 4/10\n');
+    news.refresh();
+    const after = news.list();
+    check('when the file changes the block follows it, and the waiting block appears', after.find((b) => b.key === 'q').value === 0.9 && (after.find((b) => b.key === 'later') || {}).items && after.find((b) => b.key === 'later').items.filter((i) => i.state === 'done').length === 4, JSON.stringify(after.filter((b) => b.key === 'q' || b.key === 'later')).slice(0, 400));
+    check('the news of agents that have finished is cleared after a while', news.count() > 0 && news.sweep(Date.now() + 16 * 60000) > 0 && news.count() === 0, 'left: ' + news.count());
+    swarm.reset();
+    news.configure({ stat: () => null, read: () => null });
+
+    // A7c. who writes the news: the lead and the managers, never a worker
+    swarm.reset(); mock.reset(); news.reset();
+    mock.brain = (r) => {
+      if (r.who === 'lead') {
+        if (r.step === 0) return { calls: [c('team_start', { goal: 'One file a7c/h.txt.', plan: 'One manager, one helper.', managers: [{ preset: 'tidy', name: 'Crew', task: 'Have one helper write a7c/h.txt.', files: ['a7c/'] }] })] };
+        return waitLoop(r, 'Done.');
+      }
+      if (r.name === 'Crew') {
+        if (r.step === 0) return { calls: [c('subagent_spawn', { name: 'Helper', task: 'Write a7c/h.txt.', done_when: ['a7c/h.txt exists'], files: ['a7c/h.txt'] })] };
+        if (r.step === 1) return { calls: [c('subagent_wait', { timeout: 30 })] };
+        if (r.step === 2) return { calls: [c('news_post', { key: 'crew', template: 'bars', title: 'The helper', from: 'workers' })] };
+        return { text: 'Crew is done.' };
+      }
+      if (r.name === 'Helper') {
+        if (r.step === 0) return { calls: [c('news_post', { key: 'mine', template: 'finding', title: 'from a worker' })] };
+        if (r.step === 1) return { calls: [c('write', { path: 'a7c/h.txt', content: 'x\n' })] };
+        return { text: 'Helper is done.' };
+      }
+      return { text: 'ok' };
+    };
+    const evC = await turn([{ role: 'user', content: 'a helper writes a file' }], 'session-a7c');
+    await sleep(250);
+    const idCrew = idOf('Crew'), idHelper = idOf('Helper');
+    const helperSaw = toolTexts(idHelper).join('\n'), crewSaw = toolTexts(idCrew).join('\n'), leadSaw = toolTexts('lead').join('\n');
+    const blocksC = news.list();
+    const direct = await swarm.call(idHelper, 'news_post', { key: 'z', template: 'finding', title: 'direct' });
+    check('a worker that tries to post news is refused, and nothing of it reaches the column', !errorOf(evC) && Boolean(idHelper) && /The tool news_post is not available here/.test(helperSaw) && !blocksC.some((b) => b.by === idHelper || b.title === 'from a worker') && direct && /not available here/.test(direct.error || '') && !news.list().some((b) => b.title === 'direct'), errorOf(evC) + ' | ' + helperSaw.slice(0, 300) + ' | ' + JSON.stringify(direct));
+    check('a worker is not told about the news at all: its instructions and its tools leave it out', !/news column|news_post/.test(sysOf(idHelper)) && !harness.defsFor('worker').some((d) => /^news_/.test(d.name)), sysOf(idHelper).slice(-300));
+    check('the manager, not its worker, tells the news: a block that follows its workers shows the helper done', /Posted "crew" \(bars\)/.test(crewSaw) && blocksC.some((b) => b.key === 'crew' && b.by === idCrew && b.who === 'Crew' && b.bound === 'workers' && b.items.some((i) => i.label === 'Helper' && i.state === 'done')), crewSaw.slice(0, 400) + ' | ' + JSON.stringify(blocksC.filter((b) => b.key === 'crew')).slice(0, 300));
+    check('a report is the moment to update the news: the manager waiting for its worker and the lead waiting for its managers are reminded', /News: if these reports change what the user should see, update your news block now \(news_post\)/.test(crewSaw) && /News: if these reports change what the user should see, update your news block now \(news_post\)/.test(leadSaw), crewSaw.slice(0, 300) + ' | ' + leadSaw.slice(-300));
+    swarm.reset();
+  }
+
   /* ---------- B. structure first: composition publishes, builders start, composition assembles ---------- */
   console.log('\nB. structure first, then builders, then assembly');
   swarm.reset(); mock.reset();
@@ -566,9 +799,9 @@ app.whenReady().then(async () => {
   mock.brain = (r) => {
     if (r.who === 'lead') {
       if (r.step === 0) return { calls: [c('team_start', { plan: 'One part: d/part.js defines COLOR.', managers: [{ preset: 'logic', name: 'Part', task: 'Write d/part.js.', done_when: ['d/part.js exists'], files: ['d/part.js'] }] })] };
-      if (r.step === 1) return { calls: [c('subagent_wait', {})] };
-      if (r.step === 2) return { calls: [c('blueprint_write', { text: 'One part: d/part.js defines COLOR. COLOR must be RED.', note: 'colour fixed' }), c('board_post', { text: 'COLOR is RED everywhere.' }), c('subagent_message', { agent: 'm1', text: 'Switch to the new colour.' })] };
-      if (r.step === 3) return { calls: [c('subagent_wait', {})] };
+      if (r.step === 1 || r.step === 2) return { calls: [c('subagent_wait', {})] };   // the first wait beside one lane comes back once with the lane note
+      if (r.step === 3) return { calls: [c('blueprint_write', { text: 'One part: d/part.js defines COLOR. COLOR must be RED.', note: 'colour fixed' }), c('board_post', { text: 'COLOR is RED everywhere.' }), c('subagent_message', { agent: 'm1', text: 'Switch to the new colour.' })] };
+      if (r.step === 4) return { calls: [c('subagent_wait', {})] };
       return { text: 'Updated.' };
     }
     if (r.step === 0) return { calls: [c('write', { path: 'd/part.js', content: 'const COLOR = "BLUE";\n' })] };
@@ -581,6 +814,29 @@ app.whenReady().then(async () => {
   check('the resumed manager finishes the correction', !errorOf(evG) && /RED/.test(file('d/part.js') || ''), errorOf(evG) || file('d/part.js'));
   check('it still has its own earlier steps (history kept)', m1last.messages.some((m) => m.role === 'assistant' && Array.isArray(m.tool_calls)) && m1last.messages.some((m) => m.role === 'tool'), JSON.stringify(m1last.messages.map((m) => m.role)));
   check('it is given what changed while it was away, then the message', /The blueprint changed since you finished/.test(heard(mock.log, 'm1')) && /COLOR must be RED/.test(heard(mock.log, 'm1')) && /New on the board since you finished/.test(heard(mock.log, 'm1')) && /Message from the lead:\s*Switch to the new colour/.test(heard(mock.log, 'm1')), heard(mock.log, 'm1').slice(-900));
+
+  // a stopped agent whose cleared history is resumed still gets its original brief (task, done_when, files).
+  // The model round-trip is stubbed (engine.turn), so what is proved is the swarm's own resume path: exactly the
+  // request the resumed turn is handed. A live provider call is not needed and would depend on model failover.
+  swarm.reset(); mock.reset();
+  const ctlG2 = new AbortController();
+  swarm.begin(LEAD, null, {}, ctlG2.signal, 'resume stopped');
+  mock.brain = (r) => (r.who === 'm1' ? { delay: 600, text: 'Halfway.' } : { text: 'ok' });   // still at work when the stop arrives
+  await swarm.call('main', 'team_start', { plan: 'Stop and resume m1.', managers: [{ preset: 'logic', name: 'Stoppable', task: 'Build d/stop.js.', done_when: ['d/stop.js exists'], files: ['d/stop.js'] }] });
+  await swarm.call('main', 'subagent_stop', { agent: 'm1', reason: 'paused' });
+  const turnOf = engine.turn;
+  const resumedReqs = [];
+  engine.turn = async (o) => { resumedReqs.push(o); return 'Resumed and done.'; };
+  let stoppedMsg;
+  try {
+    stoppedMsg = await swarm.call('main', 'subagent_message', { agent: 'm1', text: 'Pick it back up now.' });
+    await swarm.call('main', 'subagent_wait', { timeout: 10 });
+  } finally { engine.turn = turnOf; }
+  const resumedText = resumedReqs.length ? JSON.stringify(resumedReqs[0].messages) : '';
+  check('resuming a stopped agent restores its brief (task, done_when, files)',
+    Boolean(stoppedMsg) && stoppedMsg.status === 'working' && resumedReqs.length >= 1 &&
+    /Build d\/stop\.js\./.test(resumedText) && /d\/stop\.js exists/.test(resumedText) && /Pick it back up now\./.test(resumedText),
+    JSON.stringify(stoppedMsg) + ' || reqs:' + resumedReqs.length + ' || ' + resumedText.slice(0, 500));  swarm.end();
 
   /* ---------- H. history compaction keeps the prompt cache warm ---------- */
   console.log('\nH. history compaction');
@@ -614,7 +870,8 @@ app.whenReady().then(async () => {
   await sleep(350);
   const listed = await swarm.call('main', 'list', {});
   check('the note is attached to the next tool result', sp && sp.id === 'm1' && typeof listed === 'string' && /Read before you continue/.test(listed) && /Board #1 m1 “Poster”: FACT-F is 42\./.test(listed), typeof listed === 'string' ? listed.slice(-300) : JSON.stringify(listed) + JSON.stringify(sp));
-  const w = await swarm.call('main', 'subagent_wait', { timeout: 20 });
+  let w = await swarm.call('main', 'subagent_wait', { timeout: 20 });
+  if (w && w.all_finished === false && /Not waiting yet/.test(w.note || '')) w = await swarm.call('main', 'subagent_wait', { timeout: 20 });   // one lane at work: the lead is told once, then waits
   check('and the wait still returns the report', w && w.all_finished === true && w.finished.length === 1 && /Done\./.test(w.finished[0].report || ''), JSON.stringify(w).slice(0, 300));
   swarm.end();
 
@@ -649,6 +906,29 @@ app.whenReady().then(async () => {
     ['team_message', 'team_wait', 'board_post', 'board_read', 'write', 'shell', 'page_check', 'page_audit', 'web_search'].every((n) => names('manager').includes(n)) && !names('manager').includes('subagent_spawn') && !names('manager').includes('blueprint_write') && !names('manager').includes('team_start') &&
     names('manager', { delegate: true }).includes('subagent_spawn') && names('manager', { architect: true }).includes('blueprint_write') && !names('worker', { delegate: true, architect: true }).some((n) => n === 'subagent_spawn' || n === 'blueprint_write') &&
     names('main', { plan: true }).join(',') === 'read,list,glob,grep,view_image,design_list,design_get,skill_get,todo_write', names('main', { plan: true }).join(','));
+
+  const searchFolder = path.join(ws, 'search-fixture');
+  for (const dir of ['.git', 'dist', 'node_modules', 'src']) {
+    fs.mkdirSync(path.join(searchFolder, dir), { recursive: true });
+    fs.writeFileSync(path.join(searchFolder, dir, 'file.txt'), 'search-marker\n');
+  }
+  try {
+    const params = { path: 'search-fixture' };
+    const skipped = '\n[skipped .git/, dist/, node_modules/ (pass path to search them)]';
+    const g = await harness.call('main', 'glob', { ...params, pattern: '*.txt' });
+    const q = await harness.call('main', 'grep', { ...params, pattern: 'search-marker' });
+    check('glob and grep report skipped build and dependency directories during recursive search',
+      g === 'search-fixture/src/file.txt' + skipped && q === 'search-fixture/src/file.txt\n  1: search-marker' + skipped,
+      JSON.stringify([g, q]));
+    const buildGlob = await harness.call('main', 'glob', { path: 'search-fixture/dist', pattern: '*.txt' });
+    const buildGrep = await harness.call('main', 'grep', { path: 'search-fixture/dist', pattern: 'search-marker' });
+    const depsGrep = await harness.call('main', 'grep', { path: 'search-fixture/node_modules/file.txt', pattern: 'search-marker' });
+    check('glob and grep honor explicit paths into directories they normally skip',
+      buildGlob === 'search-fixture/dist/file.txt' && buildGrep === 'search-fixture/dist/file.txt\n  1: search-marker' &&
+      depsGrep === 'search-fixture/node_modules/file.txt\n  1: search-marker', JSON.stringify([buildGlob, buildGrep, depsGrep]));
+  } finally {
+    fs.rmSync(searchFolder, { recursive: true, force: true });
+  }
 
   /* ---------- J2. outside the workspace: when the user's request needs it, the agents can go there ---------- */
   console.log('\nJ2. outside the workspace');
@@ -714,6 +994,7 @@ app.whenReady().then(async () => {
     ? '@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"' + process.execPath + '" "' + fakeJs + '"\r\n'
     : '#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec "' + process.execPath + '" "' + fakeJs + '"\n', { mode: 0o755 });
   require('../app/clis.cjs').pathOf = (id) => (id === 'claude-code' ? fakeBin : null);
+  process.env.ZENITH_CLI_START_MS = '300';   // this test is about the idle clock, not the start-up grace (engine.cjs watchCli)
   mock.brain = (r) => {
     if (r.who === 'lead') {
       if (r.step === 0) return { calls: [c('team_start', { plan: 'One part, nothing shared.', managers: [{ preset: 'logic', name: 'Hung part', task: 'Say hello.', done_when: ['said hello'], model: 'claude-code/fake' }] })] };
@@ -727,6 +1008,7 @@ app.whenReady().then(async () => {
   check('the hung CLI is ended and the agent finishes on another model (' + (Date.now() - t0) + ' ms)', !errorOf(evK) && snapK.length === 1 && snapK[0].status === 'done' && /Hello, after the move/.test(snapK[0].report) && snapK[0].model !== 'fake' && Date.now() - t0 < 12000, errorOf(evK) + ' ' + JSON.stringify(snapK.map((a) => [a.status, a.model, a.report])));
   check('the new model is told that an earlier attempt was cut off', /An earlier attempt at this task on another model was cut off \(Claude Code stopped responding\.\)/.test(first(mock.log, 'm1')), first(mock.log, 'm1').slice(-400));
   roster.splice(roster.findIndex((m) => m.key === 'claude-code/fake'), 1);   // the hung CLI is a fixture of this section: a high-level model nobody should be given after it
+  delete process.env.ZENITH_CLI_START_MS;     // back to the start-up grace for the CLI tests that follow
 
   /* ---------- L. the swarm's own records: board versions, checks, loops, tokens ---------- */
   console.log('\nL. swarm coordination');
@@ -966,7 +1248,7 @@ app.whenReady().then(async () => {
 
   const sysOn = harness.brainPrompt({ full: true });
   check('the brain instructions carry the brains, the moments to read and write, and the four skills',
-    /Brain mode is on/.test(sysOn) && /Brains in this project \(2\): Auth \(\d+ notes?\), Billing/.test(sysOn) && /Read first, when you get the task/.test(sysOn) && /Write as you work/.test(sysOn) && /coloured group in the graph/.test(sysOn) && /groups: Decisions \(green\)/.test(sysOn) &&
+    /Brain mode is on/.test(sysOn) && /Brains in this project \(2\): Auth \(\d+ notes?\), Billing/.test(sysOn) && /Read first/.test(sysOn) && /Write in the same step as the work/.test(sysOn) && /colours its folders/.test(sysOn) && /groups: Decisions \(green\)/.test(sysOn) &&
     ['Start a brain', 'Write a brain note', 'Link and organise the brain', 'Keep the brain useful'].every((t) => sysOn.includes('## Skill: ' + t)) && !/Tag the brain/.test(sysOn),
     sysOn.slice(0, 300));
   check('a worker gets the rules without the full skill library',
@@ -1602,6 +1884,7 @@ app.whenReady().then(async () => {
   check('a line the user adds to a thread reaches those in it, and the lead',
     /Note from the user, through Zenith: the user wrote in \[\[Layout\]\]:\nuse a dark background/.test(heard(mock.log, 'm2')) && mock.log.filter((e) => e.who === 'lead').some((e) => /the user wrote in \[\[Layout\]\]/.test(JSON.stringify(e.messages))),
     heard(mock.log, 'm2').slice(-500));
+
   harness.setBrain(false);
   chat.configure({ root: () => ws });
 

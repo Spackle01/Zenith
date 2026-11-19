@@ -11,13 +11,13 @@ const decision = require('../decision.cjs');
 const Q = {
   type: 'object',
   properties: {
-    name: { type: 'string', description: 'Short snake_case id for the question; the answer comes back under it.' },
-    type: { type: 'string', enum: ['noul', 'choice', 'score'], description: 'noul = probability that a statement is true; choice = one option from a list; score = one level of an ordered rubric.' },
-    instructions: { type: 'string', description: 'One judgement, worded concretely, that a person could make at a glance ("Is a SQL query built by string concatenation here?"). No preamble, no "and"/"or" between two conditions, no "what should I do".' },
-    options: { type: 'array', items: { type: 'string' }, description: 'choice only: 2-255 descriptive option names (refund_request, shipping_delay, not A, option_1).' },
-    descriptions: { type: 'object', description: 'choice only: optional map from option name to what that option covers, used where two options are easy to confuse.' },
-    levels: { type: 'array', items: { type: 'string' }, description: 'score only: 2-10 levels, lowest first, each described as a situation that stands alone ("Broken feature, workaround exists"), not as a number or degree.' },
-    criteria: { type: 'object', description: 'noul only: optional {"true": "what counts as yes", "false": "what counts as no"}, both concrete situations.' },
+    name: { type: 'string', description: 'Short snake_case id for the answer key.' },
+    type: { type: 'string', enum: ['noul', 'choice', 'score'], description: 'noul (P(true)), choice (one option), score (ordered level).' },
+    instructions: { type: 'string', description: 'One concrete at-a-glance judgement (no preamble, no "and"/"or" conditions).' },
+    options: { type: 'array', items: { type: 'string' }, description: 'choice only: 2-255 option names.' },
+    descriptions: { type: 'object', description: 'choice only: optional option -> meaning map.' },
+    levels: { type: 'array', items: { type: 'string' }, description: 'score only: 2-10 standalone level descriptions, lowest first.' },
+    criteria: { type: 'object', description: 'noul only: optional {"true": "...", "false": "..."}.' },
   },
   required: ['name', 'type', 'instructions'],
   additionalProperties: false,
@@ -25,12 +25,12 @@ const Q = {
 
 const defs = [{
   name: 'decision_ask',
-  description: 'Ask a fast decision model (TypeSafe Jev) typed questions about one piece of text and get answers with probabilities back in roughly 0.1-0.5 s. Use it for bounded judgements that repeat or come in a batch (classify, route, gate, score, yes/no) instead of reasoning each one out in a turn. Ask for judgements, not decisions: "Is a refund asked for?", not "Should I refund?". Put the rule in your own code, one question per judgement, and read a Noul above 0.7 as yes, below 0.3 as no, the band as unsettled. Not for answering a question about the system, testing that it works, or a single judgement you can make yourself. It writes no text, so it cannot summarize, explain or produce code.',
+  description: 'Ask TypeSafe Jev fast typed questions (~0.1-0.5s) for repeated/batched bounded judgements (classify, route, gate, score, yes/no). Ask judgements, not decisions; 1 judgement/question; noul >0.7 yes, <0.3 no. Not for system questions, health checks, or trivial single checks; writes no text.',
   parameters: {
     type: 'object',
     properties: {
-      state: { type: 'string', description: 'The text, record or page content the questions are about, as a person deciding would see it. Named fields beat a wall of prose; leave out anything none of the questions need.' },
-      questions: { type: 'array', items: Q, description: '1-32 questions, all evaluated in one call against the same state. Bundle every question the same state can answer, including ones you may ignore.' },
+      state: { type: 'string', description: 'Relevant text/record with named fields (omit unneeded prose).' },
+      questions: { type: 'array', items: Q, description: '1-32 questions evaluated together against state.' },
     },
     required: ['state', 'questions'],
     additionalProperties: false,
@@ -63,12 +63,12 @@ async function call(name, args) {
 
 const grant = [{
   name: 'decision_grant',
-  description: 'Give one of your agents the decision model (decision_ask) or take it away. Give it to agents whose piece is many small bounded judgements: sorting, routing, classifying, triage, checking a list against rules, yes/no gates. Leave it out where every step is writing, building or exploring, and for agents that would only use it once. The grant applies from the agent\'s next step.',
+  description: 'Grant or revoke decision_ask for an agent (effective next step). Give for repeated bounded judgements; omit for pure building/writing/single checks.',
   parameters: {
     type: 'object',
     properties: {
-      agent: { type: 'string', description: 'The id (e.g. "m2" or "m1.w1") or exact name of one of your agents.' },
-      use: { type: 'boolean', description: 'true gives it decision_ask, false takes it away.' },
+      agent: { type: 'string', description: 'Agent id (e.g. "m2", "m1.w1") or exact name.' },
+      use: { type: 'boolean', description: 'true grants decision_ask; false revokes.' },
     },
     required: ['agent', 'use'],
     additionalProperties: false,

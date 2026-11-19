@@ -4,13 +4,13 @@ title: API design
 use: Design an HTTP API others build against: resources, errors, validation, paging
 sources: Microsoft REST API Guidelines; Zalando RESTful API Guidelines; OWASP API Security Top 10 (2023)
 ---
-- Resources are nouns and methods mean what they say: `GET /orders`, `POST /orders`, `GET /orders/{id}`, `PATCH /orders/{id}`, `DELETE /orders/{id}`. Verbs in paths only for real actions (`POST /orders/{id}/cancel`).
-- Status codes say what happened: 200; 201 with the new resource and a Location header; 204; 400 invalid input; 401 not signed in; 403 not allowed; 404 not found; 409 conflict; 422 failed validation; 429 too many requests; 500 only for our own faults.
-- One error shape everywhere: `{ "error": { "code": "order_not_found", "message": "…", "details": [] } }`. Messages are for people, codes for programs; never a stack trace.
-- Every input is validated at the edge (type, range, length, format) against a schema, and what is not expected is rejected. The same schema documents the endpoint.
-- Lists are always paginated (`limit` with a maximum, plus `cursor` or `offset`) and return the next cursor; filters and sorting are explicit parameters.
-- Names: one convention for fields, ISO 8601 UTC for times, strings for ids, integers in the smallest unit for money.
-- Repeating is safe: `PUT` and `DELETE` can be sent twice; a `POST` that creates accepts an idempotency key where a repeat would hurt.
-- Versioned from the first day (`/v1/…`); fields are added freely, never changed or removed inside a version.
-- The contract comes before the code: each endpoint with request, response and errors is written down first, so that the people building the client can start at once.
-- `GET /health` answers without touching slow dependencies.
+- Noun resources and standard methods: `GET /orders`, `POST /orders`, `GET/PATCH/DELETE /orders/{id}`. Path verbs only for actions (`POST /orders/{id}/cancel`).
+- Status: 200; 201 (new resource + Location); 204; 400 invalid input; 401 unauthenticated; 403 forbidden; 404 missing; 409 conflict; 422 failed validation; 429 rate limit; 500 server fault only.
+- One error shape: `{ "error": { "code": "order_not_found", "message": "…", "details": [] } }`. Human messages, machine codes, no stacks.
+- Validate every input at the edge (type, range, length, format) against the endpoint's doc schema; reject unexpected input.
+- Always paginate lists: capped `limit`, `cursor` or `offset`, return next cursor; explicit filter and sort parameters.
+- Consistent field names; ISO 8601 UTC times, string ids, integer money in the smallest unit.
+- Repeatable `PUT` and `DELETE`; creation `POST` accepts an idempotency key if repeats hurt.
+- Version from day one (`/v1/…`). Add fields, never change or remove them within a version.
+- Document each endpoint's request, response and errors before coding so clients can start.
+- `GET /health` skips slow dependencies.

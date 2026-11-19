@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, screen, session, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, protocol, screen, session, shell } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -41,14 +41,20 @@ let settingsWin = null;
 const noteWins = new Map();          // a note's key -> its window (see "Notes" below)
 const noteCtx = new Map();           // a note window's webContents id -> what it shows
 const plugins = require('./plugins.cjs');
-const pluginUi = require('./plugin-ui.cjs');
+let _pluginUi = null;
+const getPluginUi = () => (_pluginUi ||= require('./plugin-ui.cjs'));
+const pluginUiAttached = new WeakSet();
 const pluginUiErrors = new Map();
-const pluginState = () => plugins.list().map(({ id, name, version, description, repository, enabled, status, error, capabilities, kind, notes }) => ({
+const pluginState = (records) => (records || plugins.list()).map(({ id, name, version, description, repository, enabled, status, error, capabilities, kind, notes }) => ({
   id, name, version, description, repository, enabled, status: pluginUiErrors.has(id) ? 'error' : status,
   error: pluginUiErrors.get(id) || error, capabilities, kind, notes,
 }));
 function applyPluginUi(contents) {
-  return pluginUi.update(contents, plugins.ui(), (id, message) => {
+  const ui = plugins.ui();
+  if (!ui.length && !pluginUiAttached.has(contents)) return Promise.resolve();
+  if (ui.length) pluginUiAttached.add(contents);
+  else pluginUiAttached.delete(contents);
+  return getPluginUi().update(contents, ui, (id, message) => {
     pluginUiErrors.set(id, 'Appearance: ' + message);
     broadcast('plugins:changed', pluginState());
   });
@@ -74,7 +80,7 @@ function harden(contents) {
 // The icon of every window (the taskbar, Alt+Tab). An installed copy also has it in its .exe (build/icon.png).
 const APP_ICON = path.join(__dirname, 'icon.png');
 
-function createWindow() {
+function createWindow(readyBeforeLoad) {
   win = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -88,8 +94,11 @@ function createWindow() {
     webPreferences: WEB_PREFS,
   });
 
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-  win.once('ready-to-show', () => win.show());
+  const indexFile = path.join(__dirname, 'renderer', 'index.html');
+  Promise.resolve(readyBeforeLoad).catch(() => {}).then(() => {
+    if (win && !win.isDestroyed()) win.loadFile(indexFile);
+  });
+  win.once('ready-to-show', () => win && win.show());
 
   const pushState = () => {
     if (!win || win.isDestroyed()) return;
@@ -98,7 +107,11 @@ function createWindow() {
   win.on('maximize', pushState);
   win.on('unmaximize', pushState);
   win.webContents.on('did-finish-load', pushState);
-  win.webContents.once('did-finish-load', () => verifyConnections());
+  win.webContents.once('did-finish-load', () => {
+    ensureHarnessHosts();
+    getUpdater().start();
+    setTimeout(() => verifyConnections(), 400).unref();
+  });
   win.webContents.on('did-finish-load', () => applyPluginUi(win.webContents));
 
   harden(win.webContents);
@@ -107,8 +120,11 @@ function createWindow() {
   win.on('closed', () => {
     win = null;
     for (const w of [...noteWins.values()]) if (!w.isDestroyed()) w.close();
-    try { require('./chat.cjs').cancelAll(); } catch (e) {}
-    try { require('./vision.cjs').dispose(); } catch (e) {}
+    try { if (_chat) _chat.cancelAll(); } catch (e) {}
+    try {
+      const vp = require.resolve('./vision.cjs');
+      if (require.cache[vp]) require(vp).dispose();
+    } catch (e) {}
     // A window nobody can see (a helper that was not closed) would keep the app alive for good, holding the single-instance
     // lock, so that the next start of Zenith ends at once and never shows up. With no window to look at the app is over.
     setTimeout(() => {
@@ -156,9 +172,16 @@ function openSettings() {
 
 const senderWin = (e) => BrowserWindow.fromWebContents(e.sender);
 
-// To the app's own windows only: page_check opens hidden windows for a moment, and those are not ours to talk to.
+// To the app's own windows that actually listen: page_check hidden windows are excluded, and note/settings
+// windows only receive channels they subscribe to instead of cloning main-window payloads like designs/swarm.
+const SETTINGS_CHANNELS = new Set(['plugins:changed', 'providers:changed', 'clis:changed', 'subagents:changed', 'decision:changed', 'instructions:changed']);
 function broadcast(channel, payload) {
-  for (const w of [win, settingsWin, ...noteWins.values()]) {
+  const targets = channel === 'brain:changed'
+    ? [win, settingsWin, ...noteWins.values()]
+    : SETTINGS_CHANNELS.has(channel)
+      ? [win, settingsWin]
+      : [win];
+  for (const w of targets) {
     if (!w || w.isDestroyed() || w.webContents.isDestroyed()) continue;
     try { w.webContents.send(channel, payload); } catch (e) {}
   }
@@ -176,64 +199,69 @@ ipcMain.handle('app:version', () => app.getVersion());
 // Updates: the button in the corner lights up by itself when a newer Zenith has been released (updater.cjs).
 // 0.0.18-a is written the way the releases are named: 0.0.18a.
 const shownVersion = (v) => String(v || '').replace(/-(?=[a-z])/i, '');
-const updater = require('./updater.cjs').createUpdater({
-  version: app.getVersion(),
-  packaged: app.isPackaged,
-  dir: path.join(app.getPath('temp'), 'zenith-update'),
-  // a local fake of the releases API, for trying the button without publishing anything (loopback addresses only)
-  api: process.env.ZENITH_UPDATE_API || undefined,
-  allowHttp: Boolean(process.env.ZENITH_UPDATE_API),
-  firstDelay: Number(process.env.ZENITH_UPDATE_FIRST_MS) || undefined,
-  onChange: (state) => broadcast('update:changed', state),
-  openExternal: (url) => shell.openExternal(url),
-  confirm: async (info) => {
-    const mb = info.size ? ' (' + Math.max(1, Math.round(info.size / 1048576)) + ' MB)' : '';
-    const notes = String(info.notes || '').replace(/\r/g, '').trim().slice(0, 700);
-    const options = {
-      type: 'question', title: 'Update Zenith', message: 'Update to ' + shownVersion(info.version) + '?',
-      detail: 'You have ' + shownVersion(info.current) + '. Zenith downloads the new version' + mb + ', closes, installs it and opens again. Agents that are working are stopped.' + (notes ? '\n\n' + notes : ''),
-      buttons: ['Later', 'Update'], defaultId: 1, cancelId: 0, noLink: true,
-    };
-    const result = win && !win.isDestroyed() ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
-    return result.response === 1;
-  },
-  // the installer runs silently and starts the new version; if Windows wants more rights than a silent start has,
-  // it opens the installer's own window instead
-  launch: (file) => new Promise((resolve, reject) => {
-    let child;
-    try { child = require('node:child_process').spawn(file, ['/S', '--updated', '--force-run'], { detached: true, stdio: 'ignore' }); } catch (e) { reject(e); return; }
-    child.once('error', () => { shell.openPath(file).then((problem) => (problem ? reject(new Error(problem)) : resolve()), reject); });
-    child.once('spawn', () => { child.unref(); resolve(); });
-  }),
-  quit: () => app.quit(),
-});
+let _updater = null;
+function getUpdater() {
+  if (_updater) return _updater;
+  _updater = require('./updater.cjs').createUpdater({
+    version: app.getVersion(),
+    packaged: app.isPackaged,
+    dir: path.join(app.getPath('temp'), 'zenith-update'),
+    // a local fake of the releases API, for trying the button without publishing anything (loopback addresses only)
+    api: process.env.ZENITH_UPDATE_API || undefined,
+    allowHttp: Boolean(process.env.ZENITH_UPDATE_API),
+    firstDelay: Number(process.env.ZENITH_UPDATE_FIRST_MS) || undefined,
+    onChange: (state) => broadcast('update:changed', state),
+    openExternal: (url) => shell.openExternal(url),
+    confirm: async (info) => {
+      const mb = info.size ? ' (' + Math.max(1, Math.round(info.size / 1048576)) + ' MB)' : '';
+      const notes = String(info.notes || '').replace(/\r/g, '').trim().slice(0, 700);
+      const options = {
+        type: 'question', title: 'Update Zenith', message: 'Update to ' + shownVersion(info.version) + '?',
+        detail: 'You have ' + shownVersion(info.current) + '. Zenith downloads the new version' + mb + ', closes, installs it and opens again. Agents that are working are stopped.' + (notes ? '\n\n' + notes : ''),
+        buttons: ['Later', 'Update'], defaultId: 1, cancelId: 0, noLink: true,
+      };
+      const result = win && !win.isDestroyed() ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
+      return result.response === 1;
+    },
+    // the installer runs silently and starts the new version; if Windows wants more rights than a silent start has,
+    // it opens the installer's own window instead
+    launch: (file) => new Promise((resolve, reject) => {
+      let child;
+      try { child = require('node:child_process').spawn(file, ['/S', '--updated', '--force-run'], { detached: true, stdio: 'ignore' }); } catch (e) { reject(e); return; }
+      child.once('error', () => { shell.openPath(file).then((problem) => (problem ? reject(new Error(problem)) : resolve()), reject); });
+      child.once('spawn', () => { child.unref(); resolve(); });
+    }),
+    quit: () => app.quit(),
+  });
+  return _updater;
+}
 const updateSender = (e) => win && !win.isDestroyed() && e.sender === win.webContents;
-ipcMain.handle('update:state', (e) => (updateSender(e) ? updater.state() : null));
-ipcMain.handle('update:check', (e) => (updateSender(e) ? updater.check(true) : null));
-ipcMain.handle('update:install', (e) => (updateSender(e) ? updater.install() : { ok: false, error: 'Not allowed.' }));
+ipcMain.handle('update:state', (e) => (updateSender(e) ? getUpdater().state() : null));
+ipcMain.handle('update:check', (e) => (updateSender(e) ? getUpdater().check(true) : null));
+ipcMain.handle('update:install', (e) => (updateSender(e) ? getUpdater().install() : { ok: false, error: 'Not allowed.' }));
 
-const providers = require('./providers.cjs');
+let _providers = null, _clis = null, _catalog = null;
+const getProviders = () => (_providers ||= require('./providers.cjs'));
+const getClis = () => (_clis ||= require('./clis.cjs'));
+const getCatalog = () => (_catalog ||= require('./catalog.cjs'));
 const broadcastProviders = () => {
-  require('./catalog.cjs').invalidate();
-  const state = providers.list();
-  broadcast('providers:changed', state);
+  if (_catalog) _catalog.invalidate();
+  broadcast('providers:changed', getProviders().list());
 };
-ipcMain.handle('providers:list', () => providers.list());
+ipcMain.handle('providers:list', () => getProviders().list());
 
-const clis = require('./clis.cjs');
 const broadcastClis = () => {
-  require('./catalog.cjs').invalidate();
-  const state = clis.list();
-  broadcast('clis:changed', state);
+  if (_catalog) _catalog.invalidate();
+  broadcast('clis:changed', getClis().list());
 };
-ipcMain.handle('clis:list', () => clis.list());
+ipcMain.handle('clis:list', () => getClis().list());
 ipcMain.handle('clis:connect', async (_e, id) => {
-  const r = await clis.connect(id);
+  const r = await getClis().connect(id);
   if (r.ok) broadcastClis();
   return r;
 });
 ipcMain.handle('clis:update', async (_e, id) => {
-  const r = await clis.update(id);
+  const r = await getClis().update(id);
   broadcastClis();
   return r;
 });
@@ -546,18 +574,103 @@ ipcMain.handle('fs:reveal', (_e, p) => {
   return { ok: true };
 });
 
+// The news column (news.cjs): what the lead and the managers tell the user. A picture in a block is shrunk here to the width of a
+// card (a screenshot of 4000 pixels would otherwise be decoded in the window for a block of 220) and served as zenith://news/<id>;
+// an https link goes through as it is. Only files of the workspace or the home folder, like every file the window may reach.
+const newsPics = new Map();          // id -> { buf, mime }, the last 40
+let _news = null;
+function newsFilePath(p) {
+  const s = String(p || '').trim().replace(/^~(?=$|[\\/])/, os.homedir());
+  if (!s) return null;
+  const abs = allowedPath(path.isAbsolute(s) ? s : path.resolve(wsPath() || os.homedir(), s));
+  try { return abs && fs.statSync(abs).isFile() ? abs : null; } catch (e) { return null; }
+}
+function newsFile(p) {
+  const abs = newsFilePath(p);
+  return abs ? { path: abs, name: path.basename(abs) } : null;
+}
+function newsImage(src) {
+  const s = String(src || '').trim();
+  if (/^https:\/\/[^\s]+$/i.test(s)) return s;
+  const abs = newsFilePath(s);
+  if (!abs) return '';
+  const st = fs.statSync(abs);
+  const id = require('node:crypto').createHash('sha1').update(abs + '|' + st.mtimeMs + '|' + st.size).digest('hex').slice(0, 16);
+  if (newsPics.has(id)) return 'zenith://news/' + id;
+  let pic = null;
+  try {
+    const img = nativeImage.createFromPath(abs);
+    if (!img.isEmpty()) {
+      const small = img.getSize().width > 560 ? img.resize({ width: 560, quality: 'good' }) : img;
+      // a picture with see-through parts stays a PNG; a screenshot or a photo is a much smaller JPEG
+      const px = small.toBitmap();
+      let clear = false;
+      for (let i = 3; i < px.length && !clear; i += 64) clear = px[i] < 250;
+      pic = clear ? { buf: small.toPNG(), mime: 'image/png' } : { buf: small.toJPEG(84), mime: 'image/jpeg' };
+    } else if (st.size <= 700 * 1024 && /\.(svg|gif|webp|avif|bmp)$/i.test(abs)) {
+      pic = { buf: fs.readFileSync(abs), mime: MIME[path.extname(abs).toLowerCase()] || 'image/png' };
+    }
+  } catch (e) { pic = null; }
+  if (!pic) return '';
+  if (newsPics.size >= 40) newsPics.delete(newsPics.keys().next().value);
+  newsPics.set(id, pic);
+  return 'zenith://news/' + id;
+}
+// A live block follows a file the work keeps writing: its signature changes when the file does, and the text is read again then
+// (the last 256 KB of it).
+function newsStat(p) {
+  const abs = newsFilePath(p);
+  if (!abs) return null;
+  try { const st = fs.statSync(abs); return st.mtimeMs + '|' + st.size; } catch (e) { return null; }
+}
+function newsRead(p) {
+  const abs = newsFilePath(p);
+  if (!abs) return null;
+  try {
+    const st = fs.statSync(abs), max = 256 * 1024;
+    if (st.size <= max) return fs.readFileSync(abs, 'utf8');
+    const fd = fs.openSync(abs, 'r');
+    try { const buf = Buffer.alloc(max); fs.readSync(fd, buf, 0, max, st.size - max); return buf.toString('utf8'); } finally { fs.closeSync(fd); }
+  } catch (e) { return null; }
+}
+function getNews() {
+  if (_news) return _news;
+  _news = require('./news.cjs');
+  _news.configure({ image: newsImage, file: newsFile, stat: newsStat, read: newsRead });
+  _news.onChange((list) => broadcast('news:changed', list));
+  return _news;
+}
+ipcMain.handle('news:list', () => getNews().list());
+
 // Chat with Zen (real model calls, streamed back as chat:event).
-const chat = require('./chat.cjs');
-chat.configure({ root: wsPath });
-ipcMain.handle('chat:send', (e, req) => chat.send(e.sender, req));
-ipcMain.on('chat:cancel', (_e, id) => chat.cancel(id));
-ipcMain.handle('chat:compact', (_e, req) => chat.compact(req));
-ipcMain.on('chat:approve', (_e, key, ok) => chat.approve(String(key || ''), ok === true));
-ipcMain.on('access:set', (_e, mode) => chat.setAccess(mode));
-let pluginsDisposed = false, pluginsDisposing = false;
+let _chat = null, _swarm = null, _swarmListened = false;
+function getSwarm() {
+  getNews();
+  if (!_swarm) _swarm = require('./swarm.cjs');
+  if (!_swarmListened) {
+    _swarmListened = true;
+    _swarm.onChange((list) => { broadcast('swarm:changed', list); });
+  }
+  return _swarm;
+}
+function getChat() {
+  if (_chat) return _chat;
+  ensureHarnessHosts();
+  getSwarm();
+  _chat = require('./chat.cjs');
+  _chat.configure({ root: wsPath });
+  return _chat;
+}
+ipcMain.handle('chat:send', (e, req) => getChat().send(e.sender, req));
+ipcMain.on('chat:cancel', (_e, id) => { if (_chat) _chat.cancel(id); });
+ipcMain.handle('chat:compact', (_e, req) => getChat().compact(req));
+ipcMain.on('chat:approve', (_e, key, ok) => { if (_chat) _chat.approve(String(key || ''), ok === true); });
+ipcMain.on('access:set', (_e, mode) => getChat().setAccess(mode));
+let pluginsDisposed = false, pluginsDisposing = false, quitting = false;
 app.on('before-quit', (event) => {
-  chat.cancelAll();
-  updater.stop();
+  quitting = true;
+  if (_chat) _chat.cancelAll();
+  if (_updater) _updater.stop();
   if (pluginsDisposed) return;
   event.preventDefault();
   if (pluginsDisposing) return;
@@ -569,64 +682,65 @@ app.on('before-quit', (event) => {
 });
 
 // The swarm (real subagents): snapshots for the tree and graph.
-const swarm = require('./swarm.cjs');
-swarm.onChange((list) => { broadcast('swarm:changed', list); });
-ipcMain.handle('swarm:list', () => swarm.list());
-ipcMain.handle('swarm:reset', () => { swarm.reset(); return true; });
+ipcMain.handle('swarm:list', () => getSwarm().list());
+ipcMain.handle('swarm:reset', () => { getSwarm().reset(); return true; });
 
 // The user's standing instructions (Settings > General): kept here and read by every agent (instructions.cjs).
-const standingInstructions = require('./instructions.cjs');
-ipcMain.handle('instructions:get', (e) => (brainSender(e) ? standingInstructions.get() : ''));
-ipcMain.handle('instructions:set', (e, text) => (brainSender(e) && typeof text === 'string' ? standingInstructions.set(text) : false));
-standingInstructions.onChange((text) => broadcast('instructions:changed', text));
+let _instructions = null;
+function getInstructions() {
+  if (_instructions) return _instructions;
+  _instructions = require('./instructions.cjs');
+  _instructions.onChange((text) => broadcast('instructions:changed', text));
+  return _instructions;
+}
+ipcMain.handle('instructions:get', (e) => (brainSender(e) ? getInstructions().get() : ''));
+ipcMain.handle('instructions:set', (e, text) => (brainSender(e) && typeof text === 'string' ? getInstructions().set(text) : false));
 
 // Files attached to a message (a button, a paste, a drop): saved into the project so that every agent can reach them (attachments.cjs).
-const fileAttachments = require('./attachments.cjs');
-ipcMain.handle('attachments:add', (e, f) => (brainSender(e) ? fileAttachments.add(wsPath(), f) : denied));
+let _attachments = null;
+const getAttachments = () => (_attachments ||= require('./attachments.cjs'));
+ipcMain.handle('attachments:add', (e, f) => (brainSender(e) ? getAttachments().add(wsPath(), f) : denied));
 
 // Chat history (saved conversations).
-const history = require('./history.cjs');
+let _history = null;
+const getHistory = () => (_history ||= require('./history.cjs'));
 const broadcastHistory = () => {
-  const state = history.list();
+  const state = getHistory().list();
   broadcast('history:changed', state);
 };
-ipcMain.handle('history:list', () => history.list());
-ipcMain.handle('history:get', (_e, id) => history.get(id));
+ipcMain.handle('history:list', () => getHistory().list());
+ipcMain.handle('history:get', (_e, id) => getHistory().get(id));
 ipcMain.handle('history:save', (_e, c) => {
-  const r = history.save(c);
+  const r = getHistory().save(c);
   if (r.ok) broadcastHistory();
   return r;
 });
 ipcMain.handle('history:remove', (_e, id) => {
-  const r = history.remove(id);
+  const r = getHistory().remove(id);
   if (r.ok) broadcastHistory();
   return r;
 });
 
 // Designs: the styles and skills shipped with the app, and the ones made here (each with a preview).
-const designs = require('./designs.cjs');
-designs.onChange(() => broadcast('designs:changed', designs.list()));
-ipcMain.handle('designs:list', () => designs.list());
-ipcMain.handle('designs:remove', (_e, id) => {
-  const r = designs.remove(String(id || ''));
-  if (r.ok) broadcast('designs:changed', designs.list());
-  return r;
-});
-
-// Zen's own tools (declared, not functional yet).
-const tools = require('./harness/tools.cjs');
-ipcMain.handle('tools:list', () => tools.TOOLS.map((t) => ({
-  name: t.name, title: t.title, description: t.description,
-  subtools: t.subtools.map((s) => ({ name: s.name, description: s.description })),
-})));
+let _designs = null;
+function getDesigns() {
+  if (_designs) return _designs;
+  _designs = require('./designs.cjs');
+  _designs.onChange(() => broadcast('designs:changed', _designs.list()));
+  return _designs;
+}
+ipcMain.handle('designs:list', () => getDesigns().list());
+ipcMain.handle('designs:remove', (_e, id) => getDesigns().remove(String(id || '')));
 
 // Manager presets and skills (Settings > Managers): what there is, and the folder for the user's own.
-const library = require('./harness/library.cjs');
+let _library = null;
+const getLibrary = () => (_library ||= require('./harness/library.cjs'));
 const EXTENSIONS_README = "# Your own manager presets and skills\n\nZenith reads the files in this folder next to its built-in ones and marks them as extensions.\nA file with the id of a built-in preset or skill replaces it. A change takes effect the next time an agent starts.\n\n## A skill: skills/<id>.md\n\n    ---\n    id: house-style\n    title: House style\n    use: One line that says when this skill helps.\n    ---\n    The rules and methods, as plain Markdown. Keep it under a page.\n\n## A manager preset: presets/<id>.md\n\n    ---\n    id: sound\n    title: Sound Manager\n    use: One or two sentences: when the lead should pick this manager, and what it delivers.\n    skills: house-style, clean-code\n    worker_skills: clean-code\n    level: medium\n    effort: medium\n    minutes: 5\n    delegate: true\n    ---\n    How this manager works, written as instructions to it: what it does first,\n    what it delivers and where, what it hands to workers.\n\n## Header fields of a preset\n\n- skills: the skills the manager works by (ids, comma separated).\n- worker_skills: what its workers get when the manager names none.\n- level (low, medium, high) and effort (low, medium, high, xhigh, max): the defaults for its model.\n- minutes: how long its work should take.\n- delegate: false for a manager that works alone.\n- after: the presets it waits for when the lead gives no order, for example \"idea, design\".\n- architect: true for a manager that publishes the structure others build into.\n- tests: true for a manager that only starts on finished results.\n- reopen: true for a manager that may send finished work back to its owner.\n- phase (concept, research, design, build, compose, review): the section of Settings > Managers it is listed under. Anything else is listed under build.\n";
 ipcMain.handle('library:list', () => {
-  library.reload();
-  const skill = (id) => { const k = library.skill(id); return k ? { id: k.id, title: k.title, own: k.source === 'extension' } : null; };
-  return library.presets().map((p) => ({ id: p.id, title: p.title, own: p.source === 'extension', phase: p.phase, skills: p.skills.map(skill).filter(Boolean) }));
+  const lib = getLibrary();
+  lib.reload();
+  const skill = (id) => { const k = lib.skill(id); return k ? { id: k.id, title: k.title, own: k.source === 'extension' } : null; };
+  return lib.presets().map((p) => ({ id: p.id, title: p.title, own: p.source === 'extension', phase: p.phase, skills: p.skills.map(skill).filter(Boolean) }));
 });
 ipcMain.handle('library:open', async () => {
   const dir = path.join(app.getPath('userData'), 'extensions');
@@ -642,7 +756,7 @@ ipcMain.handle('library:open', async () => {
 let verifying = null;
 function verifyConnections() {
   if (!verifying) {
-    verifying = Promise.all([providers.verifyAll(), clis.verifyAll()])
+    verifying = Promise.all([getProviders().verifyAll(), getClis().verifyAll()])
       .catch(() => {})
       .then(() => { broadcastProviders(); broadcastClis(); })
       .finally(() => { verifying = null; });
@@ -652,36 +766,60 @@ function verifyConnections() {
 ipcMain.handle('connections:verify', () => verifyConnections());
 
 // Models per connected provider, for the model picker, the Subagent use tree and the team roster.
-const catalog = require('./catalog.cjs');
-ipcMain.handle('catalog:get', (_e, opts) => catalog.get({ enabledOnly: Boolean(opts && opts.enabledOnly) }));
+ipcMain.handle('catalog:get', (_e, opts) => getCatalog().get({ enabledOnly: Boolean(opts && opts.enabledOnly) }));
 // Subagent use preferences: model levels and switched-off models (Settings > Subagent use).
-ipcMain.handle('subagents:get', () => catalog.prefs());
+ipcMain.handle('subagents:get', () => getCatalog().prefs());
 ipcMain.handle('subagents:set', (_e, p) => {
-  const state = catalog.setPrefs(p);
+  const state = getCatalog().setPrefs(p);
   broadcast('subagents:changed', state);
   return state;
 });
 ipcMain.handle('providers:connect', async (_e, id, key) => {
-  const r = await providers.connect(id, key);
+  const r = await getProviders().connect(id, key);
   if (r.ok) {
     broadcastProviders();
     // A decision model is useless until agents may ask it: switch it on with the key, once.
-    if (id === 'typesafe' && !decision.prefs().enabled) { decision.setPrefs({ enabled: true }); broadcastDecision(); }
+    if (id === 'typesafe' && !getDecision().prefs().enabled) { getDecision().setPrefs({ enabled: true }); broadcastDecision(); }
   }
   return r;
 });
 ipcMain.handle('providers:disconnect', (_e, id) => {
-  const r = providers.disconnect(id);
+  const r = getProviders().disconnect(id);
   if (r.ok) broadcastProviders();
   return r;
 });
 
 // The decision model (TypeSafe Jev): a key is stored by providers.cjs, the switch lives here.
-const decision = require('./decision.cjs');
-const broadcastDecision = () => { const s = decision.status(); broadcast('decision:changed', s); return s; };
-ipcMain.handle('decision:get', () => decision.status());
-ipcMain.handle('decision:set', (_e, p) => { decision.setPrefs(p); return broadcastDecision(); });
-ipcMain.handle('decision:test', () => decision.test());
+let _decision = null;
+const getDecision = () => (_decision ||= require('./decision.cjs'));
+const broadcastDecision = () => { const s = getDecision().status(); broadcast('decision:changed', s); return s; };
+ipcMain.handle('decision:get', () => getDecision().status());
+ipcMain.handle('decision:set', (_e, p) => { getDecision().setPrefs(p); return broadcastDecision(); });
+ipcMain.handle('decision:test', () => getDecision().test());
+
+let harnessHostsReady = false;
+function ensureHarnessHosts() {
+  if (harnessHostsReady) return;
+  harnessHostsReady = true;
+  const harness = require('./harness/index.cjs');
+  // The agents' design tools list the library, read a design in full, copy one into the workspace and save a design
+  // made here (its sample page becomes the preview).
+  harness.setDesignHost({
+    list: () => getDesigns().list(),
+    get: (name, section) => getDesigns().get(name, section),
+    use: (name, root) => getDesigns().use(name, root),
+    save: (input) => getDesigns().save(input),
+  });
+  // The lead's plugin tools read/edit the installed plugins and connect MCP servers through this host.
+  harness.setPluginHost({
+    list: () => plugins.catalog(),
+    read: (id, rel) => plugins.readFile(id, rel),
+    write: (id, rel, content) => plugins.writeFile(id, rel, content),
+    reload: (id) => plugins.reload(id),
+    connectUrl: (url, plugin) => plugins.install(url, { plugin: plugin || '' }),
+    connectPackage: (input) => plugins.connectMcp(input),
+  });
+}
 ipcMain.on('window:minimize', (e) => { const w = senderWin(e); if (w && w.isMinimizable()) w.minimize(); });
 ipcMain.on('window:toggle-maximize', (e) => {
   const w = senderWin(e);
@@ -708,11 +846,19 @@ if (!single) {
     win.show();
     win.focus();
   });
-  app.whenReady().then(async () => {
+  app.whenReady().then(() => {
     // A file:// resource can stay in the HTTP cache across launches: after an update the
-    // window would run yesterday's renderer. Start every launch with an empty cache.
-    try { await session.defaultSession.clearCache(); } catch (e) {}
+    // window would run yesterday's renderer. Start every launch with an empty cache (cleared while the window starts up).
+    const cacheCleared = session.defaultSession.clearCache().catch(() => {});
     protocol.handle('zenith', async (req) => {
+      // zenith://news/<id>: a picture of a news block, made small by newsImage
+      try {
+        const u = new URL(req.url);
+        if (u.hostname === 'news') {
+          const pic = newsPics.get(u.pathname.replace(/^\//, ''));
+          return pic ? new Response(pic.buf, { headers: { 'content-type': pic.mime, 'cache-control': 'max-age=3600' } }) : new Response('Not found', { status: 404 });
+        }
+      } catch (e) { /* not a news address: the file branch below answers */ }
       let target = null;
       try { target = allowedPath(new URL(req.url).searchParams.get('p') || ''); } catch (e) { target = null; }
       if (!target) return new Response('Not allowed', { status: 403 });
@@ -728,12 +874,17 @@ if (!single) {
         return new Response('Not found', { status: 404 });
       }
     });
-    try {
-      await plugins.init({
+    createWindow(cacheCleared);
+    // Plugins and their MCP servers start after the window opens, not before it: a server that is slow to start must not
+    // keep the user from seeing Zenith. The window hears about them through plugins:changed, and a turn waits for them
+    // (plugins.ready()) before it lists its tools.
+    setImmediate(() => {
+      if (quitting) return;
+      plugins.init({
         getRoot: wsPath,
-        callTool: (...args) => swarm.call(...args),
+        callTool: (...args) => getSwarm().call(...args),
         // Provider ids a plugin's model route may not take, and what to do when the plugins' models change.
-        reservedRoutes: () => [...providers.catalog().map((p) => p.id), 'claude-code', 'codex', 'agy'],
+        reservedRoutes: () => [...getProviders().catalog().map((p) => p.id), 'claude-code', 'codex', 'agy'],
         modelsChanged: (() => { let timer = null; return () => { clearTimeout(timer); timer = setTimeout(broadcastProviders, 400); }; })(),
         approve: async (info) => {
           const d = require('./plugin-approval.cjs').describe(info);
@@ -741,35 +892,14 @@ if (!single) {
           const result = win && !win.isDestroyed() ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
           return result.response === 1;
         },
-        changed: () => {
+        changed: (list) => {
           pluginUiErrors.clear();
-          broadcast('plugins:changed', pluginState());
+          broadcast('plugins:changed', pluginState(list));
           for (const window of [win, settingsWin]) if (window && !window.isDestroyed()) applyPluginUi(window.webContents);
         },
         progress: (info) => broadcast('plugins:progress', info),
-      });
-      // The lead's plugin tools read/edit the installed plugins and connect MCP servers through this host.
-      require('./harness/index.cjs').setPluginHost({
-        list: () => plugins.catalog(),
-        read: (id, rel) => plugins.readFile(id, rel),
-        write: (id, rel, content) => plugins.writeFile(id, rel, content),
-        reload: (id) => plugins.reload(id),
-        connectUrl: (url, plugin) => plugins.install(url, { plugin: plugin || '' }),
-        connectPackage: (input) => plugins.connectMcp(input),
-      });
-    } catch (error) {
-      dialog.showErrorBox('Plugins could not start', error.message || String(error));
-    }
-    // The agents' design tools list the library, read a design in full, copy one into the workspace and save a design
-    // made here (its sample page becomes the preview).
-    require('./harness/index.cjs').setDesignHost({
-      list: () => designs.list(),
-      get: (name, section) => designs.get(name, section),
-      use: (name, root) => designs.use(name, root),
-      save: (input) => designs.save(input),
+      }).catch((error) => dialog.showErrorBox('Plugins could not start', error.message || String(error)));
     });
-    createWindow();
-    updater.start();
   });
   app.on('window-all-closed', () => app.quit());
 }

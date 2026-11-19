@@ -4,13 +4,13 @@ title: Colour
 use: A small role-based palette with checked contrast that belongs to the subject
 sources: pbakaus/impeccable (Apache-2.0); vercel-labs/web-interface-guidelines; WCAG 2.2
 ---
-- Define roles, not swatches: canvas, surface, text, muted text, line, accent, and only if needed success, warning and danger. Four to six named colours cover a whole piece.
-- 60–30–10: one dominant ground, one supporting tone, one accent used sparingly. An accent that appears everywhere is no accent.
-- Build in OKLCH (`oklch(L C H)`): steps of lightness at the same hue look even; lower the chroma near white and near black. Give a hex fallback for each.
-- Neutrals carry a slight tint of the main hue so that they belong to the piece. Near-black text on an off-white ground reads better than pure #000 on pure #fff.
-- Contrast is checked, not guessed: body text 4.5:1 against its background; large text (24 px, or 19 px bold) and interface parts 3:1. Never grey text on a coloured ground; use a darker or lighter shade of that ground.
-- Dark themes are designed, not inverted: surfaces get lighter as they come forward, accents less saturated, no pure white text on pure black.
-- Meaning never by colour alone: pair it with a label, an icon or a position.
-- Gradients only when they depict something (light, depth, water); never as decoration on text or buttons.
-- Photographs set the palette: sample the accent from the main picture so that picture and interface belong together.
-- All colours live in one place as CSS custom properties (`:root { --canvas: …; --ink: …; --accent: …; }`); every part reads them from there.
+- Use 4–6 named colours by role: canvas, surface, text, muted text, line, accent; success, warning and danger only as needed.
+- 60–30–10: dominant ground, supporting tone, sparing accent.
+- Use `oklch(L C H)`: step lightness at one hue; lower chroma near white and black. Give each a hex fallback.
+- Tint neutrals with the main hue. Prefer near-black on off-white to pure #000 on #fff.
+- Check contrast: body text against its background 4.5:1; large text (24 px, or 19 px bold) and interface parts 3:1. On coloured grounds use a darker or lighter shade of that hue, never grey.
+- Design dark themes separately: lighter foreground surfaces, muted accents, no pure white on pure black.
+- Pair colour-based meaning with a label, icon or position.
+- Use gradients only to depict light, depth, water or similar; never to decorate text or buttons.
+- Sample the accent from the main photo.
+- Every part uses shared CSS custom properties (`:root { --canvas: …; --ink: …; --accent: …; }`).

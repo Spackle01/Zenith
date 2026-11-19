@@ -29,36 +29,36 @@ const S = {
   obj: (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false }),
 };
 const def = (name, description, properties, required = []) => ({ name, description, parameters: S.obj(properties, required) });
-const FP = S.str('File path, relative to the workspace root or absolute (~ is the home folder). A path outside the workspace is for what the user asked for.');
-const P = S.str('Path, relative to the workspace root or absolute (~ is the home folder); defaults to the workspace root. Outside the workspace only for what the user asked for.');
+const FP = S.str('File path, workspace-relative or absolute (~ for home). Outside workspace only when user asked.');
+const P = S.str('Path, workspace-relative or absolute (~ for home); defaults to workspace root. Outside only when user asked.');
 
 const defs = [
-  def('read', 'Read a text file from the workspace. Returns numbered lines; use offset/limit for long files.', {
-    path: FP, offset: S.int('First line to read (1-based).', { minimum: 1 }),
-    limit: S.int('Maximum lines to return.', { minimum: 1, maximum: MAX_LIMIT }),
+  def('read', 'Read a text file from the workspace (numbered lines; use offset/limit for long files).', {
+    path: FP, offset: S.int('1-based start line.', { minimum: 1 }),
+    limit: S.int('Max lines to return.', { minimum: 1, maximum: MAX_LIMIT }),
   }, ['path']),
-  def('write', 'Create a file or replace it completely. Read an existing file first. Prefer edit for changes to existing files. A file too long for one call is written in pieces: the first part normally, the rest with append.', {
-    path: FP, content: S.str('Full new content (with append: the next piece).'),
-    append: S.bool('Add the content to the end of the file instead of replacing it.'),
+  def('write', 'Create or overwrite a file (read existing first; prefer edit for small changes). Write large files in chunks with append.', {
+    path: FP, content: S.str('New content (or next chunk with append).'),
+    append: S.bool('Append instead of replacing.'),
   }, ['path', 'content']),
-  def('edit', 'Replace exact text in a file you have read. old_string must match exactly once unless replace_all is true.', {
+  def('edit', 'Replace exact text in a previously read file. old_string must match once unless replace_all is true.', {
     path: FP,
     old_string: S.str('Exact text to replace.'),
     new_string: S.str('Replacement text.'),
-    replace_all: S.bool('Replace every occurrence instead of exactly one.'),
+    replace_all: S.bool('Replace all matches.'),
   }, ['path', 'old_string', 'new_string']),
-  def('list', 'List a folder tree. Folders first, then files; depth defaults to 2.', {
-    path: P, depth: S.int('How many levels to show (1-4).', { minimum: 1, maximum: 4 }),
+  def('list', 'List folder tree (folders first; default depth 2).', {
+    path: P, depth: S.int('Depth (1-4).', { minimum: 1, maximum: 4 }),
   }),
-  def('glob', 'Find files by glob pattern (**, *, ?, [abc], {a,b}), newest first. Returns up to 100 paths.', {
-    pattern: S.str('Glob pattern, e.g. "src/**/*.js". Without "/" it matches file names at any depth.'),
+  def('glob', 'Find files by glob (**, *, ?, [abc], {a,b}), newest first, max 100. Skips .git, node_modules, dist unless path enters one.', {
+    pattern: S.str('Glob pattern, e.g. "src/**/*.js" (no "/" matches any depth).'),
     path: P,
   }, ['pattern']),
-  def('grep', 'Search file contents with a regular expression. Results are grouped by file.', {
-    pattern: S.str('JavaScript regular expression.'),
+  def('grep', 'Search file contents by regex, grouped by file. Skips .git, node_modules, dist unless path enters one.', {
+    pattern: S.str('JS regex.'),
     path: P,
-    include: S.str('Glob for file names, e.g. "*.js".'),
-    ignore_case: S.bool('Case-insensitive match.'),
+    include: S.str('Filename glob, e.g. "*.js".'),
+    ignore_case: S.bool('Case-insensitive.'),
   }, ['pattern']),
 ];
 
@@ -145,15 +145,32 @@ function snippet(text, idx, newText) {
   return out.join('\n');
 }
 
-// visit(fullPath, name) returning false stops the walk. Symlinked folders are never followed.
-async function walkFiles(dir, visit) {
+const SEARCH_SKIP_DIRS = new Set(['.git', 'node_modules', 'dist']);
+const GLOB_STAT_BATCH = 16;
+const newestFirst = (x, y) => (y.mtimeMs - x.mtimeMs) || (x.rel < y.rel ? -1 : x.rel > y.rel ? 1 : 0);
+
+function skippedSearchDirs(skipped) {
+  const names = [...skipped].sort().map((name) => name + '/');
+  return `[skipped ${names.join(', ')} (pass path to search them)]`;
+}
+
+// The starting path is explicit, even if its name would be skipped during descent.
+// Symlinked folders are not followed. A visit may return a promise resolving to false to stop.
+async function walkFiles(dir, matches, visit, skipped) {
   const entries = await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => []);
   entries.sort(byName);
   for (const e of entries) {
+    if (e.isDirectory() && SEARCH_SKIP_DIRS.has(e.name)) {
+      skipped.add(e.name);
+      continue;
+    }
     if (SKIP.has(e.name)) continue;
-    const full = path.join(dir, e.name);
-    if (e.isDirectory() && (await walkFiles(full, visit)) === false) return false;
-    if (e.isFile() && (await visit(full, e.name)) === false) return false;
+    if (e.isDirectory()) {
+      if (!(await walkFiles(path.join(dir, e.name), matches, visit, skipped))) return false;
+    } else if (e.isFile() && matches(e.name, dir)) {
+      const pending = visit(path.join(dir, e.name));
+      if (pending && (await pending) === false) return false;
+    }
   }
   return true;
 }
@@ -348,17 +365,35 @@ function createFsTools({ getRoot, extraReadRoots, approveOutside } = {}) {
     if (!st.isDirectory()) return { error: 'Not a folder: ' + rel };
     const matchers = compile(a.pattern);
     const byPath = a.pattern.includes('/');
-    const found = [];
-    await walkFiles(r.abs, async (full, name) => {
-      const target = byPath ? toSlash(path.relative(r.abs, full)) : name;
-      if (!matchers.some((re) => re.test(target))) return;
-      const stat = await fs.promises.stat(full).catch(() => null);
-      found.push({ rel: short(full, r.rootAbs), mtimeMs: stat ? stat.mtimeMs : 0 });
-    });
-    if (found.length === 0) return 'No files match.';
-    found.sort((x, y) => (y.mtimeMs - x.mtimeMs) || (x.rel < y.rel ? -1 : x.rel > y.rel ? 1 : 0));
-    const out = found.slice(0, MAX_GLOB).map((f) => f.rel);
-    if (found.length > MAX_GLOB) out.push(`[showing ${MAX_GLOB} of ${found.length} matches]`);
+    const found = [], batch = [], skipped = new Set();
+    let total = 0;
+    async function collectBatch() {
+      const stats = await Promise.all(batch.map((full) => fs.promises.stat(full).catch(() => null)));
+      for (let i = 0; i < batch.length; i++) {
+        found.push({ rel: short(batch[i], r.rootAbs), mtimeMs: stats[i]?.mtimeMs ?? 0 });
+      }
+      total += batch.length;
+      batch.length = 0;
+      // Older entries cannot re-enter the top results; keep counting every match.
+      if (found.length >= 2 * MAX_GLOB) {
+        found.sort(newestFirst);
+        found.length = MAX_GLOB;
+      }
+    }
+    const matches = (name, dir) => {
+      const target = byPath ? toSlash(path.relative(r.abs, path.join(dir, name))) : name;
+      return matchers.some((re) => re.test(target));
+    };
+    await walkFiles(r.abs, matches, (full) => {
+      batch.push(full);
+      if (batch.length === GLOB_STAT_BATCH) return collectBatch();
+    }, skipped);
+    if (batch.length) await collectBatch();
+
+    found.sort(newestFirst);
+    const out = found.length ? found.slice(0, MAX_GLOB).map((f) => f.rel) : ['No files match.'];
+    if (total > MAX_GLOB) out.push(`[showing ${MAX_GLOB} of ${total} matches]`);
+    if (skipped.size) out.push(skippedSearchDirs(skipped));
     return out.join('\n');
   }
 
@@ -396,18 +431,18 @@ function createFsTools({ getRoot, extraReadRoots, approveOutside } = {}) {
       return !stopped;
     }
 
+    const matches = (name) => !include || include.some((g) => g.test(name));
+    const skipped = new Set();
     if (st.isFile()) {
-      if (!include || include.some((g) => g.test(path.basename(r.abs)))) await scan(r.abs);
+      if (matches(path.basename(r.abs))) await scan(r.abs);
     } else if (st.isDirectory()) {
-      await walkFiles(r.abs, async (full, name) => {
-        if (include && !include.some((g) => g.test(name))) return true;
-        return scan(full);
-      });
+      await walkFiles(r.abs, matches, scan, skipped);
     } else {
       return { error: 'Not a file or folder: ' + rel };
     }
-    if (out.length === 0) return 'No matches.';
+    if (out.length === 0) out.push('No matches.');
     if (stopped) out.push(`[stopped at ${MAX_GREP} matches]`);
+    if (skipped.size) out.push(skippedSearchDirs(skipped));
     return out.join('\n');
   }
 

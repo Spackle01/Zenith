@@ -37,10 +37,11 @@ function createScheduler(opts = {}) {
   let peak = 0;
 
   const capFor = (provider, group) => {
-    if (!caps.has(provider)) {
+    if (!baseOf.has(provider)) {
       const n = Number(base[group === 'subs' ? 'subs' : 'api']) || DEFAULTS.api;
-      caps.set(provider, n);
       baseOf.set(provider, n);
+      if (!caps.has(provider)) caps.set(provider, n);
+      else if (caps.get(provider) > n) caps.set(provider, n);
     }
     return caps.get(provider);
   };
@@ -99,15 +100,19 @@ function createScheduler(opts = {}) {
   // once the cooldown is over.
   function note(provider, result) {
     provider = String(provider || 'unknown');
-    const cap = capFor(provider, 'api');
-    const top = baseOf.get(provider) || cap;
-    if (result && (result.limited || (result.status && LIMIT_RE.test(String(result.status))))) {
+    const isLimited = Boolean(result && (result.limited || (result.status && LIMIT_RE.test(String(result.status)))));
+    if (result && result.group) capFor(provider, result.group);
+    if (isLimited) {
+      const cap = caps.has(provider) ? caps.get(provider) : (Number(base.api) || DEFAULTS.api);
       const next = Math.max(1, Math.floor(cap / 2));
       caps.set(provider, next);
       lowUntil.set(provider, Date.now() + COOLDOWN_MS);
       grownAt.set(provider, Date.now());
       return next;
     }
+    if (!caps.has(provider)) return Number(base.api) || DEFAULTS.api;
+    const cap = caps.get(provider);
+    const top = baseOf.get(provider) || cap;
     if (!result || !result.ok) return cap;
     const now = Date.now();
     if (cap >= top || now < (lowUntil.get(provider) || 0)) return cap;

@@ -39,18 +39,53 @@ const CLIS = {
 const agy = require('./agy.cjs');
 
 const file = () => path.join(app.getPath('userData'), 'clis.json');
+let storeCache = null; // { file, mtimeMs, data }
 function load() {
-  try { const d = JSON.parse(fs.readFileSync(file(), 'utf8')); return d && typeof d === 'object' ? d : {}; } catch (e) { return {}; }
+  const f = file();
+  let mtimeMs = -1;
+  try { mtimeMs = fs.statSync(f).mtimeMs; } catch (e) {}
+  if (storeCache && storeCache.file === f && storeCache.mtimeMs === mtimeMs) return storeCache.data;
+  let data = {};
+  if (mtimeMs >= 0) {
+    try {
+      const d = JSON.parse(fs.readFileSync(f, 'utf8'));
+      if (d && typeof d === 'object') data = d;
+    } catch (e) {}
+  }
+  storeCache = { file: f, mtimeMs, data };
+  return data;
 }
 function save(data) {
   const f = file();
   fs.mkdirSync(path.dirname(f), { recursive: true });
   fs.writeFileSync(f + '.tmp', JSON.stringify(data, null, 2));
   fs.renameSync(f + '.tmp', f);
+  let mtimeMs = -1;
+  try { mtimeMs = fs.statSync(f).mtimeMs; } catch (e) {}
+  storeCache = { file: f, mtimeMs, data };
 }
 
-const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch (e) { return false; } };
+const FILE_TTL = 10000;
+const fileCache = new Map(); // path -> { at, ok }
+function isFile(p) {
+  if (!p) return false;
+  const now = Date.now();
+  const hit = fileCache.get(p);
+  if (hit && now - hit.at < FILE_TTL) return hit.ok;
+  let ok = false;
+  try { ok = fs.statSync(p).isFile(); } catch (e) {}
+  fileCache.set(p, { at: now, ok });
+  if (fileCache.size > 64) fileCache.delete(fileCache.keys().next().value);
+  return ok;
+}
 const inTemp = (p) => path.resolve(p).toLowerCase().startsWith(path.resolve(os.tmpdir()).toLowerCase());
+
+const MAX_RUN_OUT = 2 * 1024 * 1024;
+function killProc(child) {
+  if (!child || child.exitCode !== null) return;
+  if (WIN) { try { spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }); } catch (e) {} }
+  else { try { child.kill(); } catch (e) {} }
+}
 
 // Run a CLI without a shell window; .cmd shims need cmd.exe on Windows.
 function run(bin, args, timeoutMs) {
@@ -65,9 +100,15 @@ function run(bin, args, timeoutMs) {
     let child;
     try { child = spawn(cmd, argv, opts); } catch (e) { resolve({ code: -1, out: '' }); return; }
     const finish = (code) => { if (done) return; done = true; clearTimeout(timer); resolve({ code, out }); };
-    const timer = setTimeout(() => { try { child.kill(); } catch (e) {} finish(-1); }, timeoutMs);
-    child.stdout.on('data', (d) => { out += d; });
-    child.stderr.on('data', (d) => { out += d; });
+    const timer = setTimeout(() => { killProc(child); finish(-1); }, timeoutMs);
+    if (timer.unref) timer.unref();
+    const append = (d) => {
+      if (out.length >= MAX_RUN_OUT) return;
+      out += d;
+      if (out.length > MAX_RUN_OUT) out = out.slice(0, MAX_RUN_OUT);
+    };
+    child.stdout.on('data', append);
+    child.stderr.on('data', append);
     child.on('error', () => finish(-1));
     child.on('close', (code) => finish(code));
   });
@@ -123,6 +164,10 @@ async function loggedIn(id, bin) {
 // The parsed `agy models` of the last successful call (the slug of a model and effort comes from it).
 let agyModels = null;
 
+const MODELS_TTL = 60000;
+const modelsCache = new Map();   // id -> { path, at, list }
+const modelsPending = new Map(); // id -> Promise
+
 // Last verification per CLI (false = missing, broken or signed out). Unknown until checked.
 const live = {};
 
@@ -136,13 +181,15 @@ function list() {
 }
 
 async function verifyAll() {
-  const data = load();
+  fileCache.clear();
+  modelsCache.clear();
+  const data = { ...load() };
   let changed = false;
   await Promise.all(Object.keys(CLIS).map(async (id) => {
     const e = data[id];
     if (!e || !e.path) { delete live[id]; return; }
     const v = isFile(e.path) ? await versionOf(e.path) : null;
-    if (v && v !== e.version) { e.version = v; changed = true; }
+    if (v && v !== e.version) { data[id] = { ...e, version: v }; changed = true; }
     live[id] = !!v && (await loggedIn(id, e.path));
   }));
   if (changed) save(data);
@@ -160,23 +207,36 @@ async function models(id) {
   if (!e || !e.path || live[id] === false || !isFile(e.path)) return null;
   // Claude Code has no catalog command; its aliases always resolve to the latest models.
   if (id === 'claude-code') return CLAUDE_MODELS;
-  if (id === 'codex') {
-    const r = await run(e.path, ['debug', 'models'], 30000);
-    try {
-      const j = JSON.parse(r.out.slice(r.out.indexOf('{')));
-      return (j.models || [])
-        .filter((m) => m && m.slug && m.visibility === 'list')
-        .sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99))
-        .map((m) => ({ id: m.slug, name: m.display_name || m.slug, description: typeof m.description === 'string' ? m.description : '', efforts: Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels.map((l) => l && l.effort).filter((x) => typeof x === 'string') : null }));
-    } catch (err) { return []; }
-  }
-  if (id === 'agy') {
-    const r = await run(e.path, ['models'], 45000);
-    const fresh = r.code === 0 ? agy.parseModels(r.out) : [];
-    if (fresh.length) agyModels = fresh;
-    return (fresh.length ? fresh : agyModels || []).map((m) => ({ id: m.id, name: m.name, description: '', efforts: m.efforts }));
-  }
-  return null;
+  const hit = modelsCache.get(id);
+  if (hit && hit.path === e.path && Date.now() - hit.at < MODELS_TTL) return hit.list;
+  if (modelsPending.has(id)) return modelsPending.get(id);
+  const p = (async () => {
+    if (id === 'codex') {
+      const r = await run(e.path, ['debug', 'models'], 30000);
+      try {
+        const j = JSON.parse(r.out.slice(r.out.indexOf('{')));
+        const list = (j.models || [])
+          .filter((m) => m && m.slug && m.visibility === 'list')
+          .sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99))
+          .map((m) => ({ id: m.slug, name: m.display_name || m.slug, description: typeof m.description === 'string' ? m.description : '', efforts: Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels.map((l) => l && l.effort).filter((x) => typeof x === 'string') : null }));
+        if (list.length) modelsCache.set(id, { path: e.path, at: Date.now(), list });
+        return list;
+      } catch (err) { return []; }
+    }
+    if (id === 'agy') {
+      const r = await run(e.path, ['models'], 45000);
+      const fresh = r.code === 0 ? agy.parseModels(r.out) : [];
+      if (fresh.length) agyModels = fresh;
+      const list = (fresh.length ? fresh : agyModels || []).map((m) => ({ id: m.id, name: m.name, description: '', efforts: m.efforts }));
+      if (fresh.length) modelsCache.set(id, { path: e.path, at: Date.now(), list });
+      return list;
+    }
+    return null;
+  })().finally(() => {
+    if (modelsPending.get(id) === p) modelsPending.delete(id);
+  });
+  modelsPending.set(id, p);
+  return p;
 }
 
 // The slug agy is started with for a model id (as listed) and an effort; waits for the model list when none is known yet.
@@ -191,7 +251,9 @@ async function connect(id) {
   if (!found) return { ok: false, error: 'missing' };
   if (!(await loggedIn(id, found.path))) return { ok: false, error: 'login' };
   live[id] = true;
-  const data = load();
+  fileCache.delete(found.path);
+  modelsCache.delete(id);
+  const data = { ...load() };
   data[id] = { path: found.path, version: found.version, connectedAt: new Date().toISOString() };
   save(data);
   return { ok: true, version: found.version };
@@ -200,13 +262,15 @@ async function connect(id) {
 const updating = new Set();
 async function update(id) {
   if (!CLIS[id]) return { ok: false, error: 'unknown' };
-  const data = load();
+  const data = { ...load() };
   const e = data[id];
   if (!e || !isFile(e.path)) return { ok: false, error: 'missing' };
   if (updating.has(id)) return { ok: false, error: 'busy' };
   updating.add(id);
   try {
     const r = await run(e.path, ['update'], 10 * 60 * 1000);
+    fileCache.delete(e.path);
+    modelsCache.delete(id);
     // Some installers move the binary; look it up again after updating.
     const v = await versionOf(e.path);
     const found = v ? { path: e.path, version: v } : await find(id);

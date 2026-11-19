@@ -4,17 +4,11 @@ title: Interface craft
 use: States, focus, feedback and wording that make an interface feel finished
 sources: vercel-labs/web-interface-guidelines; pbakaus/impeccable (Apache-2.0)
 ---
-- Keyboard: every action can be reached by keyboard; a visible focus ring (`:focus-visible`) that is never removed.
-- Targets: at least 24 px, 44 px for touch; enlarge the hit area when the visual is smaller.
-- States: every control has rest, hover, active, focus and disabled; hover and active have more contrast than rest. A loading button keeps its label and shows an indicator.
-- Feedback within 100 ms of every press; anything longer than 300 ms shows progress.
-- Destructive actions ask for confirmation or offer undo.
-- Words: a button names its action ("Save changes", not "OK" or "Submit"); an error says what failed, why, and what to do next; no apologies and no exclamation marks.
-- Empty, loading and error states are designed, not left blank.
-- Forms: a label for every field (clicking it focuses the field); 16 px input text on mobile; never block paste or zoom.
-- Native elements first (`button`, `a`, `label`, `input`, `dialog`); ARIA only where no native element exists.
-- Pictures have width and height set (no layout jump) and alt text; decoration is hidden from screen readers.
-- Borders and shadows together give crisp edges; on dark grounds a semi-transparent border.
-- Nested corners are concentric: inner radius = outer radius − padding.
-- Nothing essential is revealed by hover alone.
-- Check at 375, 768, 1280 and 1920 px wide before calling it done.
+- Keyboard for all actions + `:focus-visible` rings; nothing essential hover-only.
+- Hit areas ≥24 px (≥44 px touch) despite smaller visuals.
+- States: rest, hover, active, focus, disabled (hover/active > rest contrast); loading buttons keep label + indicator.
+- Feedback ≤100 ms, progress >300 ms; confirm destructive actions or undo.
+- Action labels ("Save changes", not "OK"/"Submit"); errors give what, why, next (no apologies/`!`). Design empty, loading, error states.
+- Click-to-focus `<label>` per field, mobile inputs 16 px, allow paste/zoom. Native `button`, `a`, `label`, `input`, `dialog` before ARIA.
+- Image dimensions + `alt`; hide decor from screen readers. Crisp border + shadow (translucent on dark); `inner radius = outer − padding`.
+- Check widths: 375, 768, 1280, 1920 px.

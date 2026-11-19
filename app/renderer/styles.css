@@ -876,7 +876,7 @@
 .md-table { table-layout: auto; width: auto; max-width: 100%; }
 .md-table th, .md-table td { overflow-wrap: anywhere; word-break: normal; hyphens: none; }
 .md-dg { overflow: hidden; }
-.md-graph-list, .md-edges { display: flex; flex-direction: column; gap: 5px; padding: 2px 0; }
+.md-edges { display: flex; flex-direction: column; gap: 5px; padding: 2px 0; }
 .md-edge-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .md-edge-node { padding: 1px 8px; border: 1px solid var(--line-2); border-radius: 6px; font: 500 12px/18px var(--f-sans); color: var(--ink); }
 .md-edge-arrow { color: var(--fg-3); font: 400 11px/16px var(--f-mono); }
@@ -1037,14 +1037,14 @@
 .bt-x[data-armed] { background: color-mix(in srgb, #ff6b6b 16%, transparent); color: #ff6b6b; }
 
 /* the colour of a note: its dot in the note window, in the colour picker and in a graph group */
-.nw-colordot[data-color="red"], .nw-swatch[data-color="red"], .nw-dot[data-color="red"], .nw-chip-dot[data-color="red"], .nw-prop-dot[data-color="red"], .gv-dot[data-color="red"] { background: var(--brain-red); }
-.nw-colordot[data-color="orange"], .nw-swatch[data-color="orange"], .nw-dot[data-color="orange"], .nw-chip-dot[data-color="orange"], .nw-prop-dot[data-color="orange"], .gv-dot[data-color="orange"] { background: var(--brain-orange); }
-.nw-colordot[data-color="yellow"], .nw-swatch[data-color="yellow"], .nw-dot[data-color="yellow"], .nw-chip-dot[data-color="yellow"], .nw-prop-dot[data-color="yellow"], .gv-dot[data-color="yellow"] { background: var(--brain-yellow); }
-.nw-colordot[data-color="green"], .nw-swatch[data-color="green"], .nw-dot[data-color="green"], .nw-chip-dot[data-color="green"], .nw-prop-dot[data-color="green"], .gv-dot[data-color="green"] { background: var(--brain-green); }
-.nw-colordot[data-color="cyan"], .nw-swatch[data-color="cyan"], .nw-dot[data-color="cyan"], .nw-chip-dot[data-color="cyan"], .nw-prop-dot[data-color="cyan"], .gv-dot[data-color="cyan"] { background: var(--brain-cyan); }
-.nw-colordot[data-color="blue"], .nw-swatch[data-color="blue"], .nw-dot[data-color="blue"], .nw-chip-dot[data-color="blue"], .nw-prop-dot[data-color="blue"], .gv-dot[data-color="blue"] { background: var(--brain-blue); }
-.nw-colordot[data-color="purple"], .nw-swatch[data-color="purple"], .nw-dot[data-color="purple"], .nw-chip-dot[data-color="purple"], .nw-prop-dot[data-color="purple"], .gv-dot[data-color="purple"] { background: var(--brain-purple); }
-.nw-colordot[data-color="pink"], .nw-swatch[data-color="pink"], .nw-dot[data-color="pink"], .nw-chip-dot[data-color="pink"], .nw-prop-dot[data-color="pink"], .gv-dot[data-color="pink"] { background: var(--brain-pink); }
+.nw-colordot[data-color="red"], .nw-swatch[data-color="red"], .nw-dot[data-color="red"], .nw-prop-dot[data-color="red"], .gv-dot[data-color="red"] { background: var(--brain-red); }
+.nw-colordot[data-color="orange"], .nw-swatch[data-color="orange"], .nw-dot[data-color="orange"], .nw-prop-dot[data-color="orange"], .gv-dot[data-color="orange"] { background: var(--brain-orange); }
+.nw-colordot[data-color="yellow"], .nw-swatch[data-color="yellow"], .nw-dot[data-color="yellow"], .nw-prop-dot[data-color="yellow"], .gv-dot[data-color="yellow"] { background: var(--brain-yellow); }
+.nw-colordot[data-color="green"], .nw-swatch[data-color="green"], .nw-dot[data-color="green"], .nw-prop-dot[data-color="green"], .gv-dot[data-color="green"] { background: var(--brain-green); }
+.nw-colordot[data-color="cyan"], .nw-swatch[data-color="cyan"], .nw-dot[data-color="cyan"], .nw-prop-dot[data-color="cyan"], .gv-dot[data-color="cyan"] { background: var(--brain-cyan); }
+.nw-colordot[data-color="blue"], .nw-swatch[data-color="blue"], .nw-dot[data-color="blue"], .nw-prop-dot[data-color="blue"], .gv-dot[data-color="blue"] { background: var(--brain-blue); }
+.nw-colordot[data-color="purple"], .nw-swatch[data-color="purple"], .nw-dot[data-color="purple"], .nw-prop-dot[data-color="purple"], .gv-dot[data-color="purple"] { background: var(--brain-purple); }
+.nw-colordot[data-color="pink"], .nw-swatch[data-color="pink"], .nw-dot[data-color="pink"], .nw-prop-dot[data-color="pink"], .gv-dot[data-color="pink"] { background: var(--brain-pink); }
 
 /* New Folder: the project is named where the button is */
 .np {

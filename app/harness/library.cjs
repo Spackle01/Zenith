@@ -11,7 +11,7 @@
 // Any agent can write a skill of the user's own with skill_save (saveSkill below; see docs/skills.md).
 //
 // Header (between two lines of ---): "key: value" per line; lists are comma separated.
-//   preset: id, title, use, skills, worker_skills, level, effort, minutes, delegate, architect, reopen, tests, coach, after
+//   preset: id, title, use, skills, worker_skills, level, effort, minutes, delegate, architect, reopen, tests, coach, alone, beside, after
 //   skill:  id, title, use, sources
 
 const fs = require('node:fs');
@@ -22,7 +22,7 @@ const BUILT_IN = { presets: path.join(__dirname, 'presets'), skills: path.join(_
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const LEVELS = ['low', 'medium', 'high'], EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const TTL = 3000;
-const ORDER = ['idea', 'research', 'research-god', 'design', 'writing', 'motion-designer', 'build3d', 'logic', 'backend', 'composition', 'efficiency', 'kritik'];
+const ORDER = ['idea', 'research', 'research-god', 'design', 'writing', 'motion-designer', 'build3d', 'logic', 'backend', 'composition', 'efficiency', 'tidy', 'kritik'];
 const PHASES = ['concept', 'research', 'design', 'build', 'compose', 'review'];
 
 function extensionDir(kind) {
@@ -89,6 +89,8 @@ function load() {
         reopen: flag(h.reopen, false),         // may send work back to an agent that has finished
         tests: flag(h.tests, false),           // starts only when what it needs is finished, never on a structure alone
         coach: flag(h.coach, false),           // sees what every agent works by and hands skills to running ones (team_skills, skill_give)
+        alone: flag(h.alone, false),           // carries a whole job by itself: the lead is not asked to start lanes beside it
+        beside: flag(h.beside, false),         // a side lane: starts at once, whatever needs the lead gives it (the coach is one too)
         after: list(h.after),                  // presets whose managers it waits for when the lead names no needs
       });
     }

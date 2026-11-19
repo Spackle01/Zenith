@@ -197,9 +197,6 @@ contextBridge.exposeInMainWorld('zenith', {
       return () => ipcRenderer.removeListener('update:changed', listener);
     },
   },
-  tools: {
-    list: () => ipcRenderer.invoke('tools:list'),
-  },
   fs: {
     open: (p) => ipcRenderer.invoke('fs:open', p),
     reveal: (p) => ipcRenderer.invoke('fs:reveal', p),
@@ -215,6 +212,14 @@ contextBridge.exposeInMainWorld('zenith', {
       const listener = (_e, list) => fn(list);
       ipcRenderer.on('swarm:changed', listener);
       return () => ipcRenderer.removeListener('swarm:changed', listener);
+    },
+  },
+  news: {
+    list: () => ipcRenderer.invoke('news:list'),
+    onChange: (fn) => {
+      const listener = (_e, list) => fn(list);
+      ipcRenderer.on('news:changed', listener);
+      return () => ipcRenderer.removeListener('news:changed', listener);
     },
   },
   workspace: {

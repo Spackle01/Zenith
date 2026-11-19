@@ -13,11 +13,15 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
-const https = require('node:https');
-const { execFile } = require('node:child_process');
+let _crypto = null;
+const cryptoMod = () => (_crypto ||= require('node:crypto'));
+let _https = null;
+const httpsMod = () => (_https ||= require('node:https'));
+let _execFile = null;
+const execFileFn = () => (_execFile ||= require('node:child_process').execFile);
 
-const claude = require('./plugin-claude.cjs');
+let _claude = null;
+const getClaude = () => (_claude ||= require('./plugin-claude.cjs'));
 
 const LIMITS = { manifest: 256 * 1024, config: 64 * 1024, files: 5000, bytes: 64 * 1024 * 1024, modules: 512 * 1024 * 1024 };
 // 'mcp' marks a record that IS an MCP server (no files); 'mcp-servers' is a plugin that starts some.
@@ -77,7 +81,7 @@ function idFor(repo, part) {
   const extra = part ? String(part).toLowerCase() : '';
   const canonical = (repo.owner + '/' + repo.repo).toLowerCase() + (extra ? '#' + extra : '');
   const base = (repo.owner + '-' + repo.repo + (extra ? '-' + extra : '')).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'plugin';
-  return base.replace(/-+$/g, '') + '-' + crypto.createHash('sha256').update(canonical).digest('hex').slice(0, 8);
+  return base.replace(/-+$/g, '') + '-' + cryptoMod().createHash('sha256').update(canonical).digest('hex').slice(0, 8);
 }
 
 /* ---------- staging validation ---------- */
@@ -154,7 +158,7 @@ const NOT_A_PLUGIN = 'Not a Zenith plugin: it has no "zenith" or "dsh" manifest 
 
 // A Claude Code plugin, an Agent Skill or a folder of them: no package.json needed, nothing installed from npm.
 function inspectClaude(root, extra) {
-  const found = claude.readPlugin(root, extra);
+  const found = getClaude().readPlugin(root, extra);
   if (!found) throw new Error(NOT_A_PLUGIN);
   const caps = new Set();
   if (found.skills.length || found.commands.length) caps.add('skills');
@@ -181,7 +185,7 @@ function inspectPackage(root, extra) {
     if (st.isFile() && !st.isSymbolicLink() && st.size <= LIMITS.manifest) pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   } catch (e) { pkg = null; }
   const native = Boolean(pkg) && typeof pkg === 'object' && (pkg.zenith !== undefined || pkg.dsh !== undefined);
-  if (!native && (extra || claude.looksLikePlugin(root))) return inspectClaude(root, extra);
+  if (!native && (extra || getClaude().looksLikePlugin(root))) return inspectClaude(root, extra);
   return inspectNative(root);
 }
 
@@ -335,7 +339,7 @@ const gitEnv = (configFile) => {
 };
 const runGit = (args, opts) => new Promise((resolve, reject) => {
   const { input, ...rest } = opts || {};
-  const child = execFile('git', args, { timeout: 180000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, shell: false, ...rest }, (err, stdout, stderr) => {
+  const child = execFileFn()('git', args, { timeout: 180000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, shell: false, ...rest }, (err, stdout, stderr) => {
     if (err) reject(new Error(String(stderr || err.message || 'git failed').trim().split('\n').slice(-3).join(' ').slice(0, 400)));
     else resolve(String(stdout || '').trim());
   });
@@ -439,7 +443,7 @@ async function installDependencies(deps, dest, staging) {
   // When Electron is the host, process.execPath is electron.exe: run it in plain Node mode.
   if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';
   await new Promise((resolve, reject) => {
-    execFile(process.execPath, [cli, 'install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false', '--no-save'], {
+    execFileFn()(process.execPath, [cli, 'install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--package-lock=false', '--no-save'], {
       cwd: work, env, timeout: 180000, maxBuffer: 1024 * 1024, windowsHide: true, shell: false,
     }, (err, stdout, stderr) => {
       if (!err) return resolve();
@@ -477,7 +481,7 @@ async function installDependencies(deps, dest, staging) {
 // similar servers are large, and only the npm package + arguments matter.
 function fetchJson(url, timeoutMs = 8000) {
   return new Promise((resolve, reject) => {
-    const req = https.get(url, { timeout: timeoutMs, headers: { 'User-Agent': 'Zenith', Accept: 'application/json' } }, (res) => {
+    const req = httpsMod().get(url, { timeout: timeoutMs, headers: { 'User-Agent': 'Zenith', Accept: 'application/json' } }, (res) => {
       if (res.statusCode !== 200) { res.resume(); reject(new Error('HTTP ' + res.statusCode)); return; }
       let size = 0, body = '';
       res.setEncoding('utf8');
@@ -598,7 +602,7 @@ function createPluginStore(opts) {
 
   function save() {
     fs.mkdirSync(root, { recursive: true });
-    const tmp = registryFile + '.' + process.pid + '-' + crypto.randomBytes(4).toString('hex') + '.tmp';
+    const tmp = registryFile + '.' + process.pid + '-' + cryptoMod().randomBytes(4).toString('hex') + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify({ version: 1, plugins: records }, null, 2));
     fs.renameSync(tmp, registryFile);
   }
@@ -689,16 +693,26 @@ function createPluginStore(opts) {
         const list = data && Array.isArray(data.plugins) ? data.plugins : [];
         records = list.map(sanitize).filter(Boolean);
         let dirty = false;
+        const todo = [];
         for (const rec of records) {
           if (verify(rec)) { dirty = true; continue; }
-          if (!rec.enabled || !activate) continue;
+          if (rec.enabled && activate) todo.push(rec);
+        }
+        const start = async (rec) => {
           try {
             const before = rec.error;
             warnOf(rec, await activate(clone(rec)));
             if (rec.status !== 'enabled') { rec.status = 'enabled'; dirty = true; }
             if (rec.error !== before) dirty = true;
           } catch (e) { rec.status = 'error'; rec.error = 'Plugin did not start after restart: ' + (e && e.message ? e.message : String(e)); dirty = true; }
-        }
+        };
+        // An MCP server is a process of its own that takes seconds to answer: they start side by side. Plugin code starts
+        // one after another, in the order installed, because the first plugin to claim a tool name keeps it.
+        const isMcp = (rec) => rec.capabilities.includes('mcp');
+        await Promise.all([
+          (async () => { for (const rec of todo.filter((r) => !isMcp(r))) await start(rec); })(),
+          ...todo.filter(isMcp).map(start),
+        ]);
         if (dirty) save();
         if (records.length || dirty) call(changed);
         return loadError ? fail(loadError) : { ok: true };
@@ -777,7 +791,7 @@ function createPluginStore(opts) {
     let here = null;
     try { here = JSON.parse(fs.readFileSync(path.join(at0, 'package.json'), 'utf8')); } catch (e) { here = null; }
     const nativeHere = Boolean(here) && typeof here === 'object' && (here.zenith !== undefined || here.dsh !== undefined);
-    const market = nativeHere ? null : claude.readMarketplace(at0);
+    const market = nativeHere ? null : getClaude().readMarketplace(at0);
     if (market) {
       const name = want.plugin || (market.plugins.length === 1 ? market.plugins[0].name : '');
       if (!name) {
@@ -971,7 +985,7 @@ function createPluginStore(opts) {
   function recordOf(id) { return records.find((r) => r.id === String(id || '')); }
   function idForPackage(name, version) {
     const base = String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'mcp';
-    return base.replace(/-+$/g, '') + '-' + crypto.createHash('sha256').update(String(name) + '@' + String(version || '')).digest('hex').slice(0, 8);
+    return base.replace(/-+$/g, '') + '-' + cryptoMod().createHash('sha256').update(String(name) + '@' + String(version || '')).digest('hex').slice(0, 8);
   }
   function catalog() {
     return records.map((r) => ({
@@ -1037,7 +1051,7 @@ function createPluginStore(opts) {
   // python -m x, uvx x), optionally with the API keys it wants as environment variables and the folder it runs in.
   function idForCommand(name, command, args) {
     const base = String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'local-mcp';
-    return base + '-' + crypto.createHash('sha256').update(JSON.stringify([command, args])).digest('hex').slice(0, 8);
+    return base + '-' + cryptoMod().createHash('sha256').update(JSON.stringify([command, args])).digest('hex').slice(0, 8);
   }
   function localServer(input) {
     const command = String(input.command).trim();

@@ -8,14 +8,15 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
+let _crypto = null;
+const cryptoMod = () => (_crypto ||= require('node:crypto'));
 const { McpClient } = require('./mcp-client.cjs');
 
 const MAX_INSTRUCTIONS = 8000;
 
 function slugOf(id) {
   let s = String(id).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'server';
-  if (s.length > 40) s = s.slice(0, 34) + '_' + crypto.createHash('sha1').update(String(id)).digest('hex').slice(0, 5);
+  if (s.length > 40) s = s.slice(0, 34) + '_' + cryptoMod().createHash('sha1').update(String(id)).digest('hex').slice(0, 5);
   return s;
 }
 
@@ -76,6 +77,8 @@ function flatten(result) {
 
 function createMcpManager(options = {}) {
   const servers = new Map();     // record.id -> { id, title, config, client, tools, instructions, callName, listName }
+  // Clients whose start()/listTools() is still running: quitting during startup must not orphan them.
+  const starting = new Set();
   const dataRoot = options.dataRoot ? path.resolve(String(options.dataRoot)) : null;
   let rev = 0;
 
@@ -96,14 +99,18 @@ function createMcpManager(options = {}) {
     } else if (dataRoot) { cwd = path.join(dataRoot, slugOf(record.id)); fs.mkdirSync(cwd, { recursive: true }); }
     // Errors name the server the way the user knows it, not by its internal id.
     const client = new McpClient({ name: record.name || record.id, ...runner, cwd });
+    starting.add(client);
     try {
       await client.start();
-      const tools = await client.listTools();
+      const rawTools = await client.listTools();
+      // Drop inputSchema from stored metadata: mcp.cjs only searches/exposes name and description.
+      const tools = rawTools.map((t) => ({ name: t.name, description: t.description || '' }));
+      const toolNames = new Set(tools.map((t) => t.name));
       const s = slugOf(record.id);
       const entry = {
         id: record.id,
         title: record.name || (client.serverInfo && client.serverInfo.name) || record.id,
-        config, client, tools,
+        config, client, tools, toolNames,
         instructions: client.instructions || '',
         callName: 'mcp_' + s.slice(0, 40),
         listName: 'mcp_' + s.slice(0, 40) + '_tools',
@@ -118,6 +125,8 @@ function createMcpManager(options = {}) {
     } catch (e) {
       client.close();
       throw e;
+    } finally {
+      starting.delete(client);
     }
   }
 
@@ -132,6 +141,11 @@ function createMcpManager(options = {}) {
 
   async function dispose() {
     for (const id of [...servers.keys()]) await deactivate(id);
+    // A quit while servers are still starting: close those too, or their processes outlive the app.
+    for (const client of [...starting]) {
+      try { client.close(); } catch (e) { /* best effort */ }
+    }
+    starting.clear();
   }
 
   function defs({ plan = false } = {}) {
@@ -186,7 +200,7 @@ function createMcpManager(options = {}) {
       }
       const target = String((args && args.tool) || '').trim();
       if (!target) return { error: 'Pass the exact MCP tool name as "tool"; use ' + entry.listName + ' to find it.' };
-      if (!entry.tools.some((t) => t.name === target)) return { error: 'The MCP server has no tool named "' + target + '". Use ' + entry.listName + '.' };
+      if (!entry.toolNames.has(target)) return { error: 'The MCP server has no tool named "' + target + '". Use ' + entry.listName + '.' };
       try {
         return flatten(await entry.client.callTool(target, args && typeof args.arguments === 'object' ? args.arguments : {}));
       } catch (e) {

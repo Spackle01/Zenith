@@ -15,27 +15,25 @@ const { pathToFileURL } = require('node:url');
 const vision = require('../vision.cjs');
 
 const WAIT_DEFAULT = 1500, WAIT_MAX = 15000;
-const LOAD_TIMEOUT = 20000, EVAL_TIMEOUT = 10000;
+const LOAD_TIMEOUT = 30000, EVAL_TIMEOUT = 10000;
 const MAX_VALUE = 20000, MAX_MSG = 400, MAX_HTML = 200000;
 const MAX_OPEN = 3;
 
 const defs = [{
   name: 'page_check',
   description:
-    'Open a web page in a real browser window (hidden) exactly as the user will, let it run, and get the facts: load errors, console errors and warnings, uncaught exceptions, whether anything was drawn, ' +
-    'and the value of a JavaScript expression evaluated in the page. Use it to check that a page, game or 3D scene really starts, and to measure where things are (positions, sizes, counts) instead of assuming. ' +
-    'Give path for a page that exists, or html to try a few lines on their own (for example one module of yours with a stub around it) without writing a test file.',
+    'Open a page in a hidden browser window as the user will: returns load/console errors, warnings, uncaught exceptions, draw check, and evaluated JS result. Use to verify pages, games or 3D scenes and measure positions/sizes. Pass path for an existing file, or html for inline snippet testing.',
   parameters: {
     type: 'object',
     properties: {
-      path: { type: 'string', description: 'The HTML file, relative to the workspace (a "?query" may follow), or an http://localhost URL of a server you started.' },
-      html: { type: 'string', description: 'Instead of path: the HTML of a small page to open. It is treated as lying in the workspace root (or in base), so relative script and file links work, and it is removed again afterwards.' },
-      base: { type: 'string', description: 'With html: the folder, relative to the workspace, the page is treated as lying in. Default: the workspace root.' },
-      expression: { type: 'string', description: 'JavaScript evaluated in the page after the wait; its JSON value comes back. An expression, or statements that end with return. Example: "({ parts: scene.children.map(o => [o.name, o.position.toArray()]) })".' },
-      wait_ms: { type: 'integer', description: 'How long the page runs before it is read. Default 1500, max 15000.', minimum: 0, maximum: WAIT_MAX },
+      path: { type: 'string', description: 'Workspace HTML path (optional "?query") or http://localhost URL.' },
+      html: { type: 'string', description: 'Inline HTML snippet evaluated at root (or base) and removed afterwards.' },
+      base: { type: 'string', description: 'With html: folder relative to workspace; default root.' },
+      expression: { type: 'string', description: 'JS evaluated after wait; returns JSON (expression or statements ending with return).' },
+      wait_ms: { type: 'integer', description: 'Wait ms before eval (1500 default, 15000 max).', minimum: 0, maximum: WAIT_MAX },
       width: { type: 'integer', description: 'Viewport width, default 1280.', minimum: 200, maximum: 2560 },
       height: { type: 'integer', description: 'Viewport height, default 800.', minimum: 200, maximum: 1600 },
-      screenshot: { type: 'boolean', description: 'Also take a picture of the page: it is saved as a PNG (its path is returned) and shown to you right after this call, or described to you if your model cannot see pictures. Use it to look at how the page really looks.' },
+      screenshot: { type: 'boolean', description: 'Capture PNG (returns path) and show/describe it.' },
     },
     required: [],
     additionalProperties: false,
@@ -43,18 +41,17 @@ const defs = [{
 }, {
   name: 'page_audit',
   description:
-    'Measure every view of a page in one call and get the list of visual defects: text outside the window or cut off, overlapping texts, low contrast, very small text, pictures that fail to load or are stretched, sideways scrolling, empty views, and console errors. ' +
-    'For a slide deck give slides: 10 and all ten slides (#1 … #10) are opened and measured side by side. Use it once to check a result, and once more after fixes, instead of many single page_check calls.',
+    'Audit all views of a page in one call for visual defects: clipping, overlapping text, low contrast, tiny text, broken/stretched images, horizontal overflow, blank views, console errors. Pass slides: 10 for #1..#10. Run once to check, once after fixes.',
   parameters: {
     type: 'object',
     properties: {
-      path: { type: 'string', description: 'The HTML file, relative to the workspace, or an http://localhost URL.' },
-      slides: { type: 'integer', description: 'For a deck whose slides are addressed as #1, #2, …: how many slides to measure.', minimum: 1, maximum: 40 },
-      views: { type: 'array', items: { type: 'string' }, description: 'Instead of slides: what to add to the path for each view, e.g. ["#home", "#about", "?screen=settings"].' },
-      fits_window: { type: 'boolean', description: 'Whether each view must fit the window without scrolling (slides, games, apps). Default true; give false for a page that scrolls.' },
+      path: { type: 'string', description: 'Workspace HTML path or http://localhost URL.' },
+      slides: { type: 'integer', description: 'Number of #1..#N slides to audit.', minimum: 1, maximum: 40 },
+      views: { type: 'array', items: { type: 'string' }, description: 'View suffixes instead of slides, e.g. ["#home", "?screen=settings"].' },
+      fits_window: { type: 'boolean', description: 'Require no scrolling per view (default true).' },
       width: { type: 'integer', description: 'Window width, default 1440.', minimum: 200, maximum: 2560 },
       height: { type: 'integer', description: 'Window height, default 810.', minimum: 200, maximum: 1600 },
-      wait_ms: { type: 'integer', description: 'How long each view runs before it is measured (let entrance animations finish). Default 1500.', minimum: 0, maximum: 8000 },
+      wait_ms: { type: 'integer', description: 'Wait ms per view (default 1500).', minimum: 0, maximum: 8000 },
     },
     required: ['path'],
     additionalProperties: false,
@@ -130,8 +127,12 @@ function createViewTools(options) {
     if (!st || !st.isDirectory()) return { error: 'No such folder: ' + base };
     if (html.length > MAX_HTML) return { error: 'html is too long (over ' + MAX_HTML + ' characters); write the page to a file and give its path.' };
     const file = path.join(dir, '.zenith-check-' + process.pid + '-' + (++seq) + '.html');
-    try { fs.writeFileSync(file, html, 'utf8'); } catch (e) { return { error: 'The page could not be prepared: ' + e.message }; }
-    return { url: pathToFileURL(file).href, shown: '(html)', cleanup: () => { try { fs.unlinkSync(file); } catch (e) {} } };
+    // Queue the HTML, not a scratch file. Only checks holding a browser slot write one.
+    return {
+      url: pathToFileURL(file).href, shown: '(html)',
+      prepare: () => fs.writeFileSync(file, html, 'utf8'),
+      cleanup: () => { try { fs.unlinkSync(file); } catch (e) {} },
+    };
   }
 
   function target(raw) {
@@ -158,18 +159,21 @@ function createViewTools(options) {
     const width = clamp(a.width, 200, 2560, 1280), height = clamp(a.height, 200, 1600, 800);
     const wait = clamp(a.wait_ms, 0, WAIT_MAX, WAIT_DEFAULT);
     await acquire();
-    let win = null;
+    let win = null, wc = null, cdp = false, prepared = false;
     const errors = [], warnings = [], logs = [];
     const add = (list, text, max) => { if (list.length < max) list.push(cut(text, MAX_MSG)); else if (list.length === max) list.push('… more not shown'); };
     const onAbort = () => { try { if (win && !win.isDestroyed()) win.destroy(); } catch (e) {} };
     try {
       if (signal && signal.aborted) return { error: 'Stopped.' };
+      if (t.prepare) {
+        try { t.prepare(); prepared = true; } catch (e) { return { error: 'The page could not be prepared: ' + e.message }; }
+      }
       win = new BrowserWindow({
         show: false, width, height, useContentSize: true, frame: false, skipTaskbar: true, focusable: false,
         webPreferences: { offscreen: true, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, spellcheck: false, session: checkSession() },
       });
       if (signal) signal.addEventListener('abort', onAbort, { once: true });
-      const wc = win.webContents;
+      wc = win.webContents;
       wc.setAudioMuted(true);
       wc.setFrameRate(30);
       wc.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -184,9 +188,8 @@ function createViewTools(options) {
         if (list.includes(cut(text, MAX_MSG))) return;
         add(list, text, level === 'error' ? 20 : level === 'warning' ? 8 : 12);
       };
-      let cdp = false;
       try {
-        await timeout(wc.loadURL('about:blank'), 5000, 'Opening the window');   // the protocol needs a live page to attach to
+        // Attach before loadURL: about:blank stalls in offscreen Electron 45, whereas enabling here activates as the renderer starts.
         wc.debugger.attach('1.3');
         wc.debugger.on('message', (_e, method, p) => {
           if (method === 'Runtime.consoleAPICalled') {
@@ -202,19 +205,23 @@ function createViewTools(options) {
             note(en.level === 'error' ? 'error' : en.level === 'warning' ? 'warning' : 'log', String(en.text || '') + (en.url && !String(en.text || '').includes(file(en.url)) ? at(en.url, en.lineNumber) : ''));
           }
         });
-        await timeout(Promise.all([wc.debugger.sendCommand('Runtime.enable'), wc.debugger.sendCommand('Log.enable')]), 5000, 'Attaching');
+        Promise.all([
+          wc.debugger.sendCommand('Runtime.enable'),
+          wc.debugger.sendCommand('Log.enable'),
+        ]).catch(() => {
+          cdp = false;
+          try { if (!win.isDestroyed()) wc.debugger.detach(); } catch (e2) {}
+        });
         cdp = true;
       } catch (e) {
         cdp = false;
         try { wc.debugger.detach(); } catch (e2) {}
       }
-      if (!cdp) {
-        wc.on('console-message', (ev) => {
-          if (!ev || typeof ev.message !== 'string') return;
-          const lv = typeof ev.level === 'string' ? ev.level : ['debug', 'info', 'warning', 'error'][ev.level] || 'info';
-          note(lv === 'error' ? 'error' : lv === 'warning' ? 'warning' : 'log', ev.message + at(ev.sourceId, ev.lineNumber));
-        });
-      }
+      wc.on('console-message', (ev) => {
+        if (cdp || !ev || typeof ev.message !== 'string') return;
+        const lv = typeof ev.level === 'string' ? ev.level : ['debug', 'info', 'warning', 'error'][ev.level] || 'info';
+        note(lv === 'error' ? 'error' : lv === 'warning' ? 'warning' : 'log', ev.message + at(ev.sourceId, ev.lineNumber));
+      });
       wc.on('did-fail-load', (_e, code, desc, url, isMain) => { if (code !== -3) add(errors, (isMain ? 'Page failed to load: ' : 'Frame failed to load: ') + desc + ' (' + url + ')', 20); });
       wc.on('render-process-gone', (_e, d) => add(errors, 'The page crashed (' + ((d && d.reason) || 'unknown') + ').', 20));
       wc.on('will-navigate', (e, url) => { if (!/^(file:|https?:\/\/(localhost|127\.0\.0\.1|\[::1\]))/i.test(url)) e.preventDefault(); });
@@ -263,12 +270,13 @@ function createViewTools(options) {
               });
             }
             if (a.screenshot === true) {
+              const png = img.toPNG();
               const file = path.join(spillDir(), 'page-' + Date.now() + '-' + (++seq) + '.png');
-              try { fs.writeFileSync(file, img.toPNG()); out.screenshot = file; } catch (e) {}
+              try { fs.writeFileSync(file, png); out.screenshot = file; } catch (e) {}
               // The agent that asked gets to see it (or a description of it).
               if (agent) {
                 try {
-                  const p = await vision.prepare(img.toPNG());
+                  const p = await vision.prepare(png);
                   if (p.ok) { vision.push(agent, { name: 'screenshot of ' + t.shown, mediaType: p.mediaType, data: p.data, width: p.width, height: p.height, question: 'How does this page look? Name anything cut off, overlapping, unreadable, misaligned or empty.' }); out.screenshot_shown = true; }
                 } catch (e) { /* the numbers above are still true */ }
               }
@@ -285,8 +293,9 @@ function createViewTools(options) {
       return { error: 'The page could not be checked: ' + ((e && e.message) || e) };
     } finally {
       if (signal) signal.removeEventListener('abort', onAbort);
+      try { if (cdp && win && !win.isDestroyed()) wc.debugger.detach(); } catch (e) {}
       try { if (win && !win.isDestroyed()) win.destroy(); } catch (e) {}
-      if (t.cleanup) t.cleanup();
+      if (prepared) t.cleanup();
       release();
     }
   }

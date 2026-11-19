@@ -143,22 +143,27 @@ function goalOf(lines) {
 
 function brainName() {
   const names = brain.brainNames();
+  if (!names.length) return '';
   if (state.brain && names.includes(state.brain)) return state.brain;
   return brain.resolveName('') || '';
 }
 
 function filesIn(b) {
-  return brain.list(b).notes.filter((n) => brain.isTaskNote(n.path) && !/\/index\.md$/i.test(n.path));
+  return brain.list(b, { folder: FOLDER }).notes.filter((n) => !/\/index\.md$/i.test(n.path));
+}
+
+function findIn(list, ref, b) {
+  const want = lower(String(ref || '').replace(/^\[\[|\]\]$/g, '').replace(/\.md$/i, '').replace(/^tasks\//i, ''));
+  if (!want) return null;
+  const hit = list.find((n) => lower(nameOf(n.path)) === want || lower(n.title) === want);
+  return hit ? { brain: b, path: hit.path } : null;
 }
 
 // A task file by name: "Tasks/Deck look.md", "Deck look", "[[Deck look]]", any case.
 function find(ref, b) {
   const name = b || brainName();
   if (!name) return null;
-  const want = lower(String(ref || '').replace(/^\[\[|\]\]$/g, '').replace(/\.md$/i, '').replace(/^tasks\//i, ''));
-  if (!want) return null;
-  const hit = filesIn(name).find((n) => lower(nameOf(n.path)) === want || lower(n.title) === want);
-  return hit ? { brain: name, path: hit.path } : null;
+  return findIn(filesIn(name), ref, name);
 }
 
 function load(ref) {
@@ -180,14 +185,20 @@ function commit(doc, log, summary) {
   return { ok: true, doc, written: r };
 }
 
-function uniqueName(b, wanted) {
+function takenNames(b) {
+  return new Set(brain.list(b, { namesOnly: true }).notes.map((n) => lower(n.name || nameOf(n.path))));
+}
+
+function uniqueName(b, wanted, taken) {
   const base = brain.fileNameOf(wanted) || 'Task list';
-  const taken = new Set(brain.list(b).notes.map((n) => lower(n.name || nameOf(n.path))));
+  const used = taken || takenNames(b);
   for (let n = 1; n < 100; n++) {
     const name = n === 1 ? base : base + ' ' + n;
-    if (!taken.has(lower(name))) return name;
+    if (!used.has(lower(name))) { used.add(lower(name)); return name; }
   }
-  return base + ' ' + Date.now().toString(36);
+  const fallback = base + ' ' + Date.now().toString(36);
+  used.add(lower(fallback));
+  return fallback;
 }
 
 // New lines for a list: cleaned, numbered after the ones that exist, and only the owners and "after"s that are real.
@@ -240,11 +251,11 @@ function bind(agent, ref) { if (agent && ref) state.byAgent.set(agent, ref); }
 function fileOf(agent) { return state.byAgent.get(agent) || (agent === 'main' ? state.master : null) || null; }
 
 // The lead's list: made once per chat (a second team_start in the same chat adds its managers to it).
-function ensureMaster(o) {
+function ensureMaster(o, taken) {
   if (state.master && load(state.master)) return state.master;
   const b = brainName();
   if (!b) return null;
-  const title = uniqueName(b, o.title || jobTitle(o.request || o.plan));
+  const title = uniqueName(b, o.title || jobTitle(o.request || o.plan), taken);
   const head = ['Goal: ' + oneLine(o.request || o.plan || title, 400), 'Owner: lead'];
   if (o.plan) head.push('', '> [!abstract] Plan', ...String(o.plan).trim().slice(0, 700).split('\n').filter((l) => l.trim()).slice(0, 8).map((l) => '> ' + oneLine(l, 160)));
   head.push('', '## Tasks');
@@ -259,12 +270,15 @@ function ensureMaster(o) {
 
 // Called by team_start: a list for the job and one for each manager. Returns { master, files: { managerId: { name, path } } }.
 function startJob(o) {
-  const master = ensureMaster(o);
+  const b0 = brainName();
+  const taken = b0 ? takenNames(b0) : null;
+  const master = ensureMaster(o, taken);
   if (!master) return null;
   const b = master.brain;
   const doc = load(master);
   if (!doc) return null;
-  const plan = o.managers.map((m) => ({ m, name: uniqueName(b, m.name) }));
+  const usedNames = b === b0 && taken ? taken : takenNames(b);
+  const plan = o.managers.map((m) => ({ m, name: uniqueName(b, m.name, usedNames) }));
   // names must differ inside this call too
   const used = new Set([lower(nameOf(master.path))]);
   for (const p of plan) { let n = p.name, k = 2; while (used.has(lower(n))) n = p.name + ' ' + k++; p.name = n; used.add(lower(n)); }
@@ -433,8 +447,9 @@ function read(agent, args) {
   const mode = ['open', 'mine', 'all'].includes(a.show) ? a.show : 'open';
   let refs;
   if (String(a.file || '').trim()) {
-    const ref = find(a.file, b);
-    if (!ref) return { error: 'No task file “' + oneLine(a.file, 60) + '”. Task files: ' + (filesIn(b).map((n) => nameOf(n.path)).join(', ') || 'none yet; make one with brain_task_plan') + '.' };
+    const list = filesIn(b);
+    const ref = findIn(list, a.file, b);
+    if (!ref) return { error: 'No task file “' + oneLine(a.file, 60) + '”. Task files: ' + (list.map((n) => nameOf(n.path)).join(', ') || 'none yet; make one with brain_task_plan') + '.' };
     refs = [ref];
   } else {
     refs = jobRefs(agent);
@@ -573,8 +588,9 @@ function act(agent, args) {
   if (!['claim', 'done', 'block', 'add', 'assign', 'reopen', 'drop'].includes(action)) return { error: 'action is one of: claim, done, block, add, assign, reopen, drop.' };
   let ref;
   if (String(a.file || '').trim()) {
-    ref = find(a.file, b);
-    if (!ref) return { error: 'No task file “' + oneLine(a.file, 60) + '”. Task files: ' + (filesIn(b).map((n) => nameOf(n.path)).join(', ') || 'none') + '.' };
+    const list = filesIn(b);
+    ref = findIn(list, a.file, b);
+    if (!ref) return { error: 'No task file “' + oneLine(a.file, 60) + '”. Task files: ' + (list.map((n) => nameOf(n.path)).join(', ') || 'none') + '.' };
   } else {
     ref = fileOf(agent);
     if (!ref) return { error: 'You have no task file. ' + (agent === 'main' ? 'Make one with brain_task_plan, or start a team (team_start makes the lists).' : 'Name one with file (brain_tasks lists them).') };

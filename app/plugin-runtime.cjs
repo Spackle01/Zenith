@@ -10,14 +10,27 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
-const { createRequire } = require('node:module');
-const { pathToFileURL } = require('node:url');
-const Ajv = require('ajv');
-const semver = require('semver');
-const YAML = require('yaml');
+let _crypto = null;
+const cryptoMod = () => (_crypto ||= require('node:crypto'));
+let _createRequire = null;
+const getCreateRequire = () => (_createRequire ||= require('node:module').createRequire);
+let _pathToFileURL = null;
+const getPathToFileURL = () => (_pathToFileURL ||= require('node:url').pathToFileURL);
+let _ajv = null;
+const getAjv = () => {
+  if (!_ajv) {
+    const Ajv = require('ajv');
+    _ajv = new Ajv({ allErrors: true, strict: false, allowUnionTypes: true });
+  }
+  return _ajv;
+};
+let _semver = null;
+const getSemver = () => (_semver ||= require('semver'));
+let _YAML = null;
+const getYaml = () => (_YAML ||= require('yaml'));
 const { makeLogger, agentService, makeServices } = require('./plugin-dsh.cjs');
-const claude = require('./plugin-claude.cjs');
+let _claude = null;
+const getClaude = () => (_claude ||= require('./plugin-claude.cjs'));
 
 const VERSION = '0.0.2-a';
 const MAX_INSTRUCTIONS = 16000, MAX_INSTR = 12000, MAX_BODY = 12000, MAX_SKILL_TEXT = 2500, MAX_CLAUDE_BODY = 40000;
@@ -28,7 +41,6 @@ const NATIVE_TOOLS = new Set(['read', 'write', 'edit', 'list', 'glob', 'grep', '
 const INJECT_OK = new Set(['tools', 'skills', 'instructions', 'ui', 'agents']);   // plus 'llm' when the host has the llm service
 const PATCH_WRAPPERS = new Set(['patch', 'patches', 'bundle', 'bundles', 'plugins', 'bundlePatch', 'entries', 'version', 'name', 'description']);
 const PATCH_OPS = new Set(['replace', 'remove', 'update', 'delete', 'move', 'copy', 'register', 'unregister', 'enable', 'disable', 'hooks']);
-const ajv = new Ajv({ allErrors: true, strict: false, allowUnionTypes: true });
 
 const clip = (s, n) => { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 const norm = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
@@ -111,7 +123,7 @@ const serviceError = (label, service) => new Error('Plugin "' + label + '" requi
 function checkEngines(pkg, label) {
   const range = pkg && pkg.engines && pkg.engines.zenith;
   if (!range) return;
-  if (!semver.satisfies(VERSION, String(range), { includePrerelease: true, loose: true })) {
+  if (!getSemver().satisfies(VERSION, String(range), { includePrerelease: true, loose: true })) {
     throw new Error('Plugin "' + label + '" requires Zenith ' + String(range) + ', but this is Zenith ' + VERSION + '.');
   }
 }
@@ -197,11 +209,11 @@ function patchDoc(root, value, label, ok) {
       const abs = safePath(root, value.trim());
       if (!fs.lstatSync(abs).isFile()) throw new Error('Plugin "' + label + '" patch file must be a plain file.');
       let doc;
-      try { doc = YAML.parse(fs.readFileSync(abs, 'utf8')); } catch (e) { throw new Error('Plugin "' + label + '" patch file is not valid YAML: ' + e.message); }
+      try { doc = getYaml().parse(fs.readFileSync(abs, 'utf8')); } catch (e) { throw new Error('Plugin "' + label + '" patch file is not valid YAML: ' + e.message); }
       return patchRows(doc, label, ok);
     }
     let doc;
-    try { doc = YAML.parse(value); } catch (e) { throw new Error('Plugin "' + label + '" dsh.bundle.patch is neither a file in the plugin nor valid YAML: ' + e.message); }
+    try { doc = getYaml().parse(value); } catch (e) { throw new Error('Plugin "' + label + '" dsh.bundle.patch is neither a file in the plugin nor valid YAML: ' + e.message); }
     return patchRows(doc, label, ok);
   }
   return patchRows(value, label, ok);
@@ -286,7 +298,7 @@ function installEsmHook() {
 async function loadModule(abs, type) {
   if (type !== 'module') { delete require.cache[abs]; return require(abs); }
   installEsmHook();
-  const url = pathToFileURL(abs);
+  const url = getPathToFileURL()(abs);
   url.searchParams.set('zenith', String(++esmGen));
   return import(url.href);
 }
@@ -341,7 +353,7 @@ function createPluginRuntime(opts = {}) {
   // plugin_<plugin>_<tool>, at most 64 chars. A long plugin id is shortened and hashed, so the tool's
   // own suffix stays and two tools of one plugin never collide.
   function toolName(id, tool) {
-    const hash = (s) => crypto.createHash('sha1').update(String(s)).digest('hex').slice(0, 5);
+    const hash = (s) => cryptoMod().createHash('sha1').update(String(s)).digest('hex').slice(0, 5);
     let name = String(tool || '').toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
     if (!name) throw new Error('A plugin tool needs a name.');
     if (name.length > 48) name = name.slice(0, 42) + '_' + hash(name);
@@ -517,7 +529,7 @@ function createPluginRuntime(opts = {}) {
 
   function resolveMain(entry, pkg, zenith, row) {
     if (row && row.name && row.name !== (pkg && pkg.name)) {
-      const req = createRequire(path.join(entry.directory, 'package.json'));
+      const req = getCreateRequire()(path.join(entry.directory, 'package.json'));
       let found;
       try { found = req.resolve(row.name); } catch (e) { throw new Error('Plugin "' + entry.id + '" bundle row "' + row.name + '" cannot be resolved.'); }
       if (!inside(entry.directory, found) && !/[\\/]node_modules[\\/]/.test(found)) throw new Error('Plugin "' + entry.id + '" bundle row "' + row.name + '" resolves outside the plugin.');
@@ -532,7 +544,7 @@ function createPluginRuntime(opts = {}) {
   // Commands, skills and agents of a Claude Code plugin become what Zenith has for each: skills (the lead and
   // managers hand them out by id), and manager presets. Its MCP servers start with the plugin.
   function loadClaude(entry) {
-    const found = claude.readPlugin(entry.directory, entry.extra);
+    const found = getClaude().readPlugin(entry.directory, entry.extra);
     if (!found) return false;
     entry.name = found.manifest.displayName || found.manifest.name;
     entry.version = found.manifest.version;
@@ -678,11 +690,13 @@ function createPluginRuntime(opts = {}) {
     if (typeof def.execute !== 'function') throw new Error('Plugin tool "' + String(def.name || '') + '" needs an execute function.');
     const name = toolName(entry.id, def.name);
     const parameters = toSchema(def.parameters);
-    try { ajv.compile(parameters); } catch (e) { throw new Error('Plugin tool "' + name + '" has an invalid parameter schema: ' + e.message); }
+    let validate;
+    try { validate = getAjv().compile(parameters); } catch (e) { throw new Error('Plugin tool "' + name + '" has an invalid parameter schema: ' + e.message); }
     const tool = {
       name,
       description: clip(String(def.description || ''), 2000),
       parameters,
+      validate,
       execute: def.execute,
       readOnly: def.readOnly === true,
       output: def.output,
@@ -699,8 +713,10 @@ function createPluginRuntime(opts = {}) {
 
   async function runTool(entry, tool, agent, args, signal) {
     if (signal && signal.aborted) return { error: 'The call was stopped.' };
-    let validate;
-    try { validate = ajv.compile(tool.parameters); } catch (e) { return { error: 'Plugin tool "' + tool.name + '" has an invalid schema: ' + e.message }; }
+    let validate = tool.validate;
+    if (!validate) {
+      try { validate = tool.validate = getAjv().compile(tool.parameters); } catch (e) { return { error: 'Plugin tool "' + tool.name + '" has an invalid schema: ' + e.message }; }
+    }
     if (!validate(args)) {
       const why = (validate.errors || []).map((e) => (e.instancePath || '/') + ' ' + e.message).join('; ');
       return { error: 'Invalid arguments for ' + tool.name + ': ' + why };
@@ -846,7 +862,7 @@ function createPluginRuntime(opts = {}) {
     defs, call, instructions, contributions, ui,
     revision: () => rev,
     // The stdio MCP servers a Claude Code plugin declares, ready to start (variables expanded).
-    mcpServers: (id) => { const e = active.get(String(id)); return e ? e.servers.map((sv) => ({ name: sv.name, ...claude.launch(sv, e.directory) })) : []; },
+    mcpServers: (id) => { const e = active.get(String(id)); return e ? e.servers.map((sv) => ({ name: sv.name, ...getClaude().launch(sv, e.directory) })) : []; },
     notes: (id) => { const e = active.get(String(id)); return e ? e.notes.slice() : []; },
     isActive: (id) => { const e = active.get(String(id)); return Boolean(e && e.ready && !e.disposed); },
     list: () => [...active.values()].map(summary),

@@ -16,9 +16,10 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const http = require('node:http');
-const https = require('node:https');
 const path = require('node:path');
+let _http = null, _https = null;
+const httpMod = () => (_http ||= require('node:http'));
+const httpsMod = () => (_https ||= require('node:https'));
 
 const DEFAULT_REPO = 'Spackle01/Zenith';
 const API = 'https://api.github.com';
@@ -104,7 +105,7 @@ function get(url, headers, opts, hops = 0) {
     const okHttps = u.protocol === 'https:' && HOSTS.test(u.hostname);
     const okLocal = opts.allowHttp === true && u.protocol === 'http:' && loopback(u.hostname);
     if (!okHttps && !okLocal) { reject(new Error('Not an address updates may come from.')); return; }
-    const req = (u.protocol === 'https:' ? https : http).get(u, { headers, timeout: 20000 }, (res) => {
+    const req = (u.protocol === 'https:' ? httpsMod() : httpMod()).get(u, { headers, timeout: 20000 }, (res) => {
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
         res.resume();
         if (hops >= 5) { reject(new Error('Too many redirects.')); return; }
@@ -286,14 +287,19 @@ function createUpdater(options) {
     }
   }
 
+  let generation = 0;
   function start() {
     stopped = false;
+    generation++;
+    const gen = generation;
+    // createWindow() can run again (second-instance), so a second start() replaces the timer chain instead of adding one.
+    if (timer) { clearTimeout(timer); timer = null; }
     const first = o.firstDelay == null ? 15 * 1000 : o.firstDelay;
     const every = o.every == null ? 4 * 60 * 60 * 1000 : o.every;
     const tick = () => {
-      if (stopped) return;
+      if (stopped || gen !== generation) return;
       check(false).finally(() => {
-        if (stopped) return;
+        if (stopped || gen !== generation) return;
         timer = setTimeout(tick, every);
         if (timer.unref) timer.unref();
       });
@@ -301,7 +307,7 @@ function createUpdater(options) {
     timer = setTimeout(tick, first);
     if (timer.unref) timer.unref();
   }
-  function stop() { stopped = true; if (timer) clearTimeout(timer); timer = null; }
+  function stop() { stopped = true; generation++; if (timer) clearTimeout(timer); timer = null; }
 
   return { state: snapshot, check, install, start, stop };
 }

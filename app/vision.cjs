@@ -59,24 +59,38 @@ const ready = (mediaType, buf, width, height, from) => ({
 const IDLE_MS = Number(process.env.ZENITH_VISION_IDLE_MS) || 30000;      // longer than the 20 s a conversion may take
 let converter = null;
 let idleTimer = 0;
+let loading = null;                       // the window's own about:blank load, while it runs
+let busy = 0;                             // a conversion (or that load) in flight: the idle timer waits for it to end
 function dispose() {
   clearTimeout(idleTimer); idleTimer = 0;
   const w = converter;
-  converter = null;
+  converter = null; loading = null;
   try { if (w && !w.isDestroyed()) w.destroy(); } catch (e) { /* it is going away anyway */ }
 }
-const touch = () => { clearTimeout(idleTimer); idleTimer = setTimeout(dispose, IDLE_MS); if (idleTimer.unref) idleTimer.unref(); };
+const touch = () => {
+  clearTimeout(idleTimer); idleTimer = 0;
+  if (busy) return;                       // it is being used: the timer is started again when the use ends
+  idleTimer = setTimeout(dispose, IDLE_MS);
+  if (idleTimer.unref) idleTimer.unref();
+};
 async function hiddenWindow() {
-  if (converter && !converter.isDestroyed()) { touch(); return converter; }
+  if (converter && !converter.isDestroyed()) {
+    // A second picture may arrive while the window is still loading: wait for that load, never draw into a blank page.
+    if (loading) { try { await loading; } catch (e) { dispose(); throw e; } }
+    touch(); return converter;
+  }
   const w = new BrowserWindow({
     show: false, width: 64, height: 64, focusable: false, skipTaskbar: true,
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, spellcheck: false, session: session.fromPartition('zenith-vision') },
   });
   w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  w.on('closed', () => { if (converter === w) converter = null; });
+  w.on('closed', () => { if (converter === w) { converter = null; loading = null; } });
   converter = w;
+  busy++;                                 // a slow load is not a window nobody uses: the idle timer stays off until it ends
+  loading = w.loadURL('about:blank');
+  try { await loading; } catch (e) { busy--; dispose(); throw e; }
+  busy--; loading = null;
   touch();
-  try { await w.loadURL('about:blank'); } catch (e) { dispose(); throw e; }
   return w;
 }
 async function viaCanvas(buf, type) {
@@ -90,10 +104,11 @@ async function viaCanvas(buf, type) {
     ' let url = c.toDataURL("image/png"); if (url.length > ' + Math.round(MAX_BYTES * 1.37) + ') url = c.toDataURL("image/jpeg", 0.85);' +
     ' return { ok: true, url, w, h, ow, oh }; } catch (e) { return { ok: false, error: String((e && e.message) || e) }; } })()';
   let r;
+  busy++;
   try {
     r = await Promise.race([w.webContents.executeJavaScript(code, true), new Promise((_ok, no) => setTimeout(() => no(new Error('took too long')), 20000))]);
-  } catch (e) { touch(); return { error: 'The picture could not be read: ' + ((e && e.message) || e) + '.' }; }
-  touch();
+  } catch (e) { busy--; touch(); return { error: 'The picture could not be read: ' + ((e && e.message) || e) + '.' }; }
+  busy--; touch();
   if (!r || !r.ok) return { error: 'The picture could not be read' + (r && r.error ? ' (' + r.error + ')' : '') + '.' };
   const m = /^data:([^;]+);base64,(.*)$/.exec(r.url);
   if (!m) return { error: 'The picture could not be converted.' };
@@ -154,7 +169,13 @@ function compose(text, images) {
   }
   return parts;
 }
-const parseUrl = (url) => { const m = /^data:([^;]+);base64,(.*)$/s.exec(String(url || '')); return m ? { mediaType: m[1], data: m[2] } : null; };
+const parseUrl = (url) => {
+  const s = String(url || '');
+  if (!s.startsWith('data:')) return null;
+  const marker = ';base64,';
+  const i = s.indexOf(marker, 5);
+  return i > 5 ? { mediaType: s.slice(5, i), data: s.slice(i + marker.length) } : null;
+};
 
 // The size of a content list for the history's budget: text by length, a picture by a fixed amount.
 const sizeOf = (content) => (typeof content === 'string' ? content.length
@@ -192,10 +213,12 @@ function learn(model, sees) { if (model) learned.set(keyOf(model), Boolean(sees)
 /* ---------- pictures a tool wants its caller to see ---------- */
 
 const queues = new Map();                 // caller -> [picture]
+const MAX_QUEUE_CALLERS = 64;
 function push(caller, img) {
   const q = queues.get(caller) || [];
   q.push(img);
   queues.set(caller, q.slice(-8));
+  if (queues.size > MAX_QUEUE_CALLERS) queues.delete(queues.keys().next().value);
 }
 function take(caller) {
   const q = queues.get(caller);
@@ -248,12 +271,12 @@ async function describe(images, question, o) {
       } else {
         // A CLI takes text: it looks through the view_image tool (the pictures are put where that tool may read them).
         const dir = path.join(require('electron').app.getPath('userData'), 'chat');
-        fs.mkdirSync(dir, { recursive: true });
-        const files = pics.map((p, i) => {
+        await fs.promises.mkdir(dir, { recursive: true });
+        const files = await Promise.all(pics.map(async (p, i) => {
           const f = path.join(dir, caller.replace(':', '-') + '-' + i + (p.mediaType === 'image/jpeg' ? '.jpg' : '.png'));
-          fs.writeFileSync(f, Buffer.from(p.data, 'base64'));
+          await fs.promises.writeFile(f, Buffer.from(p.data, 'base64'));
           return f;
-        });
+        }));
         try {
           text = await engine.turn({
             model: { group: model.group, provider: model.provider, id: model.id, name: model.name }, sys: DESCRIBE_SYS,
@@ -261,7 +284,7 @@ async function describe(images, question, o) {
             caller, session: caller, signal: ctrl.signal, priority: 500, cli: {},
             tools: [require('./harness/image-tools.cjs').def],
           });
-        } finally { for (const f of files) { try { fs.unlinkSync(f); } catch (e) { /* gone already */ } } forget(caller); }
+        } finally { await Promise.all(files.map((f) => fs.promises.unlink(f).catch(() => {}))); forget(caller); }
       }
       text = String(text || '').trim();
       if (text) {

@@ -16,15 +16,13 @@ const MAX_PICTURES = 6;
 const def = {
   name: 'view_image',
   description:
-    'Look at a picture: a png, jpg, webp, gif, bmp, svg or avif file in the workspace (a picture the user attached, a screenshot, something you downloaded or made). ' +
-    'It comes into your context right after this call, so you can see it; give several paths to see several at once. If your model cannot see pictures, a vision model describes it for you instead: say in question what you need to know. ' +
-    'Use it to check how a page, slide or design looks, to read a screenshot or mockup, and to compare a result with a reference. Not for text files: use read.',
+    'View a picture (png, jpg, webp, gif, bmp, svg, avif) in your context after this call; pass paths for multiple. Non-vision models receive a description steered by question. Not for text (use read).',
   parameters: {
     type: 'object',
     properties: {
-      path: { type: 'string', description: 'The picture, relative to the workspace (or the full path of an attached file, or of a picture elsewhere that the user asked you to look at).' },
-      paths: { type: 'array', items: { type: 'string' }, description: 'Several pictures instead of path (at most ' + MAX_PICTURES + ').' },
-      question: { type: 'string', description: 'What to look for or find out. Optional; it steers the description when you cannot see pictures yourself.' },
+      path: { type: 'string', description: 'Image path (workspace-relative, attachment, or user-specified external path).' },
+      paths: { type: 'array', items: { type: 'string' }, description: 'Multiple image paths instead of path (max ' + MAX_PICTURES + ').' },
+      question: { type: 'string', description: 'Optional focus for non-vision description.' },
     },
     required: [],
     additionalProperties: false,

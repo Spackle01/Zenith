@@ -8,7 +8,8 @@ const path = require('path');
 
 const WANT = 0x8664; // IMAGE_FILE_MACHINE_AMD64
 const X86 = 0x14c;   // IMAGE_FILE_MACHINE_I386, runs on x64 Windows
-const root = path.join(__dirname, '..', 'dist', 'win-unpacked');
+// An explicit build directory lets smoke checks leave historical dist builds untouched.
+const root = process.argv[2] ? path.resolve(process.argv[2]) : path.join(__dirname, '..', 'dist', 'win-unpacked');
 
 function machine(file) {
   const fd = fs.openSync(file, 'r');

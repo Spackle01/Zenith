@@ -4,15 +4,12 @@ title: Browser games
 use: Loop, state, input, collisions and feedback for a browser game
 sources: Zenith harness; common game-loop practice (fixed order update, delta time)
 ---
-- One loop: `requestAnimationFrame` (or `renderer.setAnimationLoop`) → `dt = min(seconds since the last frame, 0.05)` → update → render. Everything that moves is multiplied by dt, so speed does not depend on the frame rate.
-- One state object with clear phases (`menu`, `playing`, `paused`, `over`). The world updates only while playing. Starting, pausing, losing and restarting each have one function, and restart really resets everything.
-- Input is collected in handlers (the set of pressed keys, pointer position, buttons) and read in update; nothing moves inside an event handler. Release all keys on `blur`. Pointer lock for a first-person view, with Esc to leave.
-- A fixed order in update: input → player → enemies → projectiles → collisions → spawning → camera → HUD.
-- Collisions with simple shapes (circles, spheres, boxes), a distance check before anything finer; everything stays inside the bounds of the world.
-- Entities live in arrays; dead ones are marked and removed once per frame. Bullets and particles are reused from a pool.
-- Feel comes from feedback: every hit, shot, pick-up and injury gets a sound, a flash, a shake or a number in the same frame. Nothing important happens silently.
-- Difficulty rises in small steps, the first thirty seconds are easy, and the player always knows why they lost.
-- The HUD is HTML over the canvas (health, ammunition, score, wave), updated only when a value changes.
-- Sound through the Web Audio API, started on the first input of the user (browsers block it before that). Generated tones are enough for effects.
-- Numbers to tune are in one place, the shared file: speeds, health, damage, spawn rates.
-- Check by playing through code: start a game from the menu in page_check, let a few seconds pass, and read back that the state moved on (enemies spawned, the score can change, losing leads to the end screen).
+- Loop: `requestAnimationFrame` or `setAnimationLoop` → `dt = min(elapsed, 0.05)` → update(dt) → render.
+- State: `menu`, `playing`, `paused`, `over` (update world only in `playing`); functions for start, pause, lose, restart (resets all).
+- Input handlers only record keys/pointer/buttons; read in update, clear on `blur`. First-person: pointer lock, Esc exits.
+- Order: input → player → enemies → projectiles → collisions → spawning → camera → HUD.
+- Simple hit shapes (circle/sphere/box), distance check first; enforce bounds. Sweep dead entities once/frame; pool bullets/particles.
+- Same-frame feedback (sound, flash, shake, number) on hit, shot, pickup, injury. Gentle difficulty ramp (first 30 s easy); show loss reason.
+- HTML HUD over canvas (health, ammo, score, wave); update changed values only. Init Web Audio on first input (generated tones fine).
+- Centralise tuning in 1 file (speeds, health, damage, spawn rates).
+- page_check: start from `menu`, wait, confirm enemies spawn, score changes, losing shows `over`.

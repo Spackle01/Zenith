@@ -16,6 +16,17 @@ const json = (s, fallback) => {
   try { const v = JSON.parse(s); return v && typeof v === 'object' ? v : fallback; } catch (e) { return fallback; }
 };
 
+// Cache parsed tool call arguments per function object when the raw JSON string hasn't changed.
+const argsCache = new WeakMap();
+function parsedArgs(fn) {
+  const raw = fn.arguments;
+  const hit = argsCache.get(fn);
+  if (hit && hit.raw === raw) return hit.val;
+  const val = json(raw, {});
+  argsCache.set(fn, { raw, val });
+  return val;
+}
+
 // Read SSE `data:` payloads one line at a time.
 async function sse(res, alive, onData) {
   const reader = res.body.getReader();
@@ -26,10 +37,10 @@ async function sse(res, alive, onData) {
     if (done) break;
     alive();
     buf += dec.decode(value, { stream: true });
-    let i;
-    while ((i = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, i).trim();
-      buf = buf.slice(i + 1);
+    let pos = 0, i;
+    while ((i = buf.indexOf('\n', pos)) >= 0) {
+      const line = buf.slice(pos, i).trim();
+      pos = i + 1;
       if (!line.startsWith('data:')) continue;
       const data = line.slice(5).trim();
       if (!data) continue;
@@ -39,6 +50,7 @@ async function sse(res, alive, onData) {
       const stop = onData(parsed);
       if (stop) return stop;
     }
+    if (pos) buf = buf.slice(pos);
   }
   return 'eof';
 }
@@ -55,7 +67,7 @@ function pushTurn(list, role, blocks) {
 function idNames(messages) {
   const names = new Map();
   for (const m of messages) {
-    for (const c of m.tool_calls || []) if (c && c.id) names.set(c.id, c.function && c.function.name);
+    if (m && m.tool_calls) for (const c of m.tool_calls) if (c && c.id) names.set(c.id, c.function && c.function.name);
   }
   return names;
 }
@@ -114,8 +126,13 @@ const STOP_ANTHROPIC = { end_turn: 'stop', stop_sequence: 'stop', tool_use: 'too
 
 // A picture in a message is a data URL (the OpenAI shape the rest of the app keeps); the providers want it split.
 function dataUrl(url) {
-  const m = /^data:([^;,]+);base64,(.*)$/s.exec(String(url || ''));
-  return m ? { mediaType: m[1], data: m[2] } : null;
+  const s = String(url || '');
+  if (!s.startsWith('data:')) return null;
+  const sep = s.indexOf(';base64,', 5);
+  if (sep <= 5) return null;
+  const mediaType = s.slice(5, sep);
+  if (mediaType.includes(';') || mediaType.includes(',')) return null;
+  return { mediaType, data: s.slice(sep + 8) };
 }
 // The blocks of a user message: text and pictures in order. Anthropic refuses an empty text block.
 function anthropicUser(content) {
@@ -138,9 +155,9 @@ function anthropicTurns(messages) {
     if (m.role === 'assistant') {
       const blocks = [];
       if (typeof m.content === 'string' && m.content) blocks.push({ type: 'text', text: m.content });
-      for (const c of m.tool_calls || []) {
+      if (m.tool_calls) for (const c of m.tool_calls) {
         if (!c || !c.function) continue;
-        blocks.push({ type: 'tool_use', id: c.id || 'call_' + blocks.length, name: c.function.name, input: json(c.function.arguments, {}) });
+        blocks.push({ type: 'tool_use', id: c.id || 'call_' + blocks.length, name: c.function.name, input: parsedArgs(c.function) });
       }
       pushTurn(out, 'assistant', blocks);
       continue;
@@ -152,6 +169,7 @@ function anthropicTurns(messages) {
   return out;
 }
 
+const anthropicToolsCache = new WeakMap();
 const anthropic = {
   id: 'anthropic',
   build({ target, model, system, messages, tools, maxTokens }) {
@@ -163,11 +181,16 @@ const anthropic = {
     };
     if (system) body.system = system;
     if (tools && tools.length) {
-      body.tools = tools.map((t) => ({
-        name: t.function.name,
-        description: t.function.description,
-        input_schema: t.function.parameters || { type: 'object', properties: {} },
-      }));
+      let mapped = anthropicToolsCache.get(tools);
+      if (!mapped) {
+        mapped = tools.map((t) => ({
+          name: t.function.name,
+          description: t.function.description,
+          input_schema: t.function.parameters || { type: 'object', properties: {} },
+        }));
+        anthropicToolsCache.set(tools, mapped);
+      }
+      body.tools = mapped;
     }
     return {
       url: target.url,
@@ -232,9 +255,12 @@ const anthropic = {
 };
 
 /* ---------- Google (Gemini) ---------- */
+const schemaCache = new WeakMap();
 function geminiSchema(schema) {
   // Gemini takes an OpenAPI subset: additionalProperties and empty required are rejected.
   if (!schema || typeof schema !== 'object') return { type: 'object', properties: {} };
+  const hit = schemaCache.get(schema);
+  if (hit) return hit;
   const out = {};
   for (const k of ['type', 'description', 'enum', 'items', 'properties', 'required', 'nullable', 'format']) {
     if (schema[k] === undefined) continue;
@@ -249,6 +275,7 @@ function geminiSchema(schema) {
     out[k] = schema[k];
   }
   if (!out.type) out.type = 'object';
+  schemaCache.set(schema, out);
   return out;
 }
 
@@ -273,9 +300,9 @@ function geminiContents(messages) {
     if (m.role === 'assistant') {
       const parts = [];
       if (typeof m.content === 'string' && m.content) parts.push({ text: m.content });
-      for (const c of m.tool_calls || []) {
+      if (m.tool_calls) for (const c of m.tool_calls) {
         if (!c || !c.function) continue;
-        parts.push({ functionCall: { name: c.function.name, args: json(c.function.arguments, {}) } });
+        parts.push({ functionCall: { name: c.function.name, args: parsedArgs(c.function) } });
       }
       pushTurn(out, 'model', parts);
       continue;
@@ -289,24 +316,31 @@ function geminiContents(messages) {
   return out.map((turn) => ({ role: turn.role, parts: turn.content }));
 }
 
+const googleToolsCache = new WeakMap();
 const google = {
   id: 'google',
   build({ target, model, system, messages, tools, maxTokens }) {
     const body = { contents: geminiContents(messages) };
     if (system) body.systemInstruction = { parts: [{ text: system }] };
     if (tools && tools.length) {
-      body.tools = [{
-        functionDeclarations: tools.map((t) => ({
-          name: t.function.name,
-          description: t.function.description,
-          parameters: geminiSchema(t.function.parameters),
-        })),
-      }];
+      let decls = googleToolsCache.get(tools);
+      if (!decls) {
+        decls = [{
+          functionDeclarations: tools.map((t) => ({
+            name: t.function.name,
+            description: t.function.description,
+            parameters: geminiSchema(t.function.parameters),
+          })),
+        }];
+        googleToolsCache.set(tools, decls);
+      }
+      body.tools = decls;
     }
     const config = {};
     if (maxTokens) config.maxOutputTokens = maxTokens;
     if (Object.keys(config).length) body.generationConfig = config;
-    const base = String(target.base || '').replace(/\/+$/, '');
+    const rawBase = String(target.base || '');
+    const base = rawBase.endsWith('/') ? rawBase.replace(/\/+$/, '') : rawBase;
     return {
       url: base + '/models/' + encodeURIComponent(model) + ':streamGenerateContent?alt=sse',
       headers: { 'x-goog-api-key': target.key, 'Content-Type': 'application/json', Accept: 'text/event-stream' },

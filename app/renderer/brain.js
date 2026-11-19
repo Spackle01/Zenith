@@ -23,8 +23,7 @@
   if (!btn || !body || !pane || !treeEl || !stageEl || !cv || !gv) return;
 
   const COLORS = ['red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'pink'];
-  const EMPTY = { root: null, brain: '', exists: false, notes: [], folders: [], tags: [], count: 0, truncated: false };
-  const state = { open: false, projects: [], active: '', brain: '', data: EMPTY, base: '' };
+  const state = { open: false, projects: [], active: '', brain: '' };
   const readJson = (key, fallback) => { try { const v = JSON.parse(localStorage.getItem(key) || 'null'); return v == null ? fallback : v; } catch (e) { return fallback; } };
   const writeJson = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {} };
   const closedProjects = new Set(readJson('zenith-brain-closed', []));
@@ -344,7 +343,6 @@
       state.projects = next.projects || [];
       state.active = next.active || '';
       state.brain = next.brain || '';
-      state.base = next.base || '';
       const a = activeProject();
       // a brain is always selected while the pane is open and the project has one
       if (state.open && a && a.exists && (a.brains || []).length && !(a.brains || []).some((b) => b.id === state.brain)) {
@@ -363,16 +361,12 @@
     if (!bridge) return;
     if (brainBusy) { brainQueued = true; return; }
     brainBusy = true;
-    let data = null, g = null;
+    let g = null;
     const want = state.brain;
     try {
-      if (want) {
-        data = await bridge.list(want);
-        g = await bridge.graph(want);
-      }
-    } catch (e) { data = null; }
+      if (want) g = await bridge.graph(want);
+    } catch (e) { g = null; }
     brainBusy = false;
-    state.data = data && data.exists ? data : EMPTY;
     const fresh = want !== lastBrain || state.active !== lastProject;
     lastBrain = want;
     lastProject = state.active;
@@ -382,8 +376,13 @@
 
   let refreshT = 0;
   function refreshSoon() {
-    if (refreshT) return;
-    refreshT = setTimeout(async () => { refreshT = 0; await loadProjects(); if (state.open) loadBrain(); }, 140);
+    if (!state.open || refreshT) return;
+    refreshT = setTimeout(async () => {
+      refreshT = 0;
+      if (!state.open) return;
+      await loadProjects();
+      if (state.open) loadBrain();
+    }, 140);
   }
 
   async function selectBrain(projectId, brainId) {
@@ -442,10 +441,7 @@
   }
   if (shell && shell.projects && shell.projects.onChange) shell.projects.onChange(() => refreshSoon());
   if (shell && shell.workspace && shell.workspace.onChange) {
-    shell.workspace.onChange(() => {
-      state.data = EMPTY;
-      refreshSoon();
-    });
+    shell.workspace.onChange(() => refreshSoon());
   }
 
   document.addEventListener('zenith-brain-mode', (e) => {
@@ -622,12 +618,18 @@
     readColors();
     new MutationObserver(readColors).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     matchMedia('(prefers-color-scheme: light)').addEventListener('change', readColors);
-    document.getElementById('theme') && document.getElementById('theme').addEventListener('click', () => setTimeout(readColors, 30));
-    const rgba = (c, a) => 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a.toFixed(3) + ')';
+    const themeBtn = document.getElementById('theme');
+    if (themeBtn) themeBtn.addEventListener('click', () => setTimeout(readColors, 30));
+    function rgbaQ(col, a) {
+      const q = Math.max(0, Math.min(32, Math.round(a * 32)));
+      const cache = col.q || (col.q = []);
+      return cache[q] || (cache[q] = 'rgba(' + col[0] + ',' + col[1] + ',' + col[2] + ',' + (q / 32).toFixed(3) + ')');
+    }
 
     /* ---------- data ---------- */
     let raw = { brain: '', nodes: [], edges: [] };
     let nodes = [], links = [], byId = new Map();
+    const nearSet = new Set();
     let focusPath = '';
     let timelapse = null;
     let wantFit = false;
@@ -653,7 +655,7 @@
     const pivot = { x: 0, y: 0, z: 0 };
     let bound = 400;                            // radius of the cloud about the pivot
 
-    const sizeOf = (n) => opts.display.nodeSize * Math.max(8, Math.min(Math.sqrt(n.deg + 1) * 3, 30));
+    const sizeOf = (n) => opts.display.nodeSize * (n.baseSize || 8);
 
     /* ---------- queries (the search of Filters and Groups) ---------- */
     function parseQuery(text) {
@@ -729,22 +731,40 @@
       return { ns, es };
     }
 
+    function sameTopology(ns, es) {
+      if (ns.length !== nodes.length || es.length !== links.length) return false;
+      for (let i = 0; i < ns.length; i++) {
+        if (!byId.has(ns[i].path)) return false;
+      }
+      let ordered = true;
+      for (let i = 0; i < es.length; i++) {
+        const e = es[i], l = links[i];
+        if (l.s.id !== e.source || l.t.id !== e.target || l.both !== Boolean(e.both)) { ordered = false; break; }
+      }
+      if (ordered) return true;
+      const linkKeys = new Set();
+      for (let i = 0; i < links.length; i++) {
+        const l = links[i];
+        linkKeys.add(l.s.id + '\u0000' + l.t.id + '\u0000' + (l.both ? 1 : 0));
+      }
+      if (linkKeys.size !== links.length) return false;
+      for (let i = 0; i < es.length; i++) {
+        const e = es[i];
+        if (!linkKeys.has(e.source + '\u0000' + e.target + '\u0000' + (e.both ? 1 : 0))) return false;
+      }
+      return true;
+    }
+
     function rebuild() {
       const { ns, es } = visible();
       const prev = byId;
-      const keepIds = new Set(ns.map((n) => n.path));
-      const neighbours = new Map();
-      for (const e of es) {
-        (neighbours.get(e.source) || neighbours.set(e.source, []).get(e.source)).push(e.target);
-        (neighbours.get(e.target) || neighbours.set(e.target, []).get(e.target)).push(e.source);
-      }
       const now = performance.now();
       const next = new Map();
       let fresh = 0;
       for (const rn of ns) {
         let n = prev.get(rn.path);
         if (!n) {
-          n = { id: rn.path, x: NaN, y: NaN, z: 0, vx: 0, vy: 0, vz: 0, fx: null, fy: null, fz: null, fade: 1, moveText: 0, born: now + fresh * 6, deg: 0 };
+          n = { id: rn.path, x: NaN, y: NaN, z: 0, vx: 0, vy: 0, vz: 0, fx: null, fy: null, fz: null, fade: 1, moveText: 0, born: now + fresh * 6, deg: 0, baseSize: 8 };
           fresh++;
         }
         n.title = rn.title; n.name = rn.name; n.type = rn.type; n.color = rn.color; n.summary = rn.summary; n.tags = rn.tags; n.path = rn.path;
@@ -752,19 +772,35 @@
         next.set(rn.path, n);
       }
       // new dots start next to a dot they link to, else on d3's spiral
-      let i = 0;
-      for (const n of next.values()) {
-        i++;
-        if (Number.isFinite(n.x)) continue;
-        const near = (neighbours.get(n.id) || []).map((id) => next.get(id)).filter((m) => m && Number.isFinite(m.x));
-        if (near.length) {
-          n.x = near.reduce((s, m) => s + m.x, 0) / near.length + (Math.random() - 0.5) * 40;
-          n.y = near.reduce((s, m) => s + m.y, 0) / near.length + (Math.random() - 0.5) * 40;
-          n.z = opts.display.d3 ? near.reduce((s, m) => s + m.z, 0) / near.length + (Math.random() - 0.5) * 40 : 0;
-        } else {
-          const r = 10 * Math.sqrt(0.5 + i), a = i * Math.PI * (3 - Math.sqrt(5));
-          n.x = r * Math.cos(a); n.y = r * Math.sin(a);
-          n.z = opts.display.d3 ? (Math.random() - 0.5) * opts.forces.distance * 0.5 : 0;
+      if (fresh) {
+        const neighbours = new Map();
+        for (const e of es) {
+          const s = next.get(e.source), t = next.get(e.target);
+          if (!s || !t) continue;
+          if (!Number.isFinite(s.x)) (neighbours.get(s.id) || neighbours.set(s.id, []).get(s.id)).push(t);
+          if (!Number.isFinite(t.x)) (neighbours.get(t.id) || neighbours.set(t.id, []).get(t.id)).push(s);
+        }
+        let i = 0;
+        for (const n of next.values()) {
+          i++;
+          if (Number.isFinite(n.x)) continue;
+          const nearList = neighbours.get(n.id);
+          let sx = 0, sy = 0, sz = 0, cnt = 0;
+          if (nearList) {
+            for (let j = 0; j < nearList.length; j++) {
+              const m = nearList[j];
+              if (Number.isFinite(m.x)) { sx += m.x; sy += m.y; sz += m.z; cnt++; }
+            }
+          }
+          if (cnt) {
+            n.x = sx / cnt + (Math.random() - 0.5) * 40;
+            n.y = sy / cnt + (Math.random() - 0.5) * 40;
+            n.z = opts.display.d3 ? sz / cnt + (Math.random() - 0.5) * 40 : 0;
+          } else {
+            const r = 10 * Math.sqrt(0.5 + i), a = i * Math.PI * (3 - Math.sqrt(5));
+            n.x = r * Math.cos(a); n.y = r * Math.sin(a);
+            n.z = opts.display.d3 ? (Math.random() - 0.5) * opts.forces.distance * 0.5 : 0;
+          }
         }
       }
       byId = next;
@@ -778,10 +814,12 @@
         links.push({ s, t, a: 1, both: Boolean(e.both) });
         s.deg++; t.deg++;
       }
-      for (const n of nodes) n.deg = Math.max(0, n.deg);
+      for (const n of nodes) {
+        n.deg = Math.max(0, n.deg);
+        n.baseSize = Math.max(8, Math.min(Math.sqrt(n.deg + 1) * 3, 30));
+      }
       if (hover && !byId.has(hover.id)) hover = null;
       if (dragNode && !byId.has(dragNode.id)) dragNode = null;
-      void keepIds;
       stat();
     }
 
@@ -796,6 +834,20 @@
       raw = g && Array.isArray(g.nodes) ? g : { brain: '', nodes: [], edges: [] };
       if (fresh) { byId = new Map(); nodes = []; links = []; hover = null; dragNode = null; timelapse = null; focusPath = ''; groupSig = ''; }
       if (adoptGroups(raw.groups) && ui) ui.controls.forEach((f) => f());
+      if (!fresh && nodes.length && !timelapse) {
+        const { ns, es } = visible();
+        if (sameTopology(ns, es)) {
+          for (let i = 0; i < ns.length; i++) {
+            const rn = ns[i], n = byId.get(rn.path);
+            n.title = rn.title; n.name = rn.name; n.type = rn.type; n.color = rn.color; n.summary = rn.summary; n.tags = rn.tags; n.path = rn.path;
+            n.tint = groupColor(rn);
+          }
+          stat();
+          paintEmpty();
+          if (state.open) document.dispatchEvent(new CustomEvent('zenith-wake'));
+          return;
+        }
+      }
       rebuild();
       if (fresh) {
         rot = null; spinX = spinY = 0;
@@ -814,6 +866,418 @@
     }
 
     /* ---------- the forces ---------- */
+    const THETA2 = 0.81; // Barnes-Hut theta = 0.9
+    const COLLIDE_D = 120, COLLIDE_D2 = 14400, INV_CELL = 1 / COLLIDE_D, BH_MAX_DEPTH = 24;
+    // Below this many nodes the exact pair loop is cheaper than building a tree or a hash grid every tick
+    // (measured at 500 nodes in 3D: 18 ms exact vs 36 ms with the tree, so the tree only earns its keep higher up).
+    const EXACT_MAX = 700;
+    let bhCap = 4096;
+    let qtX = new Float64Array(bhCap), qtY = new Float64Array(bhCap), qtZ = new Float64Array(bhCap);
+    let qtHalf = new Float64Array(bhCap);
+    let qtMx = new Float64Array(bhCap), qtMy = new Float64Array(bhCap), qtMz = new Float64Array(bhCap);
+    let qtMass = new Int32Array(bhCap), qtHead = new Int32Array(bhCap), qtChild = new Int32Array(bhCap * 8);
+    const bhStack = new Int32Array(512);
+    let nodeCap = 1024;
+    let qNext = new Int32Array(nodeCap);
+    let gridNext = new Int32Array(nodeCap), gxArr = new Int32Array(nodeCap), gyArr = new Int32Array(nodeCap), gzArr = new Int32Array(nodeCap);
+    let gridHead = new Int32Array(4096);
+
+    function ensureSpatialBufs(n) {
+      if (n <= nodeCap) return;
+      while (nodeCap < n) nodeCap *= 2;
+      qNext = new Int32Array(nodeCap);
+      gridNext = new Int32Array(nodeCap);
+      gxArr = new Int32Array(nodeCap);
+      gyArr = new Int32Array(nodeCap);
+      gzArr = new Int32Array(nodeCap);
+      let h = gridHead.length;
+      while (h < nodeCap * 4) h *= 2;
+      if (h > gridHead.length) gridHead = new Int32Array(h);
+    }
+
+    function growBh() {
+      const nextCap = bhCap * 2;
+      const growF = (a, len) => { const b = new Float64Array(len); b.set(a); return b; };
+      const growI = (a, len) => { const b = new Int32Array(len); b.set(a); return b; };
+      qtX = growF(qtX, nextCap); qtY = growF(qtY, nextCap); qtZ = growF(qtZ, nextCap);
+      qtHalf = growF(qtHalf, nextCap);
+      qtMx = growF(qtMx, nextCap); qtMy = growF(qtMy, nextCap); qtMz = growF(qtMz, nextCap);
+      qtMass = growI(qtMass, nextCap); qtHead = growI(qtHead, nextCap);
+      qtChild = growI(qtChild, nextCap * 8);
+      bhCap = nextCap;
+    }
+
+    function repel2(n, kAlpha) {
+      if (n <= EXACT_MAX) {
+        for (let i = 0; i < n; i++) {
+          const a = nodes[i];
+          for (let j = i + 1; j < n; j++) {
+            const b = nodes[j];
+            let x = b.x - a.x, y = b.y - a.y;
+            if (x === 0) x = jiggle();
+            if (y === 0) y = jiggle();
+            let d2 = x * x + y * y;
+            if (d2 < 900) d2 = Math.sqrt(900 * d2);
+            const w = kAlpha / d2;
+            a.vx += x * w; a.vy += y * w;
+            b.vx -= x * w; b.vy -= y * w;
+          }
+        }
+        return;
+      }
+      ensureSpatialBufs(n);
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (let i = 0; i < n; i++) {
+        const a = nodes[i];
+        if (a.x < minX) minX = a.x; if (a.x > maxX) maxX = a.x;
+        if (a.y < minY) minY = a.y; if (a.y > maxY) maxY = a.y;
+      }
+      const half = Math.max(maxX - minX, maxY - minY, 1) * 0.501;
+      let cellCount = 1;
+      qtX[0] = (minX + maxX) * 0.5; qtY[0] = (minY + maxY) * 0.5; qtHalf[0] = half;
+      qtMx[0] = 0; qtMy[0] = 0; qtMass[0] = 0; qtHead[0] = -1;
+
+      const alloc2 = (cx, cy, h) => {
+        if (cellCount >= bhCap) growBh();
+        const c = cellCount++;
+        qtX[c] = cx; qtY[c] = cy; qtHalf[c] = h;
+        qtMx[c] = 0; qtMy[c] = 0; qtMass[c] = 0; qtHead[c] = -1;
+        return c;
+      };
+
+      for (let i = 0; i < n; i++) {
+        const ax = nodes[i].x, ay = nodes[i].y;
+        let c = 0, depth = 0;
+        while (true) {
+          qtMx[c] += ax; qtMy[c] += ay; qtMass[c]++;
+          const head = qtHead[c];
+          if (head === -1) { qtHead[c] = i; qNext[i] = -1; break; }
+          if (head >= 0) {
+            const first = nodes[head];
+            if (depth >= BH_MAX_DEPTH || (Math.abs(first.x - ax) < 1e-6 && Math.abs(first.y - ay) < 1e-6)) {
+              qNext[i] = head; qtHead[c] = i; break;
+            }
+            const base = c * 4;
+            qtChild[base] = qtChild[base + 1] = qtChild[base + 2] = qtChild[base + 3] = -1;
+            qtHead[c] = -2;
+            const chHalf = qtHalf[c] * 0.5, cx = qtX[c], cy = qtY[c];
+            let cur = head;
+            while (cur !== -1) {
+              const nxt = qNext[cur], cn = nodes[cur];
+              const q = (cn.x >= cx ? 1 : 0) | (cn.y >= cy ? 2 : 0);
+              let ch = qtChild[base + q];
+              if (ch === -1) {
+                ch = alloc2(cx + (q & 1 ? chHalf : -chHalf), cy + (q & 2 ? chHalf : -chHalf), chHalf);
+                qtChild[base + q] = ch;
+              }
+              qtMx[ch] += cn.x; qtMy[ch] += cn.y; qtMass[ch]++;
+              qNext[cur] = qtHead[ch]; qtHead[ch] = cur;
+              cur = nxt;
+            }
+          }
+          const base = c * 4, cx = qtX[c], cy = qtY[c], chHalf = qtHalf[c] * 0.5;
+          const q = (ax >= cx ? 1 : 0) | (ay >= cy ? 2 : 0);
+          let ch = qtChild[base + q];
+          if (ch === -1) {
+            ch = alloc2(cx + (q & 1 ? chHalf : -chHalf), cy + (q & 2 ? chHalf : -chHalf), chHalf);
+            qtChild[base + q] = ch;
+          }
+          c = ch; depth++;
+        }
+      }
+
+      for (let c = 0; c < cellCount; c++) {
+        const m = qtMass[c];
+        if (m > 0) { qtMx[c] /= m; qtMy[c] /= m; }
+      }
+
+      for (let i = 0; i < n; i++) {
+        const a = nodes[i], ax = a.x, ay = a.y;
+        let sp = 0;
+        bhStack[sp++] = 0;
+        while (sp > 0) {
+          const c = bhStack[--sp];
+          const mass = qtMass[c];
+          if (!mass) continue;
+          const head = qtHead[c];
+          if (head === -2) {
+            const x = qtMx[c] - ax, y = qtMy[c] - ay;
+            const size = qtHalf[c] * 2;
+            let d2 = x * x + y * y;
+            if (size * size < THETA2 * d2) {
+              if (d2 < 900) d2 = Math.sqrt(900 * d2);
+              const w = mass * kAlpha / d2;
+              a.vx += x * w; a.vy += y * w;
+            } else {
+              const base = c * 4;
+              if (qtChild[base] >= 0) bhStack[sp++] = qtChild[base];
+              if (qtChild[base + 1] >= 0) bhStack[sp++] = qtChild[base + 1];
+              if (qtChild[base + 2] >= 0) bhStack[sp++] = qtChild[base + 2];
+              if (qtChild[base + 3] >= 0) bhStack[sp++] = qtChild[base + 3];
+            }
+          } else {
+            for (let j = head; j !== -1; j = qNext[j]) {
+              if (j === i) continue;
+              const b = nodes[j];
+              let x = b.x - ax, y = b.y - ay;
+              if (x === 0) x = jiggle();
+              if (y === 0) y = jiggle();
+              let d2 = x * x + y * y;
+              if (d2 < 900) d2 = Math.sqrt(900 * d2);
+              const w = kAlpha / d2;
+              a.vx += x * w; a.vy += y * w;
+            }
+          }
+        }
+      }
+    }
+
+    function collide2(n) {
+      if (n <= EXACT_MAX) {
+        for (let i = 0; i < n; i++) {
+          const a = nodes[i], xi = a.x + a.vx, yi = a.y + a.vy;
+          for (let j = i + 1; j < n; j++) {
+            const b = nodes[j];
+            let x = xi - b.x - b.vx, y = yi - b.y - b.vy;
+            let l = x * x + y * y;
+            if (l >= COLLIDE_D2) continue;
+            if (x === 0) { x = jiggle(); l += x * x; }
+            if (y === 0) { y = jiggle(); l += y * y; }
+            l = Math.sqrt(l);
+            l = (COLLIDE_D - l) / l * 0.5;
+            x *= l; y *= l;
+            a.vx += x * 0.5; a.vy += y * 0.5;
+            b.vx -= x * 0.5; b.vy -= y * 0.5;
+          }
+        }
+        return;
+      }
+      ensureSpatialBufs(n);
+      const mask = gridHead.length - 1;
+      gridHead.fill(-1);
+      for (let i = n - 1; i >= 0; i--) {
+        const a = nodes[i];
+        const gx = Math.floor((a.x + a.vx) * INV_CELL), gy = Math.floor((a.y + a.vy) * INV_CELL);
+        gxArr[i] = gx; gyArr[i] = gy;
+        const h = (Math.imul(gx, 73856093) ^ Math.imul(gy, 19349663)) & mask;
+        gridNext[i] = gridHead[h];
+        gridHead[h] = i;
+      }
+      for (let i = 0; i < n; i++) {
+        const a = nodes[i], xi = a.x + a.vx, yi = a.y + a.vy;
+        const gxi = gxArr[i], gyi = gyArr[i];
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = gxi + dx;
+          for (let dy = -1; dy <= 1; dy++) {
+            const ny = gyi + dy;
+            const h = (Math.imul(nx, 73856093) ^ Math.imul(ny, 19349663)) & mask;
+            for (let j = gridHead[h]; j !== -1; j = gridNext[j]) {
+              if (j <= i || gxArr[j] !== nx || gyArr[j] !== ny) continue;
+              const b = nodes[j];
+              let x = xi - b.x - b.vx, y = yi - b.y - b.vy;
+              let l = x * x + y * y;
+              if (l >= COLLIDE_D2) continue;
+              if (x === 0) { x = jiggle(); l += x * x; }
+              if (y === 0) { y = jiggle(); l += y * y; }
+              l = Math.sqrt(l);
+              l = (COLLIDE_D - l) / l * 0.5;
+              x *= l; y *= l;
+              a.vx += x * 0.5; a.vy += y * 0.5;
+              b.vx -= x * 0.5; b.vy -= y * 0.5;
+            }
+          }
+        }
+      }
+    }
+
+    function repel3(n, kAlpha) {
+      if (n <= EXACT_MAX) {
+        for (let i = 0; i < n; i++) {
+          const a = nodes[i];
+          for (let j = i + 1; j < n; j++) {
+            const b = nodes[j];
+            let x = b.x - a.x, y = b.y - a.y, z = b.z - a.z;
+            if (x === 0) x = jiggle();
+            if (y === 0) y = jiggle();
+            if (z === 0) z = jiggle();
+            let d2 = x * x + y * y + z * z;
+            if (d2 < 900) d2 = Math.sqrt(900 * d2);
+            const w = kAlpha / d2;
+            a.vx += x * w; a.vy += y * w; a.vz += z * w;
+            b.vx -= x * w; b.vy -= y * w; b.vz -= z * w;
+          }
+        }
+        return;
+      }
+      ensureSpatialBufs(n);
+      let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      for (let i = 0; i < n; i++) {
+        const a = nodes[i];
+        if (a.x < minX) minX = a.x; if (a.x > maxX) maxX = a.x;
+        if (a.y < minY) minY = a.y; if (a.y > maxY) maxY = a.y;
+        if (a.z < minZ) minZ = a.z; if (a.z > maxZ) maxZ = a.z;
+      }
+      const half = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 1) * 0.501;
+      let cellCount = 1;
+      qtX[0] = (minX + maxX) * 0.5; qtY[0] = (minY + maxY) * 0.5; qtZ[0] = (minZ + maxZ) * 0.5; qtHalf[0] = half;
+      qtMx[0] = 0; qtMy[0] = 0; qtMz[0] = 0; qtMass[0] = 0; qtHead[0] = -1;
+
+      const alloc3 = (cx, cy, cz, h) => {
+        if (cellCount >= bhCap) growBh();
+        const c = cellCount++;
+        qtX[c] = cx; qtY[c] = cy; qtZ[c] = cz; qtHalf[c] = h;
+        qtMx[c] = 0; qtMy[c] = 0; qtMz[c] = 0; qtMass[c] = 0; qtHead[c] = -1;
+        return c;
+      };
+
+      for (let i = 0; i < n; i++) {
+        const a = nodes[i], ax = a.x, ay = a.y, az = a.z;
+        let c = 0, depth = 0;
+        while (true) {
+          qtMx[c] += ax; qtMy[c] += ay; qtMz[c] += az; qtMass[c]++;
+          const head = qtHead[c];
+          if (head === -1) { qtHead[c] = i; qNext[i] = -1; break; }
+          if (head >= 0) {
+            const first = nodes[head];
+            if (depth >= BH_MAX_DEPTH || (Math.abs(first.x - ax) < 1e-6 && Math.abs(first.y - ay) < 1e-6 && Math.abs(first.z - az) < 1e-6)) {
+              qNext[i] = head; qtHead[c] = i; break;
+            }
+            const base = c * 8;
+            for (let k = 0; k < 8; k++) qtChild[base + k] = -1;
+            qtHead[c] = -2;
+            const chHalf = qtHalf[c] * 0.5, cx = qtX[c], cy = qtY[c], cz = qtZ[c];
+            let cur = head;
+            while (cur !== -1) {
+              const nxt = qNext[cur], cn = nodes[cur];
+              const q = (cn.x >= cx ? 1 : 0) | (cn.y >= cy ? 2 : 0) | (cn.z >= cz ? 4 : 0);
+              let ch = qtChild[base + q];
+              if (ch === -1) {
+                ch = alloc3(cx + (q & 1 ? chHalf : -chHalf), cy + (q & 2 ? chHalf : -chHalf), cz + (q & 4 ? chHalf : -chHalf), chHalf);
+                qtChild[base + q] = ch;
+              }
+              qtMx[ch] += cn.x; qtMy[ch] += cn.y; qtMz[ch] += cn.z; qtMass[ch]++;
+              qNext[cur] = qtHead[ch]; qtHead[ch] = cur;
+              cur = nxt;
+            }
+          }
+          const base = c * 8, cx = qtX[c], cy = qtY[c], cz = qtZ[c], chHalf = qtHalf[c] * 0.5;
+          const q = (ax >= cx ? 1 : 0) | (ay >= cy ? 2 : 0) | (az >= cz ? 4 : 0);
+          let ch = qtChild[base + q];
+          if (ch === -1) {
+            ch = alloc3(cx + (q & 1 ? chHalf : -chHalf), cy + (q & 2 ? chHalf : -chHalf), cz + (q & 4 ? chHalf : -chHalf), chHalf);
+            qtChild[base + q] = ch;
+          }
+          c = ch; depth++;
+        }
+      }
+
+      for (let c = 0; c < cellCount; c++) {
+        const m = qtMass[c];
+        if (m > 0) { qtMx[c] /= m; qtMy[c] /= m; qtMz[c] /= m; }
+      }
+
+      for (let i = 0; i < n; i++) {
+        const a = nodes[i], ax = a.x, ay = a.y, az = a.z;
+        let sp = 0;
+        bhStack[sp++] = 0;
+        while (sp > 0) {
+          const c = bhStack[--sp];
+          const mass = qtMass[c];
+          if (!mass) continue;
+          const head = qtHead[c];
+          if (head === -2) {
+            const x = qtMx[c] - ax, y = qtMy[c] - ay, z = qtMz[c] - az;
+            const size = qtHalf[c] * 2;
+            let d2 = x * x + y * y + z * z;
+            if (size * size < THETA2 * d2) {
+              if (d2 < 900) d2 = Math.sqrt(900 * d2);
+              const w = mass * kAlpha / d2;
+              a.vx += x * w; a.vy += y * w; a.vz += z * w;
+            } else {
+              const base = c * 8;
+              for (let k = 0; k < 8; k++) if (qtChild[base + k] >= 0) bhStack[sp++] = qtChild[base + k];
+            }
+          } else {
+            for (let j = head; j !== -1; j = qNext[j]) {
+              if (j === i) continue;
+              const b = nodes[j];
+              let x = b.x - ax, y = b.y - ay, z = b.z - az;
+              if (x === 0) x = jiggle();
+              if (y === 0) y = jiggle();
+              if (z === 0) z = jiggle();
+              let d2 = x * x + y * y + z * z;
+              if (d2 < 900) d2 = Math.sqrt(900 * d2);
+              const w = kAlpha / d2;
+              a.vx += x * w; a.vy += y * w; a.vz += z * w;
+            }
+          }
+        }
+      }
+    }
+
+    function collide3(n) {
+      if (n <= EXACT_MAX) {
+        for (let i = 0; i < n; i++) {
+          const a = nodes[i], xi = a.x + a.vx, yi = a.y + a.vy, zi = a.z + a.vz;
+          for (let j = i + 1; j < n; j++) {
+            const b = nodes[j];
+            let x = xi - b.x - b.vx, y = yi - b.y - b.vy, z = zi - b.z - b.vz;
+            let l = x * x + y * y + z * z;
+            if (l >= COLLIDE_D2) continue;
+            if (x === 0) { x = jiggle(); l += x * x; }
+            if (y === 0) { y = jiggle(); l += y * y; }
+            if (z === 0) { z = jiggle(); l += z * z; }
+            l = Math.sqrt(l);
+            l = (COLLIDE_D - l) / l * 0.5;
+            x *= l; y *= l; z *= l;
+            a.vx += x * 0.5; a.vy += y * 0.5; a.vz += z * 0.5;
+            b.vx -= x * 0.5; b.vy -= y * 0.5; b.vz -= z * 0.5;
+          }
+        }
+        return;
+      }
+      ensureSpatialBufs(n);
+      const mask = gridHead.length - 1;
+      gridHead.fill(-1);
+      for (let i = n - 1; i >= 0; i--) {
+        const a = nodes[i];
+        const gx = Math.floor((a.x + a.vx) * INV_CELL), gy = Math.floor((a.y + a.vy) * INV_CELL), gz = Math.floor((a.z + a.vz) * INV_CELL);
+        gxArr[i] = gx; gyArr[i] = gy; gzArr[i] = gz;
+        const h = (Math.imul(gx, 73856093) ^ Math.imul(gy, 19349663) ^ Math.imul(gz, 83492791)) & mask;
+        gridNext[i] = gridHead[h];
+        gridHead[h] = i;
+      }
+      for (let i = 0; i < n; i++) {
+        const a = nodes[i], xi = a.x + a.vx, yi = a.y + a.vy, zi = a.z + a.vz;
+        const gxi = gxArr[i], gyi = gyArr[i], gzi = gzArr[i];
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = gxi + dx;
+          for (let dy = -1; dy <= 1; dy++) {
+            const ny = gyi + dy;
+            for (let dz = -1; dz <= 1; dz++) {
+              const nz = gzi + dz;
+              const h = (Math.imul(nx, 73856093) ^ Math.imul(ny, 19349663) ^ Math.imul(nz, 83492791)) & mask;
+              for (let j = gridHead[h]; j !== -1; j = gridNext[j]) {
+                if (j <= i || gxArr[j] !== nx || gyArr[j] !== ny || gzArr[j] !== nz) continue;
+                const b = nodes[j];
+                let x = xi - b.x - b.vx, y = yi - b.y - b.vy, z = zi - b.z - b.vz;
+                let l = x * x + y * y + z * z;
+                if (l >= COLLIDE_D2) continue;
+                if (x === 0) { x = jiggle(); l += x * x; }
+                if (y === 0) { y = jiggle(); l += y * y; }
+                if (z === 0) { z = jiggle(); l += z * z; }
+                l = Math.sqrt(l);
+                l = (COLLIDE_D - l) / l * 0.5;
+                x *= l; y *= l; z *= l;
+                a.vx += x * 0.5; a.vy += y * 0.5; a.vz += z * 0.5;
+                b.vx -= x * 0.5; b.vy -= y * 0.5; b.vz -= z * 0.5;
+              }
+            }
+          }
+        }
+      }
+    }
+
     function jiggle() { return (Math.random() - 0.5) * 1e-6; }
     function tick() { if (opts.display.d3) tick3(); else tick2(); }
     function tick2() {
@@ -829,53 +1293,20 @@
         a.vx += (0 - a.x) * centre * alpha;
         a.vy += (0 - a.y) * centre * alpha;
       }
-      if (links.length) {                         // links (forceLink)
-        const count = new Map();
-        for (const l of links) { count.set(l.s, (count.get(l.s) || 0) + 1); count.set(l.t, (count.get(l.t) || 0) + 1); }
-        for (const l of links) {
-          const s = l.s, t = l.t;
-          let x = t.x + t.vx - s.x - s.vx || jiggle();
-          let y = t.y + t.vy - s.y - s.vy || jiggle();
-          let d = Math.sqrt(x * x + y * y);
-          const cs = count.get(s), ct = count.get(t);
-          d = (d - distance) / d * alpha * linkK / Math.min(cs, ct);
-          x *= d; y *= d;
-          const b = cs / (cs + ct);
-          t.vx -= x * b; t.vy -= y * b;
-          s.vx += x * (1 - b); s.vy += y * (1 - b);
-        }
+      for (let i = 0; i < links.length; i++) {   // links (forceLink)
+        const l = links[i], s = l.s, t = l.t;
+        let x = t.x + t.vx - s.x - s.vx || jiggle();
+        let y = t.y + t.vy - s.y - s.vy || jiggle();
+        let d = Math.sqrt(x * x + y * y);
+        const cs = s.deg, ct = t.deg;
+        d = (d - distance) / d * alpha * linkK / Math.min(cs, ct);
+        x *= d; y *= d;
+        const b = cs / (cs + ct);
+        t.vx -= x * b; t.vy -= y * b;
+        s.vx += x * (1 - b); s.vy += y * (1 - b);
       }
-      for (let i = 0; i < n; i++) {               // repulsion (forceManyBody), exact instead of Barnes-Hut
-        const a = nodes[i];
-        for (let j = i + 1; j < n; j++) {
-          const b = nodes[j];
-          let x = b.x - a.x, y = b.y - a.y;
-          if (x === 0) x = jiggle();
-          if (y === 0) y = jiggle();
-          let d2 = x * x + y * y;
-          if (d2 < 900) d2 = Math.sqrt(900 * d2);
-          const w = repel * alpha / d2;
-          a.vx += x * w; a.vy += y * w;
-          b.vx -= x * w; b.vy -= y * w;
-        }
-      }
-      for (let i = 0; i < n; i++) {               // collision (forceCollide, radius 60, strength 0.5)
-        const a = nodes[i];
-        const xi = a.x + a.vx, yi = a.y + a.vy;
-        for (let j = i + 1; j < n; j++) {
-          const b = nodes[j];
-          let x = xi - b.x - b.vx, y = yi - b.y - b.vy;
-          let l = x * x + y * y;
-          if (l >= 14400) continue;
-          if (x === 0) { x = jiggle(); l += x * x; }
-          if (y === 0) { y = jiggle(); l += y * y; }
-          l = Math.sqrt(l);
-          l = (120 - l) / l * 0.5;
-          x *= l; y *= l;
-          a.vx += x * 0.5; a.vy += y * 0.5;
-          b.vx -= x * 0.5; b.vy -= y * 0.5;
-        }
-      }
+      repel2(n, repel * alpha);
+      collide2(n);
       for (let i = 0; i < n; i++) {               // move, with velocity decay
         const a = nodes[i];
         if (a.fx == null) { a.vx *= VEL_DECAY; a.x += a.vx; } else { a.x = a.fx; a.vx = 0; }
@@ -911,39 +1342,8 @@
         t.vx -= x * b; t.vy -= y * b; t.vz -= z * b;
         s.vx += x * (1 - b); s.vy += y * (1 - b); s.vz += z * (1 - b);
       }
-      for (let i = 0; i < n; i++) {
-        const a = nodes[i];
-        for (let j = i + 1; j < n; j++) {
-          const b = nodes[j];
-          let x = b.x - a.x, y = b.y - a.y, z = b.z - a.z;
-          if (x === 0) x = jiggle();
-          if (y === 0) y = jiggle();
-          if (z === 0) z = jiggle();
-          let d2 = x * x + y * y + z * z;
-          if (d2 < 900) d2 = Math.sqrt(900 * d2);
-          const w = repel * alpha / d2;
-          a.vx += x * w; a.vy += y * w; a.vz += z * w;
-          b.vx -= x * w; b.vy -= y * w; b.vz -= z * w;
-        }
-      }
-      for (let i = 0; i < n; i++) {
-        const a = nodes[i];
-        const xi = a.x + a.vx, yi = a.y + a.vy, zi = a.z + a.vz;
-        for (let j = i + 1; j < n; j++) {
-          const b = nodes[j];
-          let x = xi - b.x - b.vx, y = yi - b.y - b.vy, z = zi - b.z - b.vz;
-          let l = x * x + y * y + z * z;
-          if (l >= 14400) continue;
-          if (x === 0) { x = jiggle(); l += x * x; }
-          if (y === 0) { y = jiggle(); l += y * y; }
-          if (z === 0) { z = jiggle(); l += z * z; }
-          l = Math.sqrt(l);
-          l = (120 - l) / l * 0.5;
-          x *= l; y *= l; z *= l;
-          a.vx += x * 0.5; a.vy += y * 0.5; a.vz += z * 0.5;
-          b.vx -= x * 0.5; b.vy -= y * 0.5; b.vz -= z * 0.5;
-        }
-      }
+      repel3(n, repel * alpha);
+      collide3(n);
       for (let i = 0; i < n; i++) {
         const a = nodes[i];
         if (a.fx == null) { a.vx *= VEL_DECAY; a.x += a.vx; } else { a.x = a.fx; a.vx = 0; }
@@ -1055,15 +1455,9 @@
       }
     }
 
-    // a colour with an alpha, as a string made once (not once per dot per frame)
-    function rgbaQ(col, a) {
-      const q = Math.max(0, Math.min(32, Math.round(a * 32)));
-      const cache = col.q || (col.q = []);
-      return cache[q] || (cache[q] = 'rgba(' + col[0] + ',' + col[1] + ',' + col[2] + ',' + (q / 32).toFixed(3) + ')');
-    }
-
-    let order = [], depthArr = new Float32Array(512), fontPx = 0;
+    let order = [], depthArr = new Float32Array(512), fontPx = 0, cvW = 0, cvH = 0, lastCtx = null;
     const byDepth = (a, b) => depthArr[b] - depthArr[a];
+    const linkBuckets = new Map(), dotBuckets = new Map();
 
     // The picture in space. Every dot is projected, then the lines and dots are drawn from the far to the near,
     // the far ones smaller and dimmer. Nothing is allocated per dot per frame.
@@ -1113,9 +1507,12 @@
 
       // what is lit and what is dimmed
       const hl = dragNode || hover;
-      const near = new Set();
-      if (hl) { near.add(hl); for (let i = 0; i < m; i++) { const l = links[i]; if (l.s === hl) near.add(l.t); else if (l.t === hl) near.add(l.s); } }
-      for (let i = 0; i < n; i++) { const a = nodes[i]; a.fade += (((!hl || near.has(a)) ? 1 : DIM) - a.fade) * ease; }
+      if (hl) {
+        nearSet.clear();
+        nearSet.add(hl);
+        for (let i = 0; i < m; i++) { const l = links[i]; if (l.s === hl) nearSet.add(l.t); else if (l.t === hl) nearSet.add(l.s); }
+      }
+      for (let i = 0; i < n; i++) { const a = nodes[i]; a.fade += (((!hl || nearSet.has(a)) ? 1 : DIM) - a.fade) * ease; }
       for (let i = 0; i < m; i++) { const l = links[i]; const inc = hl && (l.s === hl || l.t === hl); l.a += (((!hl || inc) ? 1 : DIM) - l.a) * ease; }
 
       // far to near; only sorted again when something moved
@@ -1215,7 +1612,6 @@
         drawn++;
       }
       c.setTransform(1, 0, 0, 1, 0, 0);
-      void env;
     }
 
     // a dot being dragged stays where the pointer holds it, at its own depth
@@ -1306,8 +1702,12 @@
 
       animating = alpha > ALPHA_MIN || camGoal !== null || timelapse !== null || dragNode !== null || panning !== null || mix3 > 0 || Math.abs(scale / targetScale - 1) >= 0.01;
       const c = ctx;
+      const cw = env.cv.width, ch = env.cv.height;
+      if (cw !== cvW || ch !== cvH || c !== lastCtx || (fontPx && c.font === '10px sans-serif')) {
+        cvW = cw; cvH = ch; lastCtx = c; fontPx = 0;
+      }
       c.setTransform(1, 0, 0, 1, 0, 0);
-      c.clearRect(0, 0, env.cv.width, env.cv.height);
+      c.clearRect(0, 0, cw, ch);
       if (!nodes.length) { animating = false; return; }
       if (in3d()) { draw3d(c, env, dt, ease); return; }
       const D = view.DPR;
@@ -1317,69 +1717,128 @@
       const x0 = (-view.CX - panX) / scale - margin, x1 = (view.W - view.CX - panX) / scale + margin;
       const y0 = (-view.CY - panY) / scale - margin, y1 = (view.H - view.CY - panY) / scale + margin;
       const hl = dragNode || hover;
-      const near = new Set();
-      if (hl) { near.add(hl); for (const l of links) { if (l.s === hl) near.add(l.t); else if (l.t === hl) near.add(l.s); } }
+      if (hl) {
+        nearSet.clear();
+        nearSet.add(hl);
+        for (let i = 0; i < links.length; i++) { const l = links[i]; if (l.s === hl) nearSet.add(l.t); else if (l.t === hl) nearSet.add(l.s); }
+      }
       const now = performance.now();
       const lineW = opts.display.linkSize / scale;
       const arrowA = clamp((scale - 0.3) * 2, 0, 1);
+      const showArrows = opts.display.arrows && arrowA > 0.01 && lineW > 0;
+      const PI2 = Math.PI * 2;
 
-      // lines
+      // update node fades/radii once and bucket visible dots
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        n.fade += (((!hl || nearSet.has(n)) ? 1 : DIM) - n.fade) * ease;
+        const r = sizeOf(n) * nodeScale * grow(n, now);
+        n.r = r;
+        if (n === hl || n.x < x0 - r || n.x > x1 + r || n.y < y0 - r || n.y > y1 + r || r <= 0.01) continue;
+        let col, a = n.fade;
+        if (n.path === focusPath && n.type === 'note') col = C.accent;
+        else if (n.type === 'unresolved') { col = C.faint; a *= 0.5; }
+        else col = n.tint || C.node;
+        const style = rgbaQ(col, a);
+        let b = dotBuckets.get(style);
+        if (!b) { b = { d: [], len: 0 }; dotBuckets.set(style, b); }
+        const idx = b.len; b.d[idx] = n.x; b.d[idx + 1] = n.y; b.d[idx + 2] = r; b.len = idx + 3;
+      }
+
+      // lines (batched by strokeStyle; incident accent links drawn on top)
       c.lineCap = 'butt';
-      for (const l of links) {
-        const s = l.s, t = l.t;
+      c.lineWidth = lineW;
+      let hasIncident = false;
+      for (let i = 0; i < links.length; i++) {
+        const l = links[i], s = l.s, t = l.t;
         const incident = hl && (s === hl || t === hl);
         l.a += (((!hl || incident) ? 1 : DIM) - l.a) * ease;
         if ((s.x < x0 && t.x < x0) || (s.x > x1 && t.x > x1) || (s.y < y0 && t.y < y0) || (s.y > y1 && t.y > y1)) continue;
         const dx = t.x - s.x, dy = t.y - s.y, d = Math.sqrt(dx * dx + dy * dy);
-        const rs = sizeOf(s) * nodeScale * grow(s, now), rt = sizeOf(t) * nodeScale * grow(t, now);
+        const rs = s.r, rt = t.r;
         if (d <= rs + rt + 0.5) continue;
-        const col = incident ? C.accent : C.line;
-        c.strokeStyle = rgba(col, l.a * Math.min(s.fade, t.fade));
-        c.lineWidth = lineW;
+        const sx = s.x + dx * rs / d, sy = s.y + dy * rs / d;
+        const tx = t.x - dx * rt / d, ty = t.y - dy * rt / d;
+        if (incident) {
+          hasIncident = true;
+        } else {
+          const style = rgbaQ(C.line, l.a * (s.fade < t.fade ? s.fade : t.fade));
+          let b = linkBuckets.get(style);
+          if (!b) { b = { d: [], len: 0 }; linkBuckets.set(style, b); }
+          const idx = b.len; b.d[idx] = sx; b.d[idx + 1] = sy; b.d[idx + 2] = tx; b.d[idx + 3] = ty; b.len = idx + 4;
+        }
+        if (showArrows && d > lineW) {
+          const k = 2 * Math.sqrt(opts.display.linkSize) / scale, invD = 1 / d, tip = rt + 1;
+          const ca = dx * invD, sa = dy * invD;
+          const ax = t.x - dx * tip * invD, ay = t.y - dy * tip * invD;
+          c.fillStyle = rgbaQ(C.text, 0.5 * arrowA * l.a);
+          c.beginPath();
+          c.moveTo(ax, ay);
+          c.lineTo(ax + (-4 * ca + 2 * sa) * k, ay + (-4 * sa - 2 * ca) * k);
+          c.lineTo(ax + (-3 * ca) * k, ay + (-3 * sa) * k);
+          c.lineTo(ax + (-4 * ca - 2 * sa) * k, ay + (-4 * sa + 2 * ca) * k);
+          c.closePath();
+          c.fill();
+        }
+      }
+      for (const [style, b] of linkBuckets) {
+        if (!b.len) continue;
+        c.strokeStyle = style;
         c.beginPath();
-        c.moveTo(s.x + dx * rs / d, s.y + dy * rs / d);
-        c.lineTo(t.x - dx * rt / d, t.y - dy * rt / d);
+        const d = b.d, len = b.len;
+        for (let i = 0; i < len; i += 4) { c.moveTo(d[i], d[i + 1]); c.lineTo(d[i + 2], d[i + 3]); }
         c.stroke();
-        if (opts.display.arrows && arrowA > 0.01 && d > lineW) {
-          const k = 2 * Math.sqrt(opts.display.linkSize) / scale, ang = Math.atan2(dy, dx), tip = rt + 1;
-          const ax = t.x - dx * tip / d, ay = t.y - dy * tip / d;
-          const ca = Math.cos(ang), sa = Math.sin(ang);
-          const P = (px, py) => [ax + (px * ca - py * sa) * k, ay + (px * sa + py * ca) * k];
-          const p0 = P(0, 0), p1 = P(-4, -2), p2 = P(-3, 0), p3 = P(-4, 2);
-          c.fillStyle = rgba(C.text, 0.5 * arrowA * l.a);
-          c.beginPath(); c.moveTo(p0[0], p0[1]); c.lineTo(p1[0], p1[1]); c.lineTo(p2[0], p2[1]); c.lineTo(p3[0], p3[1]); c.closePath(); c.fill();
+        b.len = 0;
+      }
+      if (hasIncident) {
+        for (let i = 0; i < links.length; i++) {
+          const l = links[i], s = l.s, t = l.t;
+          if (s !== hl && t !== hl) continue;
+          if ((s.x < x0 && t.x < x0) || (s.x > x1 && t.x > x1) || (s.y < y0 && t.y < y0) || (s.y > y1 && t.y > y1)) continue;
+          const dx = t.x - s.x, dy = t.y - s.y, d = Math.sqrt(dx * dx + dy * dy);
+          const rs = s.r, rt = t.r;
+          if (d <= rs + rt + 0.5) continue;
+          c.strokeStyle = rgbaQ(C.accent, l.a * (s.fade < t.fade ? s.fade : t.fade));
+          c.beginPath();
+          c.moveTo(s.x + dx * rs / d, s.y + dy * rs / d);
+          c.lineTo(t.x - dx * rt / d, t.y - dy * rt / d);
+          c.stroke();
         }
       }
 
       // dots
-      for (const n of nodes) {
-        const related = near.has(n);
-        n.fade += (((!hl || related) ? 1 : DIM) - n.fade) * ease;
-        const r = sizeOf(n) * nodeScale * grow(n, now);
-        n.r = r;
-        if (n.x < x0 - r || n.x > x1 + r || n.y < y0 - r || n.y > y1 + r || r <= 0.01) continue;
-        let col, a = n.fade;
-        if (n === hl) col = C.accent;
-        else if (n.path === focusPath && n.type === 'note') col = C.accent;
-        else if (n.type === 'unresolved') { col = C.faint; a *= 0.5; }
-        else col = n.tint || C.node;
-        c.fillStyle = rgba(col, a);
-        c.beginPath(); c.arc(n.x, n.y, r, 0, Math.PI * 2); c.fill();
+      for (const [style, b] of dotBuckets) {
+        if (!b.len) continue;
+        c.fillStyle = style;
+        c.beginPath();
+        const d = b.d, len = b.len;
+        for (let i = 0; i < len; i += 3) {
+          const x = d[i], y = d[i + 1], r = d[i + 2];
+          c.moveTo(x + r, y);
+          c.arc(x, y, r, 0, PI2);
+        }
+        c.fill();
+        b.len = 0;
       }
 
-      // the ring of the hovered dot
-      if (hl && hl.r > 0) {
+      // the hovered dot and its ring
+      if (hl && hl.r > 0.01) {
+        if (hl.x >= x0 - hl.r && hl.x <= x1 + hl.r && hl.y >= y0 - hl.r && hl.y <= y1 + hl.r) {
+          c.fillStyle = rgbaQ(C.accent, hl.fade);
+          c.beginPath(); c.arc(hl.x, hl.y, hl.r, 0, PI2); c.fill();
+        }
         const ring = Math.max(1, 1 / scale / nodeScale);
-        c.strokeStyle = rgba(C.accent, 1);
+        c.strokeStyle = rgbaQ(C.accent, 1);
         c.lineWidth = ring * nodeScale;
-        c.beginPath(); c.arc(hl.x, hl.y, (sizeOf(hl) + ring / 2) * nodeScale * grow(hl, now), 0, Math.PI * 2); c.stroke();
+        c.beginPath(); c.arc(hl.x, hl.y, (sizeOf(hl) + ring / 2) * nodeScale * grow(hl, now), 0, PI2); c.stroke();
       }
 
       // labels
       const textAlpha = clamp(Math.log2(scale) + 1 - opts.display.textFade, 0, 1);
       c.textAlign = 'center';
       c.textBaseline = 'top';
-      for (const n of nodes) {
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
         const isHl = n === hl;
         let v = n.fade * textAlpha;
         if (isHl) v = 1;
@@ -1388,8 +1847,9 @@
         if (n.x < x0 - 300 || n.x > x1 + 300 || n.y < y0 - 40 || n.y > y1 + 200) continue;
         const size = sizeOf(n);
         const fs = (14 + size / 4) * nodeScale * (isHl && scale < 1 ? 1 / nodeScale / scale : 1);
-        c.font = '400 ' + fs.toFixed(2) + 'px ' + FONT;
-        c.fillStyle = rgba(C.text, v * (n.type === 'unresolved' ? 0.6 : 1));
+        const px = Math.round(fs * 4) / 4;
+        if (px !== fontPx) { c.font = '400 ' + px + 'px ' + FONT; fontPx = px; }
+        c.fillStyle = rgbaQ(C.text, v * (n.type === 'unresolved' ? 0.6 : 1));
         const title = n.title.length > 38 ? n.title.slice(0, 37) + '…' : n.title;
         c.fillText(title, n.x, n.y + (size + 5) * nodeScale + n.moveText / scale);
       }
@@ -1401,7 +1861,8 @@
       const t = (now - n.born) / 520;
       if (t >= 1) return 1;
       if (t <= 0) return 0;
-      return 1 - Math.pow(1 - t, 3);
+      const u = 1 - t;
+      return 1 - u * u * u;
     }
 
     /* ---------- the pointer ---------- */

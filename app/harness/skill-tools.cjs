@@ -14,21 +14,20 @@ const S = {
 
 const SKILL_GET = {
   name: 'skill_get',
-  description: 'List the skills (reusable know-how an agent works by, one line each) or, with an id, read one in full. Read the skill-creator skill before you make one, and look at the list first so that you extend a skill instead of duplicating it.',
-  parameters: S.obj({ id: S.str('A skill id from the list. Leave it out for the list.') }),
+  description: 'List skills (one line each) or read one by id. Check the list before creating to avoid duplicates; read skill-creator first.',
+  parameters: S.obj({ id: S.str('Skill id; omit for list.') }),
 };
 
 const SKILL_SAVE = {
   name: 'skill_save',
-  description: 'Save a skill of your own so every agent can use it: the lead sees it in its list, a manager gets it with skills: ["<id>"], any agent reads it with skill_get. Only when the user asked for a skill to be made or changed; the skill-creator skill has the method. ' +
-    'Keep it compact: the body is read before every job that uses it, so it holds only what changes an agent\'s decisions. An existing id is replaced only with replace: true.',
+  description: 'Save a custom skill for all agents (only when user asks; see skill-creator). Keep body short since every using agent loads it. Needs replace: true to overwrite.',
   parameters: S.obj({
-    id: S.str('Lowercase kebab-case, at most 40 characters, e.g. "release-notes".'),
-    title: S.str('A short name, at most 60 characters.'),
-    use: S.str('One sentence, at most 220 characters: when to use it and for what. The lead and the managers choose skills by this line alone, so it names the trigger and what it covers, not the steps.'),
-    body: S.str('The instructions as short imperative lines: the non-obvious, the order that matters, numbers, checks and traps. Usually 15 to 40 lines, under 4000 characters; 8000 is the limit.'),
-    sources: S.str('Optional: where the know-how comes from, with the licence if it was taken from a project.'),
-    replace: S.bool('true to replace a skill that already has this id (read it with skill_get first).'),
+    id: S.str('Lowercase kebab-case (<=40 chars), e.g. "release-notes".'),
+    title: S.str('Short title (<=60 chars).'),
+    use: S.str('One sentence (<=220 chars): trigger and scope (used to select skills).'),
+    body: S.str('Short imperative rules, numbers, checks, traps (15-40 lines, <4000 chars; max 8000).'),
+    sources: S.str('Optional origin/licence.'),
+    replace: S.bool('true to overwrite existing id (read first).'),
   }, ['id', 'title', 'use', 'body']),
 };
 

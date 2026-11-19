@@ -11,7 +11,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const YAML = require('yaml');
+let YAML = null;
 
 const LIMITS = { files: 400, text: 256 * 1024, depth: 4, json: 256 * 1024 };
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
@@ -52,7 +52,7 @@ function parseMarkdown(text) {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(String(text));
   if (!m) return { head: {}, body: String(text).trim() };
   let head = {};
-  try { const doc = YAML.parse(m[1]); if (isObject(doc)) head = doc; } catch (e) {
+  try { YAML ||= require('yaml'); const doc = YAML.parse(m[1]); if (isObject(doc)) head = doc; } catch (e) {
     for (const line of m[1].split(/\r?\n/)) {
       const k = /^([A-Za-z_][\w-]*)\s*:\s*(.*)$/.exec(line);
       if (k) head[k[1]] = k[2].trim().replace(/^["']|["']$/g, '');

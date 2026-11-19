@@ -10,14 +10,18 @@
 //   tokensCss(front)     the tokens as :root custom properties
 //   brief(entry, md, n)  what goes into the prompt: tokens, the idea, and the do / don't, in at most n characters
 
-const YAML = require('yaml');
+let YAML = null;
 
 function parse(md) {
   const text = String(md == null ? '' : md).replace(/^\uFEFF/, '');
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(text);
   if (!m) return { front: {}, body: text };
   let front = {};
-  try { const v = YAML.parse(m[1]); if (v && typeof v === 'object') front = v; } catch (e) { front = {}; }
+  try {
+    YAML ||= require('yaml');
+    const v = YAML.parse(m[1]);
+    if (v && typeof v === 'object') front = v;
+  } catch (e) { front = {}; }
   return { front, body: text.slice(m[0].length) };
 }
 

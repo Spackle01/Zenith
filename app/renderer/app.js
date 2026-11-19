@@ -1311,18 +1311,20 @@ const PB = (() => {  const host = document.getElementById('pb');
     st.active = Math.max(0, curList.findIndex(r => r.el === head));
     placeGlow(false);
   }
-  function setModel(m, silent) {
+  function setModel(m, silent, fallback) {
     st.model = m;
-    try { if (m) localStorage.setItem(MODEL_KEY, JSON.stringify(m)); } catch (e) {}
+    // A stand-in (the saved model is not in the catalog yet, e.g. a plugin's model while the plugins start) is not remembered.
+    if (!fallback) try { if (m) localStorage.setItem(MODEL_KEY, JSON.stringify(m)); } catch (e) {}
     syncBar();
     st.onModel && m && st.onModel(m, { silent: !!silent });
   }
   function setCatalog(c) {
     catalog = { api: (c && c.api) || [], subs: (c && c.subs) || [] };
     const all = allModels();
-    const cur = st.model && all.find(m => m.key === st.model.key);
+    const saved = storedModel(), live = st.model;
+    const cur = (saved && all.find(m => m.key === saved.key)) || (live && all.find(m => m.key === live.key));
     if (cur) setModel(cur, true);
-    else if (all.length) setModel(all[0], true);
+    else if (all.length) setModel(all[0], true, true);
     else { st.model = null; syncBar(); }
     if (menuKind === 'model') renderMenu();
   }
@@ -1649,13 +1651,13 @@ document.addEventListener('zenith-draft', (e) => {
 const logEl = document.getElementById('log');
 const scroll = () => { logEl.scrollTop = logEl.scrollHeight; };
 
-function chatUser(text, attachments = []) {
+function userMessage(text, attachments = []) {
   const el = document.createElement('div'); el.className = 'msg me';
   const att = (f) => (typeof f === 'string' ? `<span>${esc(f)}</span>`
     : f.image ? `<button type="button" class="att-pic" data-path="${esc(f.path)}" aria-label="${esc(f.name)}"><img src="${esc(fileUrl(f.path))}" alt="${esc(f.name)}"></button>`
       : `<span class="att-file" data-path="${esc(f.path)}">${esc(f.name)}</span>`);
   el.innerHTML = (text ? markCmds(esc(text).replace(/\n/g, '<br>')) : '') + (attachments.length ? `<div class="files-att">${attachments.map(att).join('')}</div>` : '');
-  logEl.appendChild(el); scroll();
+  return el;
 }
 // A picture or file in a message opens in its own app.
 logEl.addEventListener('click', (e) => {
@@ -1767,6 +1769,10 @@ function thoughtLine() {
       work.removeAttribute('data-active'); done.dataset.active = '';
       steps.querySelectorAll('.tl-step:not([data-done])').forEach(markDone);
       place(fixedSeconds == null);
+      // The line is finished and this was its last placement (place() reads offsetWidth, so the layout is already done).
+      // Disconnecting here rather than from the observer's own callback is what actually frees the two spans: at rest no
+      // callback comes, so the observer stayed registered and held the whole removed line for the session.
+      ro.disconnect();
       sr.textContent = `Thought for ${tlSpoken(ds)}`;
       setOpen(false);
     },
@@ -1782,16 +1788,19 @@ const fmtMsg = s => markCmds(esc(s)
   .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
   .replace(/\n/g, '<br>'));
 // Zen's answers are Markdown with code, tables, diagrams and file chips (md.js); user text stays plain.
+const renderMDMarkup = (el, text) => { el.innerHTML = window.ZMD ? ZMD.render(text) : fmtMsg(text); };
 const renderMD = (el, text) => {
-  if (!window.ZMD) { el.innerHTML = fmtMsg(text); return; }
-  el.innerHTML = ZMD.render(text);
-  ZMD.paint(el);
+  renderMDMarkup(el, text);
+  if (window.ZMD) ZMD.paint(el);
 };
 
 // A reply is a run of segments: thought line (with tool steps) → text → thought line → text …
 function chatFlush(c) {
   cancelAnimationFrame(c.raf); c.raf = 0;
-  if (c.seg) { renderMD(c.seg.el, c.seg.text); c.seg.shown = c.seg.text.length; }
+  if (c.seg && c.seg.shown < c.seg.text.length) {
+    renderMD(c.seg.el, c.seg.text);
+    c.seg.shown = c.seg.text.length;
+  }
 }
 function chatFinish(c) {
   if (c !== current) return;
@@ -1812,19 +1821,25 @@ function chatFinish(c) {
 }
 function chatReveal(c) {
   if (c.raf) return;
-  let frames = 0;
+  let frames = 0, skip = 0;
   const step = () => {
     if (c !== current) return;
     const s = c.seg;
     const gap = s ? s.text.length - s.shown : 0;
     if (gap <= 0) { c.raf = 0; if (c.finished) chatFinish(c); return; }
+    // The parse and the layout of an answer grow with it, so a long one buys itself frames off: a redraw that costs 6 ms or
+    // more is followed by one skipped frame per 3 ms it took, which keeps the window responsive while the text keeps up.
+    if (skip > 0) { skip--; c.raf = requestAnimationFrame(step); return; }
     // The Markdown is parsed and laid out again each time it is shown (3 to 5 ms for a long answer): every other frame, with
     // twice the text, types at the same speed for half the work.
     if (frames++ & 1) { c.raf = requestAnimationFrame(step); return; }
     // Long answers skip the typewriter: re-rendering a wall of Markdown per frame costs more than it shows.
-    s.shown += gap > 2400 ? gap : Math.max(4, Math.ceil(gap / 5));
+    s.shown += gap > 2400 ? gap : Math.min(gap, Math.max(4, Math.ceil(gap / 5)));
+    const t0 = performance.now();
     renderMD(s.el, s.text.slice(0, s.shown));
     scroll();
+    const spent = performance.now() - t0;
+    if (spent > 6) skip = Math.min(12, Math.floor(spent / 3));
     c.raf = requestAnimationFrame(step);
   };
   c.raf = requestAnimationFrame(step);
@@ -2204,7 +2219,7 @@ async function ask(text, meta, extra, shown) {
   HM.show(false);
   lastModel = meta.model;
   const files = (meta.attachments || []).filter((f) => f && f.path).map((f) => ({ name: f.name, path: f.path, image: f.image === true }));
-  chatUser(meta.autoText ? '' : (shown || text), files);
+  logEl.appendChild(userMessage(meta.autoText ? '' : (shown || text), files));
   history.push(files.length ? { role: 'user', content: text, attachments: files } : { role: 'user', content: text });
   reheat(0.15);
   PB.setBusy(true);
@@ -2346,13 +2361,14 @@ function openChat(doc) {
   chatId = doc.id;
   session = doc.session || doc.id;
   lastModel = doc.model || null;
-  logEl.textContent = '';
+  // Assemble history without laying out the growing transcript for each message.
+  const replay = document.createDocumentFragment();
   const nodes = [];
   for (const m of history) {
-    if (m.role === 'user') { chatUser(m.content, m.attachments || []); nodes.push(null); continue; }
+    if (m.role === 'user') { replay.appendChild(userMessage(m.content, m.attachments || [])); nodes.push(null); continue; }
     const el = document.createElement('div'); el.className = 'msg zen';
-    logEl.appendChild(el);          // in the document first, so diagrams can measure the column
-    renderMD(el, m.content);
+    renderMDMarkup(el, m.content);
+    replay.appendChild(el);
     nodes.push(el);
   }
   // Files handed over come back where they were: under the answer that delivered them.
@@ -2362,8 +2378,10 @@ function openChat(doc) {
     const after = Number(f.after);
     const anchor = nodes[after];
     const box = presentCards([f]);
-    if (anchor && anchor.parentNode === logEl) anchor.after(box); else logEl.appendChild(box);
+    if (anchor && anchor.parentNode === replay) anchor.after(box); else replay.appendChild(box);
   }
+  logEl.replaceChildren(replay);
+  if (window.ZMD) ZMD.paint(logEl); // tables and diagrams measure the mounted column
   logEl.style.scrollBehavior = 'auto';
   scroll();
   logEl.style.scrollBehavior = '';

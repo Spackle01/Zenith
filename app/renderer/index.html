@@ -7,6 +7,7 @@
 <title>Zenith</title>
 <link rel="stylesheet" href="base.css">
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="news.css">
 </head>
 <body>
 <div class="app">
@@ -45,7 +46,13 @@
   <div class="main">
     <aside class="panel files">
       <div class="files-body">
-        <div class="files-scroll"><nav class="bm" id="bm" aria-label="Files"></nav></div>
+        <div class="files-scroll">
+          <div class="counts" id="counts">Agents active: <b id="countN">0</b></div>
+          <nav class="bm" id="bm" aria-label="Agents"></nav>
+        </div>
+        <section class="news-pane" id="newsPane" aria-label="News">
+          <div class="news-scroll" id="newsScroll"><div class="news-grid" id="newsGrid"></div></div>
+        </section>
         <section class="plugins-pane" id="pluginsPane" aria-label="Plugins" aria-hidden="true" inert>
           <form class="pl-form" id="plForm" novalidate>
             <div class="pl-field">
@@ -76,7 +83,7 @@
         </section>
       </div>
       <div class="files-foot">
-        <div class="counts" id="counts">Agents active: <b id="countN">0</b></div>
+        <button type="button" class="disp-btn" id="btnAgents" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="3.1" r="1.7"/><circle cx="3.2" cy="12.2" r="1.7"/><circle cx="12.8" cy="12.2" r="1.7"/><path d="M7.1 4.5 4 10.5M8.9 4.5 12 10.5M4.9 12.2h6.2"/></svg><span>Display Agents</span></button>
         <div class="foot-btns">
           <button class="theme-btn upd-btn" id="btnUpdate" aria-label="Zenith is up to date" title="Zenith is up to date"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 8A5.2 5.2 0 1 1 11.6 4.3"/><path d="M11.9 1.6v2.9H9"/></svg><svg class="upd-ring" width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="13" pathLength="100"/></svg><i class="upd-dot"></i></button>
           <button class="theme-btn" id="theme" aria-label="Toggle theme"><svg width="15" height="15" viewBox="0 0 12 12"><circle cx="6" cy="6" r="5.5" fill="none" stroke="currentColor"/><path d="M6 .5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/></svg></button>
@@ -146,6 +153,7 @@
 <script src="app.js"></script>
 <script src="plugins.js"></script>
 <script src="designs.js"></script>
+<script src="news.js"></script>
 <script src="motion.js"></script>
 <script src="edges.js"></script>
 </body>

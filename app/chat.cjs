@@ -28,6 +28,7 @@ const brainTasks = require('./brain-tasks.cjs');
 const catalog = require('./catalog.cjs');
 const decision = require('./decision.cjs');
 const library = require('./harness/library.cjs');
+const plugins = require('./plugins.cjs');
 const P = require('./harness/prompts.cjs');
 const userInstructions = require('./instructions.cjs');
 const attachments = require('./attachments.cjs');
@@ -112,13 +113,33 @@ function cleanModel(m) {
   return { group: m.group, provider: m.provider, id: m.id, name: typeof m.name === 'string' ? m.name.slice(0, 80) : m.id };
 }
 
+// The effort levels of a model change only when the providers or the plugins change, and asking for them
+// is a lookup on every message otherwise. A short life keeps a disconnect from being missed.
+const EFFORTS_TTL_MS = 60000;
+const effortsSeen = new Map();     // provider/id/plugin revision -> { at, efforts }
+async function effortsFor(model, want) {
+  const catRev = typeof catalog.revision === 'function' ? catalog.revision() : 0;
+  const key = model.provider + '/' + model.id + '/' + plugins.revision() + '/' + catRev;
+  let seen = effortsSeen.get(key);
+  if (!seen || Date.now() - seen.at > EFFORTS_TTL_MS) {
+    seen = { at: Date.now(), efforts: await catalog.effortsOf(model.provider, model.id) };
+    if (effortsSeen.size > 32) effortsSeen.clear();      // a model list only ever changes, never grows without end
+    effortsSeen.set(key, seen);
+  }
+  return catalog.effortFor({ efforts: seen.efforts }, want);
+}
+
 /* ---------- what the main agent remembers of a chat ---------- */
 // Per chat session: the CLI session handle and, for API models, the full history of the last turn; `broken` says why the last turn
 // broke off (an error, the user's Stop), so that the next one is told.
 // A turn continues from it when the conversation the window sends is the one this memory belongs to:
 // same model, and the exchange before the new message is the one that was answered last.
 const memory = new Map();           // session -> { key, cli, last, history, broken }
+const MEMORY_SESSIONS = 12;         // chats whose full history is kept in memory at once
+const HISTORY_MAX_CHARS = 400000;   // a history bigger than this is not kept: the next turn starts from the conversation
 const hash = (s) => crypto.createHash('sha1').update(String(s)).digest('hex');
+// The engine compacts a history above CONTEXT_CHARS; past this size it is not worth keeping between turns.
+const remember = (mem, history) => { mem.history = history && engine.sizeOf(history) > HISTORY_MAX_CHARS ? null : history; };
 function recall(session, model, messages) {
   const key = model.group + '/' + model.provider + '/' + model.id;
   const prior = messages.slice(0, -1);
@@ -130,7 +151,7 @@ function recall(session, model, messages) {
     mem = { key, cli: {}, last: '', history: null, broken: '' };
     memory.delete(session);
     memory.set(session, mem);
-    if (memory.size > 30) memory.delete(memory.keys().next().value);
+    if (memory.size > MEMORY_SESSIONS) memory.delete(memory.keys().next().value);
   }
   return { mem, continued };
 }
@@ -145,6 +166,7 @@ let approvalTarget = null;          // webContents of the latest chat window
 const approvals = new Map();        // key -> resolve
 let aSeq = 0;
 harness.setApprover((info) => new Promise((resolve) => {
+  if (approvalTarget && approvalTarget.isDestroyed()) approvalTarget = null;   // the window that asked is gone
   const wc = approvalTarget;
   if (!wc || wc.isDestroyed()) return resolve(false);
   const key = 'a' + (++aSeq);
@@ -193,6 +215,8 @@ function send(contents, req) {
     job.emit(type, msg);
     finished = true; jobs.delete(id); swarm.end();
     if (mainJob === job) mainJob = null;
+    // No turn is left to answer a command that waits for Allow: its prompt goes away with the window's turn.
+    if (!jobs.size) denyAll();
   };
   job.end = () => close('done');
   job.fail = (msg) => close('error', msg);
@@ -205,6 +229,7 @@ function send(contents, req) {
   // error instead of leaving the chat on "thinking" for ever.
   setImmediate(() => (async () => {
     if (!model || !messages.length || messages[messages.length - 1].role !== 'user') return job.fail('Nothing to send.');
+    await plugins.ready();        // the plugins' tools and instructions are part of the turn; they start while the window opens
     harness.setRoot(rootOf());
     // Brain mode travels with the message: it decides the tools and instructions of this turn. A turn that
     // works (not one that only plans) always has a brain to work in: Zenith makes, colours and seeds it itself.
@@ -226,7 +251,7 @@ function send(contents, req) {
     const session = typeof req.session === 'string' && /^[\w-]{1,64}$/.test(req.session) ? req.session : id;
     // The team roster and the preset library are only needed when a team may be started.
     const team = opts.plan || solo ? '' : catalog.rosterText(await catalog.roster(), model, swarm.loadOf);
-    const effort = catalog.effortFor({ efforts: await catalog.effortsOf(model.provider, model.id) }, EFFORT_OF[req.effort] || 'high');
+    const effort = await effortsFor(model, EFFORT_OF[req.effort] || 'high');
     if (job.cancelled) return job.end();
     const sys = systemPrompt(opts, team);
     const defs = harness.defsFor('main', opts);
@@ -280,7 +305,7 @@ function send(contents, req) {
           });
           if (text) { out += (out ? '\n\n' : '') + text; roundText += (roundText ? '\n\n' : '') + text; }
           msgs = hist || [...msgs, { role: 'assistant', content: text || '(waiting for subagents)' }];
-          mem.history = hist;
+          remember(mem, hist);
           // One agent works alone: its engine turn already ran the whole tool loop.
           if (solo) break;
           // Subagents still running: wait for them (or for a message from one) and continue with what came in.
@@ -334,7 +359,7 @@ function send(contents, req) {
             inbox: () => swarm.takeInbox(),
             onHistory: (h) => { hist = h; },
           });
-          if (hist) mem.history = hist;
+          if (hist) remember(mem, hist);
         }
       }
     } catch (e) {
@@ -346,7 +371,7 @@ function send(contents, req) {
       return job.fail((e && e.message) || 'Something went wrong.');
     }
     if (job.cancelled) { mem.history = null; mem.broken = 'the user stopped it'; }
-    else if (mem.history) mem.history = forgetPictures(mem.history);
+    else if (mem.history) remember(mem, forgetPictures(mem.history));
     if (!out && !job.cancelled) { mem.broken = 'no answer came back'; return job.fail('No answer came back.'); }
     job.end();
   })().catch((e) => { catalog.noteFailure(model && model.provider, e && e.message); job.fail((e && e.message) || 'Something went wrong.'); }));

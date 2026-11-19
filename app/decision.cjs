@@ -37,8 +37,8 @@ function setPrefs(p) {
 
 const target = () => providers.decisionTarget('typesafe');
 // Agents may call decision_ask only when the user connected the provider and switched it on.
-function available() { return prefs().enabled && Boolean(target()); }
-function status() { return { ...prefs(), connected: Boolean(target()) }; }
+function available() { return prefs().enabled && providers.hasKey('typesafe'); }
+function status() { return { ...prefs(), connected: providers.hasKey('typesafe') }; }
 
 // { state, questions } -> { ok, answers, model, usage, ms } | { ok: false, error }
 // The API's field names are fixed: a Choice and a Noul carry `criteria` (option descriptions, or what

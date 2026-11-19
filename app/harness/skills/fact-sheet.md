@@ -4,17 +4,16 @@ title: Fact sheet
 use: Hand research over as facts with sources, in the order they will be used
 sources: Anthropic engineering, "How we built our multi-agent research system" (2025)
 ---
-Research is useful to the others only in a form they can build from without asking back. Write it as a file (for example `content/research.md`), not as a long message.
+Write a handoff file (e.g. `content/research.md`), not a long message.
 
-- **Key facts**: numbered, one fact per line, each with its source address in brackets and the year where it matters. Exact numbers with units; a range where sources differ.
-- **Per section or slide** (when the piece has a structure): the two to four facts that belong there, in the order they will be used, plus one striking detail or comparison that makes it stick.
-- **Quotes and names** spelled exactly, with who said it and where.
-- **Not confirmed**: what you looked for and could not verify. A gap is never filled with a guess.
-- **Sources**: the addresses with title and publisher, best first.
+- **Key facts**: number them, one per line, with source address in brackets and year if relevant. Give exact numbers with units or a range if sources differ.
+- **Per section or slide**, if structured: two to four facts in use order, plus one striking detail or comparison.
+- **Quotes and names**: exact wording and spelling; who said it and where.
+- **Not confirmed**: what you looked for but couldn't verify. Never guess.
+- **Sources**: addresses, titles and publishers, best first.
 
-Rules:
-- Size it to the job: a ten-slide deck or a one-page site needs about twenty good facts, not a hundred. A fact sheet of one to two pages that arrives early is worth more than a complete one that arrives late.
-- Plain statements; no adjective doing the work of a fact ("grows up to 35 cm", not "surprisingly large").
-- Convert to the units the audience uses and keep the original in brackets.
-- Mark what is surprising or often stated wrongly, so that the writer treats it with care.
-- When the file is ready, post its path and the three most important findings on the board. The others read the file.
+- Size to the job: a ten-slide deck or one-page site needs about twenty good facts, not a hundred. Prefer one to two pages early over full coverage late.
+- Use plain facts, not adjectives ("grows up to 35 cm", not "surprisingly large").
+- Convert units for the audience; keep originals in brackets.
+- Flag surprises and common errors.
+- Post the file path and top three findings on the board; the team reads the file.

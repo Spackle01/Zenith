@@ -1204,7 +1204,17 @@
       }
     }
 
+    // Counting the words of the whole note costs about a quarter of what a keystroke otherwise draws, and the
+    // count is the same for every key of a run: it is worked out once, when the typing pauses.
+    const STATS_DELAY = 120;
+    let statsTimer = 0;
     function updateStats() {
+      if (!w.note) return;
+      clearTimeout(statsTimer);
+      statsTimer = setTimeout(paintStats, STATS_DELAY);
+    }
+    function paintStats() {
+      statsTimer = 0;
       if (!w.note) return;
       const words = (String(editor.value()).match(/[\p{L}\p{N}][\p{L}\p{N}'’_-]*/gu) || []).length;
       ui.words.textContent = words + (words === 1 ? ' word' : ' words');

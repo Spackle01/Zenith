@@ -19,7 +19,8 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { app, BrowserWindow } = require('electron');
-const docs = require('./design-docs.cjs');
+let _docs = null;
+const docs = () => (_docs ||= require('./design-docs.cjs'));
 
 const BUILT_IN = path.join(__dirname, 'designs');
 const MAX_HTML = 200000, MAX_GUIDE = 6000;
@@ -66,12 +67,20 @@ const customDir = () => path.join(app.getPath('userData'), 'designs');
 const text = (v, n) => String(v == null ? '' : v).replace(/[\r\n]+/g, ' ').trim().slice(0, n);
 const ID_RE = /^[a-z0-9][a-z0-9-]{2,60}$/;
 
+const imageCache = new Map(); // file -> { mtime, url }
 function dataUrl(file) {
   try {
+    const st = fs.statSync(file);
+    if (!st.size || st.size > 900000) return '';
+    const hit = imageCache.get(file);
+    if (hit && hit.mtime === st.mtimeMs) return hit.url;
     const buf = fs.readFileSync(file);
     if (!buf.length || buf.length > 900000) return '';
-    return 'data:image/png;base64,' + buf.toString('base64');
+    const url = 'data:image/png;base64,' + buf.toString('base64');
+    imageCache.set(file, { mtime: st.mtimeMs, url });
+    return url;
   } catch (e) {
+    imageCache.delete(file);
     return '';
   }
 }
@@ -94,7 +103,7 @@ function cleanRecord(raw) {
   };
 }
 
-function readCustom() {
+function readCustom(withImages = true) {
   const dir = customDir();
   let names = [];
   try { names = fs.readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.json')); } catch (e) { return []; }
@@ -104,7 +113,7 @@ function readCustom() {
     try { raw = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8').replace(/^\uFEFF/, '')); } catch (e) { continue; }
     const rec = cleanRecord(raw);
     if (!rec) continue;
-    rec.image = dataUrl(path.join(dir, rec.id + '.png'));
+    rec.image = withImages ? dataUrl(path.join(dir, rec.id + '.png')) : '';
     out.push(rec);
   }
   out.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0) || a.name.localeCompare(b.name));
@@ -127,18 +136,18 @@ function shipped(e, group) {
   };
 }
 
-function everything() {
+function everything(withImages = true) {
   const lib = library();
   return {
     systems: lib.systems.map((e) => shipped(e, 'system')).filter(Boolean),
     templates: lib.templates.map((e) => shipped(e, 'template')).filter(Boolean),
-    custom: readCustom(),
+    custom: readCustom(withImages),
   };
 }
 
 // What the pane and the model see: the design systems, the slide templates, and the designs made here.
 function list() {
-  const { systems, templates, custom } = everything();
+  const { systems, templates, custom } = everything(true);
   const open = ({ doc, ...rest }) => rest;
   return { systems: systems.map(open), templates: templates.map(open), custom };
 }
@@ -149,7 +158,7 @@ const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
 function find(name) {
   const key = norm(name);
   if (!key) return { error: 'Say which design: a name from design_list.' };
-  const { systems, templates, custom } = everything();
+  const { systems, templates, custom } = everything(false);
   const pool = [...systems, ...templates, ...custom];
   const exact = pool.filter((e) => norm(e.id) === key || norm(e.name) === key);
   if (exact.length) return { entry: exact[0] };
@@ -175,18 +184,19 @@ function get(name, section) {
   if (e.group === 'custom') return { ...base, description: e.description, colors: e.colors, fonts: e.fonts, guide: e.guide };
   const md = e.doc ? readDoc(e) : '';
   if (!md) return { ok: false, error: 'The document of ' + e.name + ' is missing from this install.' };
-  const { front, body } = docs.parse(md);
-  const sections = docs.outline(body).filter((h) => h.level === 2).map((h) => h.title);
+  const d = docs();
+  const { front, body } = d.parse(md);
+  const sections = d.outline(body).filter((h) => h.level === 2).map((h) => h.title);
   const want = String(section == null ? '' : section).trim();
   if (want) {
-    const t = docs.section(body, want);
+    const t = d.section(body, want);
     if (!t) return { ok: false, error: 'No section "' + text(want, 40) + '" in ' + e.name + '. Sections: ' + sections.join(', ') + '.' };
     return { ...base, section: want, text: t.length > MAX_SECTION ? t.slice(0, MAX_SECTION) + '\n[cut]' : t };
   }
-  const tokens = docs.tokensCss(front);
+  const tokens = d.tokensCss(front);
   if (md.length <= MAX_DOC) return { ...base, tokens, sections, text: body.trim() };
   return {
-    ...base, tokens, sections, text: e.brief || docs.brief(e, md),
+    ...base, tokens, sections, text: e.brief || d.brief(e, md),
     note: 'This document is long (' + md.length + ' characters), so this is the short version. Read one section by name (design_get with section), or design_use to copy all of it into the workspace.',
   };
 }
@@ -320,6 +330,7 @@ function remove(id) {
   if (!rec) return { ok: false, error: 'Only designs made in the app can be removed.' };
   const dir = customDir();
   for (const f of [key + '.json', key + '.png']) { try { fs.unlinkSync(path.join(dir, f)); } catch (e) {} }
+  imageCache.delete(path.join(dir, key + '.png'));   // a removed design must not keep its base64 in memory
   changed();
   return { ok: true };
 }

@@ -28,18 +28,50 @@ async function catalogOf(states, getModels) {
   return out.filter(Boolean);
 }
 
+let lastPluginRev = plugins.revision();
+let cache = null, cacheOf = null;        // roster, and the raw catalog it was built from
+let modelsCache = null, modelsCacheOf = null;
+const TTL = 5 * 60 * 1000;
+const EFFORT_TTL = 5 * 60 * 1000;
+const effortsCache = new Map();          // "provider/id" -> { at, efforts }
+let rawCache = null, rawAt = 0, rawPending = null, rawPendingGen = -1, gen = 0;
+let getPending = null, getPendingGen = -1;
+
+function syncPluginRev() {
+  const rev = plugins.revision();
+  if (rev === lastPluginRev) return;
+  lastPluginRev = rev;
+  cache = null; cacheOf = null; modelsCache = null; modelsCacheOf = null;
+  rawCache = null; rawAt = 0; effortsCache.clear(); gen++;
+}
+
+async function fetchRaw() {
+  syncPluginRev();
+  if (getPending && getPendingGen === gen) return getPending;
+  const g = gen;
+  const p = (async () => {
+    const [api, subs, plugged] = await Promise.all([
+      catalogOf(providers.list(), (id) => providers.models(id)),
+      catalogOf(clis.list(), (id) => clis.models(id)),
+      plugins.llm.catalog().catch(() => []),      // model providers that plugins register (DeepSeek Harness adapters)
+    ]);
+    for (const pl of plugged) api.push({ id: pl.id, name: pl.name, plugin: pl.pluginName, models: pl.models });
+    return { api, subs };
+  })().finally(() => {
+    if (getPending === p) getPending = null;
+  });
+  getPending = p;
+  getPendingGen = g;
+  return p;
+}
+
 // { api: [{id, name, models:[{id, name, description?, efforts?}]}], subs: [...] }; enabledOnly drops switched-off models.
 // A provider that a plugin brings (a "plugin" field) is opt-in: its models are in the chat's model picker, and in
 // the subagent pool once the user places them in Settings > Subagent use. They are never picked on Zenith's own
 // initiative (the automatic pool, the model that describes pictures): where a plugin sends the text goes by the
 // plugin's rules, so using it is the user's own choice each time.
 async function get(opts) {
-  const [api, subs, plugged] = await Promise.all([
-    catalogOf(providers.list(), (id) => providers.models(id)),
-    catalogOf(clis.list(), (id) => clis.models(id)),
-    plugins.llm.catalog().catch(() => []),      // model providers that plugins register (DeepSeek Harness adapters)
-  ]);
-  for (const p of plugged) api.push({ id: p.id, name: p.name, plugin: p.pluginName, models: p.models });
+  const { api, subs } = await fetchRaw();
   if (!(opts && opts.enabledOnly)) return { api, subs };
   const off = new Set(prefs().off);
   const keep = (list) => list.map((p) => ({ ...p, models: p.models.filter((m) => !off.has(p.id + '/' + m.id)) })).filter((p) => p.models.length);
@@ -60,20 +92,28 @@ function clean(p) {
   out.off = [...new Set((p && Array.isArray(p.off) ? p.off : []).filter((k) => typeof k === 'string' && KEY_RE.test(k)))].slice(0, 500);
   return out;
 }
-let prefsCache = null;
+let prefsCache = null, prefsPath = '';
 function prefs() {
-  if (prefsCache) return prefsCache;
-  try { prefsCache = clean(JSON.parse(fs.readFileSync(prefsFile(), 'utf8'))); } catch (e) { prefsCache = clean(null); }
+  const f = prefsFile();
+  if (prefsCache && prefsPath === f) return prefsCache;
+  if (prefsPath && prefsPath !== f) {
+    cache = null; cacheOf = null; modelsCache = null; modelsCacheOf = null;
+    rawCache = null; rawAt = 0; effortsCache.clear(); gen++;
+  }
+  prefsPath = f;
+  try { prefsCache = clean(JSON.parse(fs.readFileSync(f, 'utf8'))); } catch (e) { prefsCache = clean(null); }
   return prefsCache;
 }
 function setPrefs(p) {
   const c = clean(p);
-  fs.mkdirSync(path.dirname(prefsFile()), { recursive: true });
-  const tmp = prefsFile() + '.tmp';
+  const f = prefsFile();
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  const tmp = f + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(c, null, 2));
-  fs.renameSync(tmp, prefsFile());
+  fs.renameSync(tmp, f);
+  prefsPath = f;
   prefsCache = c;
-  cache = null; cacheOf = null;          // levels changed; the model lists themselves did not
+  cache = null; cacheOf = null; modelsCache = null; modelsCacheOf = null;          // levels changed; the model lists themselves did not
   return c;
 }
 
@@ -114,21 +154,21 @@ function profile(provider, m) {
 
 // Model lists come from the network and from `codex debug models`, so they are cached. A stale list is
 // still served at once while a fresh one loads in the background; only the very first load is waited for.
-let cache = null, cacheOf = null;        // roster, and the raw catalog it was built from
-const TTL = 5 * 60 * 1000;
-let rawCache = null, rawAt = 0, rawPending = null, gen = 0;
 function refresh() {
-  if (rawPending) return rawPending;
+  syncPluginRev();
+  if (rawPending && rawPendingGen === gen) return rawPending;
   const g = gen;
-  const p = get().catch(() => ({ api: [], subs: [] })).then((c) => {
+  const p = fetchRaw().catch(() => ({ api: [], subs: [] })).then((c) => {
     if (g === gen) { rawCache = c; rawAt = Date.now(); }
     if (rawPending === p) rawPending = null;
     return rawCache || c;
   });
   rawPending = p;
+  rawPendingGen = g;
   return p;
 }
 async function raw() {
+  syncPluginRev();
   if (!rawCache) return refresh();
   if (Date.now() - rawAt >= TTL) refresh();
   return rawCache;
@@ -166,9 +206,22 @@ function noteFailure(provider, message) {
 const limitedList = () => [...limited.keys()].filter(isLimited);
 // Effort levels a model supports (null = the standard five).
 async function effortsOf(provider, id) {
+  syncPluginRev();
+  const k = provider + '/' + id;
+  const hit = effortsCache.get(k);
+  if (hit && Date.now() - hit.at < EFFORT_TTL) return hit.efforts;
   const c = await raw();
-  for (const p of [...c.api, ...c.subs]) if (p.id === provider) { const m = p.models.find((x) => x.id === id); return m && Array.isArray(m.efforts) && m.efforts.length ? m.efforts : null; }
-  return null;
+  let efforts = null;
+  for (const list of [c.api, c.subs]) {
+    const p = (list || []).find((x) => x.id === provider);
+    if (!p) continue;
+    const m = (p.models || []).find((x) => x.id === id);
+    efforts = m && Array.isArray(m.efforts) && m.efforts.length ? m.efforts : null;
+    break;
+  }
+  effortsCache.set(k, { at: Date.now(), efforts });
+  if (effortsCache.size > 200) effortsCache.delete(effortsCache.keys().next().value);
+  return efforts;
 }
 const AUTO_PER_PROVIDER = 10;
 
@@ -210,6 +263,7 @@ async function roster() {
 // For jobs that need a particular ability (a model that can see pictures), not a team's choice of model.
 async function models() {
   const c = await raw();
+  if (modelsCache && modelsCacheOf === c) return modelsCache.slice();
   const off = new Set(prefs().off);
   const out = [];
   for (const [group, list] of [['api', c.api], ['subs', c.subs]]) {
@@ -222,10 +276,17 @@ async function models() {
       }
     }
   }
-  return out;
+  modelsCache = out; modelsCacheOf = c;
+  return out.slice();
 }
 // Connections changed: the next roster waits for a fresh list (loading starts right away).
-function invalidate() { cache = null; cacheOf = null; rawCache = null; rawPending = null; gen++; refresh(); }
+function invalidate() {
+  cache = null; cacheOf = null; modelsCache = null; modelsCacheOf = null;
+  rawCache = null; rawAt = 0; effortsCache.clear();
+  gen++;
+  lastPluginRev = plugins.revision();
+  refresh();
+}
 
 const same = (a, b) => a && b && a.provider === b.provider && a.id === b.id;
 
@@ -303,4 +364,4 @@ function rosterText(list, self, load) {
     (notes ? '\n\nThe user\'s instructions for using these models (they take priority):\n' + notes : '');
 }
 
-module.exports = { get, roster, models, invalidate, noteFailure, isLimited, find, pick, effortFor, lift, liftLevel, effortsOf, rosterText, prefs, setPrefs, NAMES, LEVELS, EFFORTS };
+module.exports = { get, roster, models, invalidate, revision: () => gen, noteFailure, isLimited, find, pick, effortFor, lift, liftLevel, effortsOf, rosterText, prefs, setPrefs, NAMES, LEVELS, EFFORTS };

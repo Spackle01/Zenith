@@ -4,17 +4,14 @@ title: Backend security
 use: The checks every endpoint passes: access, input, limits, secrets, configuration
 sources: OWASP API Security Top 10 (2023); OWASP Cheat Sheet Series
 ---
-Go through these for each endpoint before it is called done.
-
-- Object access: for every id in a request, check that this caller may see or change this very object, not only that they are signed in.
-- Function access: deny by default; every admin or sensitive action checks the role on the server.
-- Fields: return only the fields the caller may see, and accept only the fields they may set (never copy a request body straight into a record).
-- Sign-in: a proven library; passwords hashed with argon2 or bcrypt; short-lived tokens; sign-in attempts rate-limited. No home-made cryptography.
-- Injection: parameterised queries only, never SQL assembled from strings; user input never reaches a shell, `eval` or a file path unchecked.
-- Limits: request size, page size, upload size and rate per caller are capped; everything that waits has a timeout.
-- Requests the server makes to addresses supplied by users are checked against an allow-list (no internal addresses).
-- Secrets come from the environment or a secret store, never from code or the repository, and never appear in logs or error messages.
-- Configuration: debug features off, default accounts removed, CORS limited to the real origins, security headers set.
-- Data from other services is checked like user input.
-- Sensitive actions are logged (who, what, when) without logging the sensitive data itself.
-- Dependencies: few, known, pinned.
+Per endpoint:
+- Authorize access and changes per requested object ID, not just sign-in. Deny by default; check roles server-side for admin/sensitive actions.
+- Return and accept only allowed fields; never copy a request body into a record.
+- Use a proven auth library, argon2 or bcrypt password hashes, short-lived tokens and sign-in rate limits. No homemade crypto.
+- Parameterised queries only; never build SQL from strings. No unchecked input in shells, `eval` or file paths.
+- Cap request, page and upload sizes and caller rate; set timeouts on waits.
+- Allow-list server requests to user-supplied addresses; block internal ones.
+- Load secrets from env or a secret store, never code, repo, logs or errors.
+- Disable debug features, remove default accounts, restrict CORS to actual origins and set security headers.
+- Validate external service data like user input. Log sensitive actions (who, what, when), not sensitive data.
+- Keep dependencies few, known and pinned.

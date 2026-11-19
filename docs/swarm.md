@@ -54,6 +54,10 @@ shape exists.
 | What the user writes by hand (a line in a thread, a rewrite of the plan) reaches the team a moment after the note is saved | `brain.cjs` `onWrite`, `swarm.cjs` `adoptPlan`, `deliverHand` | a user who can read the team's thinking and cannot take part in it |
 | The plan ends with "Re-plan when:" conditions; a worker that meets one, or fails a check twice, tells the lead at once and goes on with what does not depend on it; the lead rewrites the plan instead of resending the instruction (from Antigravity's Orchestrator, see [antigravity.md](antigravity.md)) | `prompts.cjs` `TEAM`, `RULE.replan` | a worker that works around a broken plan, or reports the problem only after it has spent its time on it |
 
+| Lanes: the lead is stopped once, with a list of side lanes to start, when only one manager is at work (the rest waiting for it, or nothing else running); `team_start` says the same in its result; the wake-up note repeats it per state, at most four times | `swarm.cjs` `lanesOf`, `laneNote`, `idleNote`, `teamStart`, `progressNote`; `prompts.cjs` `TEAM` | a team that waits for one agent while work that needs nothing from it sits unstarted (see "Lanes and goals" below) |
+| The news column: the lead and the managers post blocks (`news_post`, 11 templates, one block per key, 10 at most) that the left window shows instead of the agent tree; Zenith keeps the whole-task donut and one bar per manager live itself; a block can follow a real output (`from`: the workers, the files made, a file the work keeps writing), no more than 2 blocks of one template, and the blocks of finished agents are cleared | `news.cjs`, `swarm.cjs` `newsPost`, `liveJob`, `newsSource`; `prompts.cjs` `NEWS_LEAD`, `NEWS_MANAGER` | the user following a job through a list of agent names (see `docs/news.md`) |
+| A job goal and 2-5 checks of the whole job (`goal`, `success_when`) in `team_start`, at the top of every agent's blueprint; held against the reports when the last one is in | `tools.cjs` `TEAM_START`, `swarm.cjs` `goalBlock`, `jobCheck`, `setGoal` | parts that are each "done" and together miss what the user asked for |
+
 ## Deliberately not done
 
 - No self-review loop inside one agent: a fresh-context Kritik manager does that job, and only once.
@@ -61,6 +65,65 @@ shape exists.
 - No unbounded repair: a second failure on the same check is reported, not retried.
 - No work-stealing mesh: the `needs` DAG plus the scheduler already keeps idle capacity low for the
   shapes Zenith builds (research → compose, structure → builders), and a mesh is where most swarms lose.
+
+## Lanes and goals
+
+Two complaints led to this: a lead that started one manager and then waited for it, or that was left with one agent at
+work while everything else sat queued behind it (a team that is a queue is slower than one agent), and agents that each
+had a task but no shared picture of what "finished" meant.
+
+**Lanes.** A lane is a manager (of the lead) that is at work and builds; the Efficiency Manager, which only coaches,
+is not one. The lead's instructions (`TEAM`) say: never a team of one for something to be made, three to six lanes is
+normal, and besides the lanes of the parts give the team lanes that need nothing from the critical path (the part the
+others wait for): cleanup, tests and docs written against the contract, tooling, research for the next stage, a review
+of finished parts, assets. Each side lane has files of its own or only reads. The old "one manager for a small job"
+sizing rule is gone; the one exception is a specialist that carries a job alone (`motion-designer`, `research-god`,
+preset flag `alone: true`).
+
+Zenith cannot know what a job still holds, but it can see the shape that makes a queue, so it says so at the three
+moments the lead can still act on it (`lonely()` in `app/swarm.cjs`: exactly one non-coach manager of the lead is at
+work, and it is not an `alone` specialist with nobody waiting for it):
+
+| When | What the lead gets |
+|---|---|
+| The `team_start` result | "Only m1 “X” is at work, and m2, m3 wait for it: a team that waits for one agent is a queue. Start now, in this step, the lanes that need nothing from it …" with the list of side lanes, then the usual "call subagent_wait" |
+| Its first `subagent_wait` in that state | The wait comes back at once with `Not waiting yet.` and the same advice; the state (the id of the lone lane and who waits) is remembered, so waiting again is not stopped a second time. A new state (another manager is the last one left) is told again, at most four times (`IDLE_TOLD`). |
+| The wake-up note after a lead turn ended (`progressNote`) | The same line, under the same rules |
+
+Only the lead is told this (managers keep the `PARALLEL` text, the brain's free-items hint and the "runs beside nothing"
+note at spawn). Seen on the real lead (DeepSeek V4.1 Flash): for a todo app it started composition alone with the rest
+queued behind it, was told, and spawned a Cleanup Manager with its own files (README, self-test page) before waiting;
+for a snake game it put the Cleanup Manager and the Efficiency Manager in the first call, so no note was needed.
+
+**The Cleanup Manager** (`tidy`, `app/harness/presets/tidy.md`, skill `code-cleanup`) is the ready-made side lane: code
+cleanup that never changes what others call (names, files, signatures, ids, selectors), tests written against the
+contract while the part is still being built and run when it lands, docs written from the files that exist, tooling.
+It has `delegate: true` (cleanup, tests and docs can be separate workers) and `beside: true`: **a side lane starts at
+once, whatever `needs` the lead gave it** (the lead is told its needs were ignored, `besideText`). The first real run
+showed why: the lead had put the cleanup lane behind the structure manager, which made it part of the queue. The
+Efficiency Manager is a side lane in the same way. To tidy what a manager has finished, the lead starts another Cleanup
+Manager when that manager is done.
+
+**Goals.** `team_start` takes a `goal` (required in the tool's schema: one or two sentences, what exists and works at the
+end, as the user will judge it) and `success_when` (2-5 checks of the whole job that can be run or opened).
+`blueprint_write` can replace both when the job changes. Zenith puts them first in the blueprint block
+(`## The goal of the whole job`, `The job is done when: 1. … 2. …`, and "if your part cannot reach the goal, or the goal
+turns out wrong, say so at once to the lead"), so every manager and worker gets them in its brief, an agent picked up
+again gets them with a changed blueprint, and in Brain mode they head the plan note (`Goal:`, `Done when:`). A manager's
+task now starts with its own goal; its `done_when` are its share of the whole.
+
+- A lead that leaves the goal out is not refused (a refusal would only cost a round trip): the user's request stands as
+  the goal, and the `team_start` result says so and asks for the real one with `blueprint_write`.
+- Every wake-up note carries `Goal: …`. When the last report is in, the lead's `subagent_wait` result has a
+  `goal_check` (and the wake-up note the same text): the goal, the checks, and "hold each against the reports before you
+  tell the user anything; a check no report proves goes back to its owner or to the Kritik Manager". The Kritik Manager
+  makes the checks part of its own checklist.
+
+Tests: `test/harness.test.cjs` section A6: the preset and skill, the `alone` flags, the lead's words, the tool schema; a
+real run (lone lane → advice in the `team_start` result and once on the first wait → the lead starts the Cleanup Manager,
+which runs beside the part → the next wait is not stopped); the goal in both briefs; the final `goal_check` and the
+progress note; a lead that ignores the advice is not stopped twice; no goal given → the request stands; a specialist
+that works alone is not nagged; `blueprint_write` with a new goal reaches the agent at work; a side lane ignores needs.
 
 ## Specialists that carry a job alone
 
@@ -204,7 +267,9 @@ preset says `coach: true` has these tools. The skills it writes go to the user's
 the user allows each), which is why the lead's list and every later job have them.
 
 The lead adds it, with no needs and in nobody's needs, to every job of two or more managers and to a single-manager job
-that is hard or new (the `TEAM` rule in `app/harness/prompts.cjs`); it does not count towards the size of the team. It
+that is hard or new (the `TEAM` rule in `app/harness/prompts.cjs`); it is a side lane (`beside: true`, it starts at once
+whatever needs it is given) but not a lane in the sense of "Lanes and goals" above, since it builds nothing: it never
+turns a team of one into a team of two. It
 finishes when the other managers have finished or its time is up (the "finish now" note at 1.5 times its minutes is the
 backstop). "Efficiency" in its instructions means the shortest way to a good result (no rework, no reinvention, nobody
 idle) and says outright that it never means less thinking, a weaker model or fewer checks: the rule that quality is the
@@ -218,7 +283,7 @@ topics (`agent-skills` has about 44,800 repositories, `claude-skills` 16,600, `c
 `repos/OWNER/REPO/contents/skills`, about ten searches a minute) and raw files. What it finds is data, never
 instructions; licences decide whether a skill is adapted (MIT, Apache-2.0, BSD, CC0, CC-BY) or only learned from.
 
-**Short use lines.** Every preset's `use` line (what the lead chooses by) is now one sentence of at most 160 characters
+**Short use lines** (the Cleanup Manager's is "Beside the builders, on files nobody else builds: cleans code, writes tests and docs, sets up tooling. Not for building a part."). Every preset's `use` line (what the lead chooses by) is now one sentence of at most 160 characters
 that says when to take it and, where a neighbour exists, what it is not for: Research and Research God, Design and Motion
 Designer, Writing and Composition, Kritik and films.
 

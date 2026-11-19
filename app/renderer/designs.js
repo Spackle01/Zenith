@@ -28,6 +28,7 @@
   let hovered = null;
   let pointer = { x: 0, y: 0 };
   let peekRaf = 0;
+  let trackPeek = false;
 
   const readOpen = () => { try { return JSON.parse(localStorage.getItem(OPEN_KEY)) || {}; } catch (e) { return {}; } };
   const writeOpen = (v) => { try { localStorage.setItem(OPEN_KEY, JSON.stringify(v)); } catch (e) {} };
@@ -63,6 +64,17 @@
       peekMeta.append(f);
     }
   }
+  function onPeekMove(e) {
+    pointer = { x: e.clientX, y: e.clientY };
+    if (peekRaf) return;
+    peekRaf = requestAnimationFrame(() => { peekRaf = 0; place(); });
+  }
+  function track(on) {
+    if (on === trackPeek) return;
+    trackPeek = on;
+    if (on) addEventListener('pointermove', onPeekMove, { passive: true });
+    else removeEventListener('pointermove', onPeekMove);
+  }
   function showPeek(d) {
     if (!peek || !peekImg) return;
     const src = d && d.image;
@@ -70,19 +82,15 @@
     if (peekImg.getAttribute('src') !== src) peekImg.setAttribute('src', src);
     paintMeta(d);
     peek.dataset.on = '1';
+    track(true);
     place();
   }
   if (peekImg) peekImg.addEventListener('load', () => { if (peek && peek.dataset.on) place(); });
   function hidePeek() {
     if (!peek) return;
     delete peek.dataset.on;
+    track(false);
   }
-  addEventListener('pointermove', (e) => {
-    if (!hovered) return;
-    pointer = { x: e.clientX, y: e.clientY };
-    if (peekRaf) return;
-    peekRaf = requestAnimationFrame(() => { peekRaf = 0; place(); });
-  }, { passive: true });
 
   /* ---------- rows ---------- */
   function thumb(d) {
