@@ -21,6 +21,8 @@ const [mode, logFile] = process.argv.slice(2);
 let input = '';
 process.stdin.on('data', (d) => { input += d; });
 process.stdin.on('end', () => {
+  // The timeout and cancellation tests can return while the hook is stopping.
+  if (mode === 'slow') { setTimeout(() => process.exit(0), 8000); return; }
   let payload = {}; try { payload = JSON.parse(input); } catch (e) {}
   fs.appendFileSync(logFile, JSON.stringify({ mode, payload, project: process.env.CLAUDE_PROJECT_DIR, plugin: process.env.CLAUDE_PLUGIN_ROOT }) + '\\n');
   if (mode === 'block2') { process.stderr.write('do not write there'); process.exit(2); }
@@ -29,7 +31,6 @@ process.stdin.on('end', () => {
   if (mode === 'stop') { process.stdout.write(JSON.stringify({ continue: false, stopReason: 'stopped by hook' })); return; }
   if (mode === 'context') { process.stdout.write(JSON.stringify({ hookSpecificOutput: { additionalContext: 'remember the style guide' } })); return; }
   if (mode === 'fail1') { process.stderr.write('some error'); process.exit(1); }
-  if (mode === 'slow') { setTimeout(() => process.exit(0), 8000); return; }
   if (mode === 'text') { process.stdout.write('just some words'); return; }
   const into = payload.tool_input || {};
   if (mode === 'rewrite-a' || mode === 'rewrite-b') { process.stdout.write(JSON.stringify({ hookSpecificOutput: { updatedInput: { ...into, content: String(into.content) + (mode === 'rewrite-a' ? '+A' : '+B') } } })); return; }
@@ -365,12 +366,17 @@ test('PermissionRequest: a hook may answer for the user, allow or refuse; with n
 
 test('SessionEnd: told why, the matcher is tested against the reason, and the time it is given is the limit', async () => {
   reset();
-  hooks.setSource(() => [hook('text', { event: 'SessionEnd', matcher: 'clear' }), hook('text', { event: 'SessionEnd', matcher: 'other' }), hook('slow', { event: 'SessionEnd' })]);
+  hooks.setSource(() => [hook('text', { event: 'SessionEnd', matcher: 'clear' }), hook('fail1', { event: 'SessionEnd', matcher: 'other' }), hook('ok', { event: 'SessionEnd' })]);
+  await hooks.end('clear', ctx());
+  const seen = runs().map((l) => [l.mode, l.payload.hook_event_name, l.payload.reason]);
+  assert.deepEqual(seen, [['text', 'SessionEnd', 'clear'], ['ok', 'SessionEnd', 'clear']]);
+
+  hooks.setSource(() => [hook('slow', { event: 'SessionEnd' })]);
+  const signal = AbortSignal.timeout(1200);
   const t0 = Date.now();
-  await hooks.end('clear', { ...ctx(), signal: AbortSignal.timeout(1200) });
+  await hooks.end('clear', { ...ctx(), signal });
+  assert.equal(signal.aborted, true);
   assert.ok(Date.now() - t0 < 5000, 'the slow hook was stopped when the time was up: ' + (Date.now() - t0) + ' ms');
-  const seen = runs().map((l) => [l.payload.hook_event_name, l.payload.reason]);
-  assert.deepEqual(seen.filter((x) => x[0] === 'SessionEnd').slice(0, 2), [['SessionEnd', 'clear'], ['SessionEnd', 'clear']], 'the hook for "other" did not run; the one with no matcher did');
 });
 
 test('PostToolUseFailure: told which tool and why it failed, the matcher is the tool, what the hooks add reaches the agent', async () => {

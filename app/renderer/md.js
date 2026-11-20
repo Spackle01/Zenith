@@ -37,7 +37,7 @@ window.ZMD = (() => {
     const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
     return i >= 0 ? s.slice(i + 1) : s;
   };
-  const mediaUrl = (p) => 'zenith://local/?p=' + encodeURIComponent(p);
+  const mediaUrl = window.ZDOM.fileUrl;
 
   /* ---------- inline ---------- */
   const SAFE = /^(https?:|mailto:)/i;

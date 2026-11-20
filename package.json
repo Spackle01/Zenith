@@ -1,7 +1,7 @@
 {
   "name": "zenith",
   "productName": "Zenith",
-  "version": "0.0.24-a",
+  "version": "0.0.25-a",
   "private": true,
   "description": "Zenith V2: an agent swarm desktop app. Zen is its main agent.",
   "author": "Spackle",
@@ -17,7 +17,7 @@
   "main": "app/main.cjs",
   "scripts": {
     "start": "electron .",
-    "test": "node --test test/design-docs.test.cjs test/updater.test.cjs test/markdown.test.cjs test/markdown-obsidian.test.cjs test/brain.test.cjs test/brain-tasks.test.cjs test/brain-talk.test.cjs test/news.test.cjs test/news-live.test.cjs test/melt.test.cjs test/vision.test.cjs test/agy.test.cjs test/engine-asar.test.cjs test/startup.test.cjs test/providers.test.cjs test/wires.test.cjs test/scheduler.test.cjs test/plugin-store.test.cjs test/plugin-runtime.test.cjs test/plugin-claude.test.cjs test/plugin-store-formats.test.cjs test/plugin-llm.test.cjs test/mcp-command.test.cjs test/mcp-http.test.cjs test/mcp-oauth.test.cjs test/team-save.test.cjs test/automations.test.cjs test/proctree.test.cjs test/agents-md.test.cjs test/proxy.test.cjs test/proxy-live.test.cjs test/fsutil.test.cjs test/hooks.test.cjs test/changes.test.cjs test/patch.test.cjs test/secrets.test.cjs test/transcript.test.cjs && electron test/plugin-integration.test.cjs && electron test/harness.test.cjs && electron test/parity.test.cjs && electron test/wires-live.test.cjs",
+    "test": "node --test test/design-docs.test.cjs test/updater.test.cjs test/markdown.test.cjs test/markdown-obsidian.test.cjs test/brain.test.cjs test/brain-tasks.test.cjs test/brain-talk.test.cjs test/news.test.cjs test/news-live.test.cjs test/melt.test.cjs test/vision.test.cjs test/agy.test.cjs test/engine-asar.test.cjs test/startup.test.cjs test/providers.test.cjs test/wires.test.cjs test/scheduler.test.cjs test/plugin-store.test.cjs test/plugin-runtime.test.cjs test/plugin-claude.test.cjs test/plugin-store-formats.test.cjs test/plugin-llm.test.cjs test/mcp-command.test.cjs test/mcp-http.test.cjs test/mcp-oauth.test.cjs test/team-save.test.cjs test/automations.test.cjs test/proctree.test.cjs test/textutil.test.cjs test/agents-md.test.cjs test/proxy.test.cjs test/proxy-live.test.cjs test/fsutil.test.cjs test/hooks.test.cjs test/changes.test.cjs test/patch.test.cjs test/secrets.test.cjs test/transcript.test.cjs && electron test/plugin-integration.test.cjs && electron test/harness.test.cjs && electron test/parity.test.cjs && electron test/wires-live.test.cjs",
     "dist": "electron-builder --win nsis --x64 && node scripts/check-arch.cjs",
     "postinstall": "node node_modules/electron/install.js"
   },

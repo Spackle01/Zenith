@@ -18,6 +18,8 @@ function load() {
   };
   ctx.window.zenith = undefined;
   vm.createContext(ctx);
+  // the page loads dom.js (the shared helpers, the file address among them) before md.js
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer', 'dom.js'), 'utf8'), ctx);
   vm.runInContext(src, ctx);
   ctx.window.ZMD.setWorkspace('C:\\ws');
   return ctx.window.ZMD;

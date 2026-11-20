@@ -655,7 +655,7 @@ const Automations = (() => {
 
 /* ---------- version ---------- */
 const verEl = document.getElementById('appVersion');
-if (shell && shell.app) shell.app.version().then(v => { verEl.textContent = String(v).replace(/-(\w+)$/, '$1'); }).catch(() => {});
+if (shell && shell.app) shell.app.shownVersion().then(v => { verEl.textContent = v; }).catch(() => {});
 const tabs = [...document.querySelectorAll('.tab')];
 const glow = document.querySelector('.tab-glow');
 const panels = [...document.querySelectorAll('.tab-panel')];

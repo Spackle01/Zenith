@@ -92,7 +92,6 @@ document.getElementById('btnSettings').addEventListener('click', () => { if (she
 // Pressing it installs the update, or checks right now when there is none.
 const updBtn = document.getElementById('btnUpdate');
 const updApi = shell && shell.update ? shell.update : null;
-const shownVersion = (v) => String(v || '').replace(/-(?=[a-z])/i, '');
 function paintUpdate(s) {
   const st = s && typeof s === 'object' ? s : {};
   const busy = Boolean(st.busy);
@@ -104,9 +103,9 @@ function paintUpdate(s) {
   const pct = typeof st.progress === 'number' ? ' ' + Math.round(st.progress * 100) + '%' : '';
   const label = busy
     ? (st.phase === 'checking' ? 'Checking for updates' : st.phase === 'downloading' ? 'Downloading the update' + pct : st.phase === 'confirming' ? 'Update' : 'Installing the update')
-    : st.available ? 'Update to ' + shownVersion(st.latest)
+    : st.available ? 'Update to ' + (st.latestShown || st.latest)
     : st.error ? 'Could not check for updates'
-    : 'Zenith is up to date' + (st.current ? ' (' + shownVersion(st.current) + ')' : '');
+    : 'Zenith is up to date' + (st.current ? ' (' + (st.currentShown || st.current) + ')' : '');
   updBtn.setAttribute('aria-label', label);
   updBtn.title = label;
 }
@@ -978,7 +977,7 @@ function skillCreatorPrompt(idea) {
 }
 
 // A file of the project (an attachment, a picture) as an address the window may load.
-const fileUrl = (p) => 'zenith://local/?p=' + encodeURIComponent(p);
+const { fileUrl } = window.ZDOM;
 const PB = (() => {  const host = document.getElementById('pb');
   const picker = document.getElementById('filePick');
   const ARROW_UP = [12, 4.5, 18.5, 11, 14.25, 11, 14.25, 19.5, 9.75, 19.5, 9.75, 11, 5.5, 11];

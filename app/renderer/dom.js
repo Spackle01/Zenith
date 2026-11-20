@@ -11,5 +11,7 @@ window.ZDOM = (() => {
   // A JSON value kept in this window's local storage; a missing, damaged or blocked store gives the fallback.
   const readJson = (key, fallback) => { try { const v = JSON.parse(localStorage.getItem(key) || 'null'); return v == null ? fallback : v; } catch (e) { return fallback; } };
   const writeJson = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* storage blocked or full */ } };
-  return { el, svg, readJson, writeJson };
+  // The address under which the program serves a file of the workspace to a window (main.cjs, the zenith: protocol).
+  const fileUrl = (p) => 'zenith://local/?p=' + encodeURIComponent(p);
+  return { el, svg, readJson, writeJson, fileUrl };
 })();

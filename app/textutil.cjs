@@ -23,6 +23,8 @@ const clip = (s, n) => { s = String(s == null ? '' : s); return s.length > n ? s
 const squash = (s, n) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n);
 // A module that is loaded when it is first used, not when the program starts: const crypto = lazy(() => require('node:crypto')); crypto().randomUUID()
 const lazy = (load) => { let value, loaded = false; return () => { if (!loaded) { value = load(); loaded = true; } return value; }; };
+// A version as people write it: 0.0.24-a is 0.0.24a (the dash before a letter goes; 1.2.3-beta.1 is 1.2.3beta.1 and nothing else changes).
+const shownVersion = (v) => String(v || '').replace(/-(?=[a-z])/i, '');
 const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch (e) { return false; } };
 
-module.exports = { oneLine, clip, squash, lazy, clock, nameOf, lower, asList, slug, isDir };
+module.exports = { oneLine, clip, squash, lazy, shownVersion, clock, nameOf, lower, asList, slug, isDir };

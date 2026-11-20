@@ -4,6 +4,7 @@ const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Not
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { shownVersion } = require('./textutil.cjs');
 
 // Logs what would otherwise open Electron's raw error box, and brings a crashed window back.
 require('./crash-guard.cjs').install();
@@ -275,10 +276,12 @@ ipcMain.handle('plugins:toggle', (e, id, enabled) => pluginSender(e) ? plugins.t
 
 ipcMain.on('settings:open', openSettings);
 ipcMain.handle('app:version', () => app.getVersion());
+ipcMain.handle('app:shownVersion', () => shownVersion(app.getVersion()));
 
 // Updates: the button in the corner lights up by itself when a newer Zenith has been released (updater.cjs).
 // 0.0.18-a is written the way the releases are named: 0.0.18a.
-const shownVersion = (v) => String(v || '').replace(/-(?=[a-z])/i, '');
+// Include formatted versions alongside the raw values used by the updater.
+const updateView = (state) => ({ ...state, currentShown: shownVersion(state.current), latestShown: shownVersion(state.latest) });
 let _updater = null;
 function getUpdater() {
   if (_updater) return _updater;
@@ -290,7 +293,7 @@ function getUpdater() {
     api: process.env.ZENITH_UPDATE_API || undefined,
     allowHttp: Boolean(process.env.ZENITH_UPDATE_API),
     firstDelay: Number(process.env.ZENITH_UPDATE_FIRST_MS) || undefined,
-    onChange: (state) => broadcast('update:changed', state),
+    onChange: (state) => broadcast('update:changed', updateView(state)),
     openExternal: (url) => shell.openExternal(url),
     confirm: async (info) => {
       const mb = info.size ? ' (' + Math.max(1, Math.round(info.size / 1048576)) + ' MB)' : '';
@@ -316,8 +319,8 @@ function getUpdater() {
   return _updater;
 }
 const updateSender = (e) => win && !win.isDestroyed() && e.sender === win.webContents;
-ipcMain.handle('update:state', (e) => (updateSender(e) ? getUpdater().state() : null));
-ipcMain.handle('update:check', (e) => (updateSender(e) ? getUpdater().check(true) : null));
+ipcMain.handle('update:state', (e) => (updateSender(e) ? updateView(getUpdater().state()) : null));
+ipcMain.handle('update:check', async (e) => (updateSender(e) ? updateView(await getUpdater().check(true)) : null));
 ipcMain.handle('update:install', (e) => (updateSender(e) ? getUpdater().install() : { ok: false, error: 'Not allowed.' }));
 
 let _providers = null, _clis = null, _catalog = null;

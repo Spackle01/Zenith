@@ -10,6 +10,7 @@ const { execFileSync, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { killTree } = require('../app/proctree.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const APP = path.join(ROOT, 'app');
@@ -209,12 +210,14 @@ test('window finishes loading quickly even when two enabled MCP servers never re
   const userData = path.join(tmp, 'userData');
   const pluginsDir = path.join(userData, 'plugins');
   fs.mkdirSync(pluginsDir, { recursive: true });
+  // Ignore the handshake, but exit if the app closes its end of the pipe.
+  const hungArgs = ['-e', "process.stdin.resume(); process.stdin.on('end', () => process.exit(0)); setTimeout(() => {}, 60000);"];
   const rec = (id) => ({
     id, name: id, version: '1.0.0', description: 'Hung MCP regression fixture',
     repository: '', commit: null, directory: null, enabled: true, status: 'enabled', error: null,
     capabilities: ['mcp'],
-    manifest: { mcp: { command: electronExe, args: ['-e', 'setTimeout(()=>{},60000)'] } },
-    mcp: { package: '', version: '', args: ['-e', 'setTimeout(()=>{},60000)'], command: electronExe, env: { ELECTRON_RUN_AS_NODE: '1' } },
+    manifest: { mcp: { command: electronExe, args: hungArgs } },
+    mcp: { package: '', version: '', args: hungArgs, command: electronExe, env: { ELECTRON_RUN_AS_NODE: '1' } },
     kind: 'mcp',
   });
   fs.writeFileSync(path.join(pluginsDir, 'registry.json'), JSON.stringify({ version: 1, plugins: [rec('hung-1'), rec('hung-2')] }, null, 2));
@@ -228,28 +231,27 @@ test('window finishes loading quickly even when two enabled MCP servers never re
       console.log('PROBE:' + JSON.stringify({ ev: 'window-created', ts: Date.now() }));
       win.webContents.once('did-finish-load', () => {
         console.log('PROBE:' + JSON.stringify({ ev: 'did-finish-load', ts: Date.now() }));
-        setTimeout(() => app.exit(0), 150);
+        setTimeout(() => app.quit(), 150);
       });
     });
     require(${JSON.stringify(path.join(APP, 'main.cjs'))});
   `);
 
-  const killTree = (pid) => {
-    if (!pid) return;
-    try {
-      if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-      else process.kill(-pid, 'SIGKILL');
-    } catch {}
-  };
-
   try {
-    const res = await new Promise((resolve) => {
+    const res = await new Promise((resolve, reject) => {
       const t0 = Date.now();
       const child = spawn(electronExe, [probe, '--user-data-dir=' + userData], {
         cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
       });
       let buf = '', windowCreatedMs = null, didFinishLoadMs = null;
-      const timer = setTimeout(() => killTree(child.pid), 15000);
+      let stderr = '', timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killTree(child, { signal: 'SIGKILL' });
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, 15000);
+      child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
       child.stdout.on('data', (d) => {
         buf += d.toString();
         let i;
@@ -262,9 +264,16 @@ test('window finishes loading quickly even when two enabled MCP servers never re
           if (ev.ev === 'did-finish-load' && didFinishLoadMs == null) didFinishLoadMs = ev.ts - t0;
         }
       });
-      child.on('exit', () => {
+      child.once('error', (error) => {
         clearTimeout(timer);
-        killTree(child.pid);
+        reject(error);
+      });
+      child.once('close', (code, signal) => {
+        clearTimeout(timer);
+        if (timedOut || code !== 0) {
+          reject(new Error(`Electron ${timedOut ? 'timed out' : `exited with ${signal || code}`}\n${stderr}`));
+          return;
+        }
         resolve({ windowCreatedMs, didFinishLoadMs });
       });
     });

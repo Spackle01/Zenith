@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('zenith', {
   },
   app: {
     version: () => ipcRenderer.invoke('app:version'),
+    shownVersion: () => ipcRenderer.invoke('app:shownVersion'),
   },
   providers: {
     list: () => ipcRenderer.invoke('providers:list'),

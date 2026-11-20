@@ -137,7 +137,7 @@ const checkpointTail = (hard) => (Number(process.env.ZENITH_CHECKPOINT_TAIL) || 
 const CHECKPOINT_MIN_HEAD = 8000;        // less than this is not worth a model call
 const CHECKPOINT_INPUT = 260000;         // most of the old history shown to the one that writes the checkpoint
 const FIRST_KEPT = 20000;                // the first message (the task) stays whole when it is at most this long
-const { clip } = require('./textutil.cjs');
+const { clip, shownVersion } = require('./textutil.cjs');
 
 // Where the part that stays begins: the newest messages that make up `tail` characters, moved forward off a tool result (a result must
 // stay with the assistant message that asked for it). Messages 0 (system) and 1 (the task) are never part of what is summed up.
@@ -342,7 +342,7 @@ const apiEffort = new Map();     // "provider/model/want" -> value that worked (
 const effortLadder = (e) => (e === 'max' || e === 'xhigh' ? [e, 'high', null] : [e, null]);
 
 /* ---------- API providers ---------- */
-const USER_AGENT = () => 'zenith/' + app.getVersion().replace(/-(\w+)$/, '$1');
+const USER_AGENT = () => 'zenith/' + shownVersion(app.getVersion());
 const MAX_OUT = 8192;
 
 // One request with everything that can go wrong on the way handled: an effort the provider rejects is
