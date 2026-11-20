@@ -786,6 +786,63 @@ app.whenReady().then(async () => {
     check('without keepOnError (the swarm\'s own agents) a failed turn leaves no session to resume', !dropped.ref, JSON.stringify(dropped));
     clis.pathOf = was.pathOf; clis.agySlug = was.agySlug;
   }
+
+  /* ---------- F3b. Codex's own sub-agents are switched off, so only Zenith's team tools exist ---------- */
+  // Codex 0.170 has a multi-agent layer of its own (spawn_agent + a rule "only when the user explicitly asks") that the model weighed
+  // against team_start: a lead did the job alone and, asked why, quoted that rule. The keys that remove it must be sent; a Codex that
+  // does not know them refuses to start, and the turn then runs again without them.
+  console.log('\nF3b. Codex without its own sub-agents');
+  {
+    const clis = require('../app/clis.cjs');
+    const was = clis.pathOf;
+    const log = path.join(tmp, 'codex-argv.log');
+    const mode = path.join(tmp, 'codex-mode.txt');       // "boom": fail for another reason; "old": refuse the multi_agent_v2 keys; else answer
+    const js = path.join(tmp, 'fake-codex.js');
+    fs.writeFileSync(js, [
+      "const fs = require('fs'); const argv = process.argv.slice(2).join(' ');",
+      "fs.appendFileSync(" + JSON.stringify(log) + ", argv + '\\n');",
+      "let how = ''; try { how = fs.readFileSync(" + JSON.stringify(mode) + ", 'utf8').trim(); } catch (e) {}",
+      "let buf = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', (d) => { buf += d; });",
+      "process.stdin.on('end', () => {",
+      "  if (how === 'boom') { process.stderr.write('Error: the model is overloaded\\n'); process.exit(1); }",
+      "  if (how === 'old' && /multi_agent_v2/.test(argv)) { process.stderr.write('Error: invalid type: map, expected a boolean\\nin `features`\\n'); process.exit(1); }",
+      "  const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');",
+      "  out({ type: 'thread.started', thread_id: 'thr-1' }); out({ type: 'turn.started' });",
+      "  out({ type: 'item.completed', item: { type: 'agent_message', text: 'Codex answers.' } }); out({ type: 'turn.completed' });",
+      "});",
+    ].join('\n'));
+    const bin = path.join(tmp, process.platform === 'win32' ? 'fake-codex.cmd' : 'fake-codex.sh');
+    fs.writeFileSync(bin, process.platform === 'win32'
+      ? '@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"' + process.execPath + '" "' + js + '" %*\r\n'
+      : '#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec "' + process.execPath + '" "' + js + '" "$@"\n', { mode: 0o755 });
+    clis.pathOf = (id) => (id === 'codex' ? bin : was(id));
+    const CODEX = { group: 'subs', provider: 'codex', id: 'fake-codex', name: 'Fake Codex' };
+    const run = () => engine.turn({ model: CODEX, sys: 'You are the lead.', caller: 'codex-test', signal: new AbortController().signal, tools: null, messages: [{ role: 'user', content: 'build the seahorse page' }] }).then((t) => 'ok:' + t, (e) => 'err:' + e.message);
+    const lines = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : []);
+    const keys = ['features.multi_agent_v2.disable_native_tools=true', 'features.multi_agent_v2.usage_hint_enabled=false', "features.multi_agent_v2.multi_agent_mode_hint_text=''"];
+    const has = (l) => keys.every((k) => l.includes(k));
+
+    fs.writeFileSync(mode, 'ok');
+    const r1 = await run();
+    check('a Codex turn takes Codex\'s own sub-agent tools and both of its hints out (the three multi_agent_v2 keys)', r1 === 'ok:Codex answers.' && lines().length === 1 && has(lines()[0]) && /features\.multi_agent=false/.test(lines()[0]), r1 + ' | ' + (lines()[0] || '').slice(0, 400));
+
+    fs.writeFileSync(mode, 'boom');
+    const r2 = await run();
+    fs.writeFileSync(mode, 'ok');
+    const r3 = await run();
+    check('a failure of another kind is reported as it is and does not switch the keys off', r2 === 'err:Error: the model is overloaded' && lines().length === 3 && has(lines()[1]) && has(lines()[2]) && r3 === 'ok:Codex answers.', r2 + ' | ' + lines().length);
+
+    fs.writeFileSync(mode, 'old');
+    const r4 = await run();
+    const l4 = lines();
+    check('a Codex that refuses the keys ("expected a boolean") gets the turn again without them', r4 === 'ok:Codex answers.' && l4.length === 5 && has(l4[3]) && !/multi_agent_v2/.test(l4[4]) && /features\.multi_agent=false/.test(l4[4]), r4 + ' | ' + l4.length);
+    const r5 = await run();
+    const l5 = lines();
+    check('and it is not asked again with them for the rest of the session', r5 === 'ok:Codex answers.' && l5.length === 6 && !/multi_agent_v2/.test(l5[5]), r5 + ' | ' + l5.length);
+    check('the refusal is recognised by what Codex says, not by anything else', engine.configRefused('Error: invalid type: map, expected a boolean\nin `features`') && !engine.configRefused('Error: the model is overloaded') && !engine.configRefused(''));
+    check('the switches are the same ones the module exports', JSON.stringify(engine.CODEX_AGENTS_OFF) === JSON.stringify(keys) && !engine.codexFeatureArgs(false).join(' ').includes('multi_agent_v2') && engine.codexFeatureArgs(true).join(' ').includes('disable_native_tools'));
+    clis.pathOf = was;
+  }
   const chatSrc = fs.readFileSync(path.join(__dirname, '..', 'app', 'chat.cjs'), 'utf8');
   const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
   check('the main agent\'s turns keep a CLI session that breaks off, and the window keeps the message and what was said when a turn ends in an error',

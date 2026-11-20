@@ -31,12 +31,20 @@
   let agents = false;
   try { agents = localStorage.getItem(KEY) === '1'; } catch (e) { /* off is the default */ }
   const shown = () => !PANES.some((a) => body.hasAttribute(a));
+  let mark = null, empty = null;   // the waiting mark and the element that holds it
+  function liven() {
+    if (!mark || !empty) return;
+    if (!shown() || empty.classList.contains('off')) mark.stop();
+    else if (reduce.matches) { mark.stop(); mark.frame(2.6); }
+    else mark.play();
+  }
   function sync() {
     body.toggleAttribute('data-agents', agents);
     btn.setAttribute('aria-pressed', String(agents));
     const on = shown();
     pane.inert = !on;
     pane.setAttribute('aria-hidden', String(!on));
+    liven();
     if (on && dirty) schedule();
   }
   btn.addEventListener('click', () => {
@@ -542,9 +550,13 @@
   let first = true;               // the cards of the first list are not "new"
   let latest = null, dirty = false, timer = 0, lastRun = 0;
 
-  const empty = el('div', 'news-empty');
-  empty.innerHTML = '<svg viewBox="0 0 76 64" aria-hidden="true" fill="currentColor"><circle cx="16" cy="14" r="3"/><circle cx="42" cy="8" r="3"/><circle cx="66" cy="20" r="3"/><circle cx="10" cy="46" r="3"/><circle cx="36" cy="54" r="3"/><circle cx="62" cy="44" r="3"/></svg>';
+  empty = el('div', 'news-empty');
+  // Zenith's own waiting mark (melt.js): a core dot and three drops of one liquid that leave it one by one and flow back one by one.
+  // It only moves while it can be seen.
+  mark = window.ZMELT ? window.ZMELT.make() : null;
+  if (mark) empty.append(mark.el);
   pane.append(empty);
+  liven();
 
   function ago(ms) {
     const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
@@ -650,7 +662,8 @@
       if (next !== c.el) grid.insertBefore(c.el, next);
       anchor = c.el;
     }
-    empty.hidden = list.length > 0;
+    empty.classList.toggle('off', list.length > 0);
+    liven();
     first = false;
   }
 

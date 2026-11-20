@@ -135,7 +135,11 @@ only for `warn`.
 
 - A card opens in place on a click (or Enter): the detail, a larger picture, the author and "12 s ago". Several can be open.
 - A dot on a card says it changed since you last pointed at it; an update also draws a hairline that fades.
-- Nothing to tell yet shows six quiet dots and no text.
+- Nothing to tell yet shows Zenith's waiting mark and no text: a core dot with three drops of one liquid. The drops leave the core one
+  by one, hang from it by a thin neck, and flow back in one by one, melting into it like drops of water; every join is a smooth
+  curve. It is drawn by `app/renderer/melt.js` (`ZMELT.make()` gives an `<svg>` in the current text colour, `frame(t)` draws any
+  moment of the 6.1 s loop, `play()` / `stop()` run it), only moves while the column is on screen and empty, goes out with a blur
+  when the first news arrives, and is a still picture under reduced motion. Test: `test/melt.test.cjs`.
 - **Display Agents** is a toggle (remembered). On, the tree takes the place of the news with "Agents active: N" on top; off, the
   news comes back. The Plugins, Design and Brain panes still replace either.
 - Two half-width blocks sit side by side and are as tall as each other.

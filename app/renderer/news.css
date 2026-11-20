@@ -36,11 +36,14 @@
 .news-scroll::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .news-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: dense; gap: 8px; align-items: stretch; }
 
-/* nothing to tell yet: six quiet dots, no text */
-.news-empty { position: absolute; inset: 0; display: grid; place-items: center; padding-bottom: 12%; color: var(--fg-4); pointer-events: none; }
-.news-empty svg { width: 76px; height: 64px; animation: nw-breathe 5s ease-in-out infinite; }
-.news-empty[hidden] { display: none; }
-@keyframes nw-breathe { 50% { opacity: .45; } }
+/* nothing to tell yet: Zenith's waiting mark (melt.js), no text. A core dot and three drops of one liquid that leave it one by one,
+   hang by a thin neck, and flow back one by one. It takes its colour from here; it goes out with a blur when the first news comes. */
+.news-empty {
+  position: absolute; inset: 0; display: grid; place-items: center; padding-bottom: 12%; color: var(--fg-2); pointer-events: none;
+  transition: opacity 360ms ease, transform 460ms var(--ease-out), filter 360ms ease, visibility 0s linear 460ms;
+}
+.news-empty.off { opacity: 0; transform: scale(.88); filter: blur(5px); visibility: hidden; }
+.melt { display: block; width: 104px; height: 104px; overflow: visible; }
 
 /* ---------- a block ---------- */
 .nc {
@@ -298,5 +301,5 @@
 .nrk-r:not([data-top]) .nb-track i { background: color-mix(in srgb, var(--ink) 48%, transparent); }
 
 @media (prefers-reduced-motion: reduce) {
-  .nc, .nc *, .news-empty svg { animation: none !important; transition-duration: 1ms !important; }
+  .nc, .nc * { animation: none !important; transition-duration: 1ms !important; }
 }

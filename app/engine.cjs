@@ -602,7 +602,35 @@ const CODEX_OFF = ['plugins', 'apps', 'multi_agent', 'image_generation', 'shell_
   'skill_search', 'tool_suggest', 'browser_use', 'computer_use', 'sleep_tool', 'in_app_browser', 'workspace_dependencies', 'skill_mcp_dependency_install'];
 const tomlStr = (s) => (s.includes("'") ? null : "'" + s.replace(/\\/g, '/') + "'");
 
+// Codex 0.170 brings a multi-agent layer of its own (spawn_agent, wait_agent and more, plus a developer rule about when to use
+// them) that the model catalog switches on whatever features.multi_agent says. It collides with Zenith's team tools: the model
+// weighs two kinds of sub-agents and, told "only when the user explicitly asks", does the work alone instead of calling team_start
+// (a lead on GPT-6.2 built a page by itself and, asked why, quoted that rule). These keys take the tools and both hints out of
+// what the model sees (checked with `codex debug prompt-input`: no spawn_agent and no multi_agent text left). A Codex that does
+// not know them refuses to start ("invalid type: map, expected a boolean"); runCodex then starts again without them, for good.
+const CODEX_AGENTS_OFF = ['features.multi_agent_v2.disable_native_tools=true', 'features.multi_agent_v2.usage_hint_enabled=false', "features.multi_agent_v2.multi_agent_mode_hint_text=''"];
+let codexAgentKeys = true;
+const configRefused = (text) => /invalid type: map|expected a boolean|unknown field[^\n]*multi_agent_v2|multi_agent_v2[^\n]*(unknown|invalid)/i.test(String(text || ''));
+
+// The "-c key=value" switches that turn off what a Zenith chat does not need; agentKeys: also take out Codex's own sub-agents.
+function codexFeatureArgs(agentKeys) {
+  const args = [];
+  for (const c of ['include_environment_context', 'include_permissions_instructions', 'include_apps_instructions', 'include_collaboration_mode_instructions']) args.push('-c', c + '=false');
+  args.push('-c', 'project_doc_max_bytes=0', '-c', 'web_search=disabled');
+  for (const f of CODEX_OFF) args.push('-c', 'features.' + f + '=false');
+  if (agentKeys) for (const c of CODEX_AGENTS_OFF) args.push('-c', c);
+  return args;
+}
+
 async function runCodex(o) {
+  try { return await runCodexOnce(o, codexAgentKeys); }
+  catch (e) {
+    if (codexAgentKeys && e && e.configRefused) { const text = await runCodexOnce(o, false); codexAgentKeys = false; return text; }
+    throw e;
+  }
+}
+
+async function runCodexOnce(o, agentKeys) {
   const bin = clis.pathOf('codex');
   if (!bin) throw new Error('Codex is not connected.');
   const resume = resumeOf(o);
@@ -611,11 +639,14 @@ async function runCodex(o) {
     : ['exec', '--json', '--skip-git-repo-check', '--sandbox', 'read-only', '-m', o.model.id];
   const cleanup = [];
   // Our prompt replaces Codex's built-in coding-agent prompt; context blocks and tools a chat doesn't need are off.
-  // Codex always defers MCP tools behind its tool search and keeps its own spawn_agent tool, so it is told where ours are.
+  // Codex always defers MCP tools behind its tool search, so it is told where ours are. Without the agent keys it also still has
+  // its own spawn_agent and a rule that sub-agents need an explicit request: it is told that rule is not about Zenith's tools.
   const withTools = Boolean(o.tools && o.tools.length);
   const sys = withTools
     ? o.sys + '\n\nYour tools are on the MCP server "zenith": ' + o.tools.map((t) => 'mcp__zenith__' + t.name).join(', ') +
-      '. Find them with tool search. Never use spawn_agent or other built-in agent tools; subagents only exist through these.'
+      (agentKeys
+        ? '. Find them with tool search. They are the only agent tools you have: use them as your instructions say.'
+        : '. Find them with tool search. Never use spawn_agent or other built-in agent tools. Zenith\'s tools above are the subagents here, and Codex\'s own rule that sub-agents need an explicit request does not apply to them: use them as your instructions say.')
     : o.sys;
   let input = resume ? o.resumeInput : transcript(o.messages);
   const sysFile = tmpFile('instructions', '.md');
@@ -625,10 +656,8 @@ async function runCodex(o) {
     cleanup.push(() => { try { fs.unlinkSync(sysFile); } catch (e) {} });
     args.push('-c', 'model_instructions_file=' + sysPath);
   } else if (!resume) input = sys + '\n\n' + input;
-  for (const c of ['include_environment_context', 'include_permissions_instructions', 'include_apps_instructions', 'include_collaboration_mode_instructions']) args.push('-c', c + '=false');
-  args.push('-c', 'project_doc_max_bytes=0', '-c', 'web_search=disabled');
+  args.push(...codexFeatureArgs(agentKeys));
   if (o.effort) args.push('-c', "model_reasoning_effort='" + o.effort + "'");
-  for (const f of CODEX_OFF) args.push('-c', 'features.' + f + '=false');
   if (withTools) {
     const b = await bridgeRun(o.caller);
     cleanup.push(b.cleanup);
@@ -645,11 +674,12 @@ async function runCodex(o) {
     const child = spawnCli(bin, args);
     const onAbort = () => killTree(child);
     o.signal.addEventListener('abort', onAbort, { once: true });
-    let out = '', failed = null, err = '', thread = resume || '', dead = false;
+    let out = '', failed = null, err = '', thread = resume || '', dead = false, began = false;
     const watch = watchCli(o, child, () => { dead = true; });
     lines(child.stdout, (l) => {
       watch.alive();
       let j; try { j = JSON.parse(l); } catch (e) { return; }
+      began = true;
       if (j.type === 'thread.started' && typeof j.thread_id === 'string') thread = j.thread_id;
       else if (j.type === 'item.completed' && j.item && j.item.type === 'agent_message' && j.item.text) {
         const t = (out ? '\n\n' : '') + j.item.text;
@@ -671,7 +701,12 @@ async function runCodex(o) {
       if (code === 'turn') setTimeout(() => killTree(child), EXIT_GRACE).unref();
       if (o.signal.aborted) return reject(new Aborted());
       if (dead) return reject(new Error('Codex stopped responding.'));
-      if (!out) return reject(new Error(failed || short(err) || 'Codex exited (' + code + ').'));
+      if (!out) {
+        const e = new Error(failed || short(err) || 'Codex exited (' + code + ').');
+        // Codex refused its settings before it did anything: the agent keys are not known to this version
+        if (agentKeys && !began && configRefused(err)) e.configRefused = true;
+        return reject(e);
+      }
       if (o.onUsage) o.onUsage({ in: estimate(input.length + sys.length), out: estimate(out.length) });
       keepSession(o, thread);
       resolve(out);
@@ -803,4 +838,4 @@ function turn(o) {
   return Promise.reject(new Error('Unknown model.'));
 }
 
-module.exports = { turn, setTools, setScheduler, Aborted, compact, sizeOf, asarUnpacked };
+module.exports = { turn, setTools, setScheduler, Aborted, compact, sizeOf, asarUnpacked, codexFeatureArgs, configRefused, CODEX_AGENTS_OFF };
