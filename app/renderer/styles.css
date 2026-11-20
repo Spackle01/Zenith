@@ -530,6 +530,15 @@
 .msg.me::before { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: 1px; background: linear-gradient(to bottom, transparent 0%, var(--ink) 30%, var(--ink) 70%, transparent 100%); }
 .msg.me .files-att { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; margin-top: 6px; }
 .msg.me .files-att span { font: 400 11px/18px var(--f-mono); color: var(--fg-2); padding: 0 6px; background: color-mix(in srgb, var(--ink) 7%, transparent); border-radius: 9px; }
+/* a note written while the agent works: dim with a breathing dot until the agent has it, then a tick; a dash when the turn ended without it */
+.msg.me[data-note] { transition: opacity 360ms ease; }
+.msg.me[data-note="sent"] { opacity: .55; }
+.msg.me[data-note="unread"] { opacity: .5; }
+.msg.me[data-note]::after { content: ""; position: absolute; left: -17px; top: .62em; animation: note-in 280ms var(--ease) both; }
+.msg.me[data-note="sent"]::after { width: 5px; height: 5px; margin: 1px 0 0 1px; border-radius: 50%; background: var(--fg-3); animation: breathe 2.2s var(--ease) infinite; }
+.msg.me[data-note="read"]::after { width: 8px; height: 4px; border-left: 1.5px solid var(--fg-2); border-bottom: 1.5px solid var(--fg-2); transform: rotate(-45deg); }
+.msg.me[data-note="unread"]::after { width: 7px; height: 1.5px; margin-top: 2px; background: var(--fg-3); }
+@keyframes note-in { from { opacity: 0; } }
 .msg.zen { position: relative; align-self: stretch; padding-left: 13px; color: var(--ink); }
 .msg.zen code { padding: 0 5px; border-radius: 6px; background: color-mix(in srgb, var(--ink) 8%, transparent); font: 400 12px/1.5 var(--f-mono); }
 .chat-cmd { color: var(--cmd); font-weight: 500; }

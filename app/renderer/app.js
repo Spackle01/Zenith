@@ -1555,7 +1555,17 @@ const PB = (() => {  const host = document.getElementById('pb');
   const drafted = () => { st.onDraft && st.onDraft(input.value); };
   function send() {
     const canSend = input.value.trim().length > 0 || st.attachments.length > 0;
-    if (!canSend || (st.busy && !/^\/(stop|loop\s+stop|goal\s+stop)\s*$/i.test(input.value.trim()))) return;
+    const stopping = /^\/(stop|loop\s+stop|goal\s+stop)\s*$/i.test(input.value.trim());
+    if (st.busy && !stopping) {
+      // While the agent works, Enter hands it a note (it reads it at its next step; the turn is not stopped). A command waits for the turn.
+      const note = input.value.trim();
+      if (!note || note.startsWith('/') || !st.onNote) return;
+      input.value = ''; st.dismissed = false; closeMenus();
+      autosize(); render(); input.focus(); drafted();
+      st.onNote(note);
+      return;
+    }
+    if (!canSend) return;
     if (adding.size) return;
     const typed = input.value.trim();
     const only = st.attachments.every((f) => f.image);
@@ -1816,6 +1826,7 @@ function chatFinish(c) {
   }
   current = null;
   PB.setBusy(false);
+  settleNotes(c);
   scroll();
   Loop.idle();
 }
@@ -1866,6 +1877,10 @@ function onChatEvent(ev) {
     renderTodo(c, ev.todos);
   } else if (ev.type === 'present' && Array.isArray(ev.files)) {
     renderPresent(c, ev.files);
+  } else if (ev.type === 'note' && ev.note) {
+    // the agent has been given a note the user wrote while it worked
+    const n = c.notes && c.notes.get(ev.note);
+    if (n) { n.read = true; n.el.dataset.note = 'read'; }
   } else if (ev.type === 'goal') {
     if (ev.state === 'complete') chatEvent('mgr', '<b>Goal</b> · <span class="ok">complete</span>');
     else if (ev.state === 'blocked') chatEvent('mgr', '<b>Goal</b> · blocked');
@@ -2234,10 +2249,47 @@ async function ask(text, meta, extra, shown) {
     onChatEvent({ id: c.id, type: 'error', text: 'Could not send the message.' });
   }
 }
+// A note: what the user writes while the agent works. It sits in the chat like any message of the user (dim, with a dot, until the
+// agent has it; a tick when it has) and in the history in its place; the agent reads it at its next step, the turn goes on.
+function sendNote(text) {
+  const c = current;
+  if (!c || c.finished || !text || !shell || !shell.chat || !shell.chat.note) return;
+  const n = { id: newId(), text, el: userMessage(text), turn: { role: 'user', content: text }, read: false };
+  n.el.dataset.note = 'sent';
+  // what the agent says next starts below the note
+  chatFlush(c); c.seg = null;
+  if (c.thought) c.thought.settle();
+  logEl.appendChild(n.el);
+  c.thought = thoughtLine();
+  history.push(n.turn);
+  (c.notes = c.notes || new Map()).set(n.id, n);
+  scroll(); saveChat();
+  shell.chat.note({ id: c.id, note: n.id, text }).catch(() => false).then((ok) => {
+    if (ok) return;
+    // There was no turn left to give it to (it ended just now): it goes out as a message of its own
+    c.notes.delete(n.id);
+    n.el.remove();
+    const i = history.indexOf(n.turn); if (i >= 0) history.splice(i, 1);
+    let tries = 0;
+    const go = () => { if (current && tries++ < 40) return setTimeout(go, 120); handleSend(text, { attachments: [], model: PB.model(), effort: PB.effort(), autoText: false }); };
+    go();
+  });
+}
+// At the end of a turn, the notes the agent never read: after a Stop or an error they stay as written, marked; after a normal end they are
+// the next message (the agent had finished before it came to them).
+function settleNotes(c) {
+  const left = c.notes ? [...c.notes.values()].filter((n) => !n.read) : [];
+  if (!left.length) return;
+  if (c.err || c.stopped) { for (const n of left) n.el.dataset.note = 'unread'; return; }
+  for (const n of left) { n.el.remove(); const i = history.indexOf(n.turn); if (i >= 0) history.splice(i, 1); }
+  const text = left.map((n) => n.text).join('\n\n');
+  setTimeout(() => handleSend(text, { attachments: [], model: PB.model(), effort: PB.effort(), autoText: false }), 0);
+}
 function stopChat() {
   const c = current;
   if (!c) return;
   if (shell && shell.chat) shell.chat.cancel(c.id);
+  c.stopped = true;
   c.finished = true;            // finish locally right away; late events for this id are ignored
   if (!c.raf) chatFinish(c);
 }
@@ -2512,6 +2564,7 @@ const HM = (() => {
 
 PB.on({
   onSend: handleSend,
+  onNote: sendNote,
   onStop: stopChat,
   onDraft: text => Drafts.set(chatId, text),
   onModel: (m, o) => {

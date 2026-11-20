@@ -663,6 +663,8 @@ function getChat() {
 }
 ipcMain.handle('chat:send', (e, req) => getChat().send(e.sender, req));
 ipcMain.on('chat:cancel', (_e, id) => { if (_chat) _chat.cancel(id); });
+// A message written while the turn works: true when the lead will read it, false when there is no turn any more.
+ipcMain.handle('chat:note', (_e, req) => Boolean(_chat && req && _chat.note(String(req.id || ''), req.text, req.note)));
 ipcMain.handle('chat:compact', (_e, req) => getChat().compact(req));
 ipcMain.on('chat:approve', (_e, key, ok) => { if (_chat) _chat.approve(String(key || ''), ok === true); });
 ipcMain.on('access:set', (_e, mode) => getChat().setAccess(mode));

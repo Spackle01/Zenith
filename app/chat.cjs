@@ -208,10 +208,14 @@ function send(contents, req) {
   let finished = false;
   const job = {
     abort: new AbortController(), cancelled: false, goalState: null,
+    notes: new Map(),      // note id -> whether the lead has been given it (notes the user wrote while it worked, see note())
     emit: (type, text, extra) => { if (!finished && !contents.isDestroyed()) contents.send('chat:event', { id, type, text, ...(extra || {}) }); },
   };
   const close = (type, msg) => {
     if (finished) return;
+    // Notes the lead never got (the turn ended or was stopped first) are taken back out of its mail; the window knows which they are
+    // (the ones it was never told were read) and decides what to do with them.
+    if ([...job.notes.values()].some((read) => !read)) swarm.dropNotes();
     job.emit(type, msg);
     finished = true; jobs.delete(id); swarm.end();
     if (mainJob === job) mainJob = null;
@@ -306,8 +310,9 @@ function send(contents, req) {
           if (text) { out += (out ? '\n\n' : '') + text; roundText += (roundText ? '\n\n' : '') + text; }
           msgs = hist || [...msgs, { role: 'assistant', content: text || '(waiting for subagents)' }];
           remember(mem, hist);
-          // One agent works alone: its engine turn already ran the whole tool loop.
-          if (solo) break;
+          // One agent works alone: its engine turn already ran the whole tool loop. A note the user wrote at the end of it is still
+          // to be answered, so the turn goes on once with it.
+          if (solo && !swarm.hasNote()) break;
           // Subagents still running: wait for them (or for a message from one) and continue with what came in.
           const pending = swarm.runningChildren('main');
           if (!(pending.length || swarm.hasMail()) || k >= AUTO_CONTINUE || job.goalState) break;
@@ -392,6 +397,18 @@ async function compact(req) {
   }
 }
 
+// A message the user writes while the turn works, without stopping it: the lead reads it at its next step (swarm.noteFromUser says how
+// each kind of model gets it). false when there is no turn to give it to (it ended just now): the window then sends it as a message.
+function note(id, text, noteId) {
+  const job = jobs.get(id);
+  if (!job || job.cancelled) return false;
+  const nid = typeof noteId === 'string' && /^[\w-]{1,64}$/.test(noteId) ? noteId : 'n' + (++seq);
+  job.notes.set(nid, false);
+  const ok = swarm.noteFromUser(typeof text === 'string' ? text : '', () => { job.notes.set(nid, true); job.emit('note', null, { note: nid, read: true }); });
+  if (!ok) job.notes.delete(nid);
+  return ok;
+}
+
 function cancel(id) {
   const job = jobs.get(id);
   if (!job) return;
@@ -405,4 +422,4 @@ function cancel(id) {
 
 function cancelAll() { for (const id of [...jobs.keys()]) cancel(id); swarm.stopAll(); denyAll(); harness.killJobs(); }
 
-module.exports = { send, cancel, cancelAll, compact, approve, setAccess, onHarnessEvent, configure(o) { if (o && typeof o.root === 'function') { rootOf = o.root; brain.configure({ root: o.root }); } } };
+module.exports = { send, note, cancel, cancelAll, compact, approve, setAccess, onHarnessEvent, configure(o) { if (o && typeof o.root === 'function') { rootOf = o.root; brain.configure({ root: o.root }); } } };

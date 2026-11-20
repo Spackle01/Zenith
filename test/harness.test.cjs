@@ -843,6 +843,83 @@ app.whenReady().then(async () => {
     check('the switches are the same ones the module exports', JSON.stringify(engine.CODEX_AGENTS_OFF) === JSON.stringify(keys) && !engine.codexFeatureArgs(false).join(' ').includes('multi_agent_v2') && engine.codexFeatureArgs(true).join(' ').includes('disable_native_tools'));
     clis.pathOf = was;
   }
+
+  /* ---------- F4. a note to the lead while it works: delivered at its next step, the turn is not stopped ---------- */
+  console.log('\nF4. a note while the agent works');
+  {
+    const NOTE = /Message from the user, written while you were working:\n/;
+    const NOTE_JSON = /Message from the user, written while you were working:\\+n/;     // inside a tool result that is JSON text the newline is escaped
+    // A turn through the real chat pipeline; during(id) runs right after it started, so that a note can be sent into it.
+    const noted = (messages, session, extra, during) => new Promise((resolve) => {
+      const events = [];
+      const contents = { isDestroyed: () => false, send: (_ch, ev) => { events.push(ev); if (ev.type === 'done' || ev.type === 'error') resolve(events); } };
+      const id = chat.send(contents, { model: LEAD, messages, session, access: 'turbo', effort: 'medium', ...(extra || {}) });
+      during(id);
+    });
+    const leadReqs = () => mock.log.filter((e) => e.who === 'lead');
+    const saidTo = (req) => req.messages.filter((m) => m.role === 'user').map((m) => m.content).join('\n---\n');
+
+    // an agent that works alone, on an API model: the note is read before its next round
+    swarm.reset(); mock.reset();
+    harness.setRoot(ws);
+    mock.brain = (r) => (r.who === 'lead' ? (r.step === 0 ? { delay: 400, calls: [c('write', { path: 'note1.txt', content: 'one\n' })] } : { text: 'Done, in blue.' }) : { text: 'unexpected helper' });
+    let ok1 = null;
+    const ev1 = await noted([{ role: 'user', content: 'make note1.txt' }], 'session-note1', { work: 'agent' }, (id) => setTimeout(() => { ok1 = chat.note(id, 'make it blue', 'n1'); }, 120));
+    const r1 = leadReqs();
+    check('a note sent while a one-agent turn works is taken (true) and not an error', ok1 === true && !errorOf(ev1), String(ok1) + ' ' + errorOf(ev1));
+    check('the agent reads it before its next round, as a message of the user, and not before', r1.length === 2 && NOTE.test(saidTo(r1[1])) && /make it blue/.test(saidTo(r1[1])) && !NOTE.test(saidTo(r1[0])), r1.length + ' | ' + saidTo(r1[r1.length - 1]).slice(-300));
+    check('the turn was not stopped: it finished with its answer', ev1.some((e) => e.type === 'delta' && /Done, in blue/.test(e.text)) && ev1[ev1.length - 1].type === 'done');
+    check('the window is told when the agent has it (the tick)', ev1.some((e) => e.type === 'note' && e.note === 'n1' && e.read === true));
+    check('a lone agent is not told to pass it to managers', !/subagent_message/.test(saidTo(r1[1])) && !swarm.hasNote());
+
+    // the note comes while the agent is writing its last answer: it is answered in the same turn, not lost
+    swarm.reset(); mock.reset();
+    mock.brain = (r) => (r.who === 'lead' ? (r.step === 0 ? { delay: 400, text: 'Page done.' } : { text: 'Changed it to blue.' }) : { text: 'unexpected helper' });
+    let ok2 = null;
+    const ev2 = await noted([{ role: 'user', content: 'make a page' }], 'session-note2', { work: 'agent' }, (id) => setTimeout(() => { ok2 = chat.note(id, 'use blue', 'n2'); }, 150));
+    const r2 = leadReqs();
+    check('a note that comes while the last answer is written is answered in the same turn', ok2 === true && r2.length === 2 && /use blue/.test(saidTo(r2[1])) && ev2.some((e) => e.type === 'delta' && /Changed it to blue/.test(e.text)) && ev2[ev2.length - 1].type === 'done', ok2 + ' | ' + r2.length);
+    check('and is shown as read', ev2.some((e) => e.type === 'note' && e.note === 'n2' && e.read === true));
+
+    // a lead that waits for its team is woken by it at once, and told to pass it on
+    swarm.reset(); mock.reset();
+    mock.brain = (r) => {
+      if (r.who === 'lead') return r.step === 0 ? { calls: [c('team_start', { plan: 'A page.', managers: [{ preset: 'idea', name: 'Idea', task: 'Find the concept.', done_when: ['the concept is on the board'] }] })] } : waitLoop(r, 'Team finished.');
+      return r.step === 0 ? { delay: 2200, text: 'Concept done.' } : { text: 'Concept done.' };
+    };
+    let ok3 = null;
+    const ev3 = await noted([{ role: 'user', content: 'make a page' }], 'session-note3', {}, (id) => setTimeout(() => { ok3 = chat.note(id, 'switch to blue', 'n3'); }, 900));
+    const r3 = leadReqs();
+    const woken = r3.find((e) => NOTE_JSON.test(JSON.stringify(e.messages)));
+    const idea = mock.log.find((e) => e.who === 'm1');
+    check('a lead that waits for its team is woken by a note while the manager is still at work', ok3 === true && Boolean(woken) && Boolean(idea) && woken.t < idea.t + 2000, ok3 + ' | ' + (woken ? woken.t - (idea || { t: 0 }).t : 'none'));
+    check('and is told to tell its managers when it changes what they build', Boolean(woken) && /subagent_message/.test(JSON.stringify(woken.messages)) && /switch to blue/.test(JSON.stringify(woken.messages)));
+    check('the team went on and the turn finished', ev3.some((e) => e.type === 'note' && e.note === 'n3') && ev3[ev3.length - 1].type === 'done' && !errorOf(ev3), errorOf(ev3));
+
+    // a lead on a CLI model has no round to read it in: it comes with its next tool result, once
+    swarm.reset(); mock.reset();
+    harness.setRoot(ws);
+    swarm.begin({ group: 'subs', provider: 'codex', id: 'fake-codex', name: 'Fake Codex' }, null, { solo: true }, null, 'do it');
+    let readHook = 0;
+    swarm.noteFromUser('also add a footer', () => { readHook++; });
+    const t1 = JSON.stringify(await swarm.call('main', 'todo_write', { todos: [{ content: 'a', status: 'in_progress' }] }));
+    const t2 = JSON.stringify(await swarm.call('main', 'todo_write', { todos: [{ content: 'a', status: 'completed' }] }));
+    check('a CLI lead gets the note with its next tool result (Read before you continue), once', /Read before you continue/.test(t1) && /also add a footer/.test(t1) && readHook === 1 && !/also add a footer/.test(t2), t1.slice(0, 300));
+    swarm.end(); swarm.reset();
+
+    // no turn, no text, a stopped turn
+    check('there is nobody to give a note to when no turn works, and an empty note is not one', chat.note('no-such-turn', 'hello', 'x') === false && swarm.noteFromUser('   ') === false);
+    mock.reset();
+    mock.brain = (r) => (r.who === 'lead' ? { delay: 600, text: 'Slow answer.' } : { text: 'unexpected helper' });
+    let okEmpty = null, okLate = null;
+    const ev5 = await noted([{ role: 'user', content: 'say something' }], 'session-note5', { work: 'agent' }, (id) => {
+      setTimeout(() => { okEmpty = chat.note(id, '  ', 'e1'); okLate = chat.note(id, 'too late', 'n5'); }, 100);
+      setTimeout(() => chat.cancel(id), 160);
+    });
+    check('an empty note is refused inside a turn too', okEmpty === false && okLate === true);
+    check('a note the agent never got is taken back when the turn is stopped: nothing of it is left in its mail, and nothing says it was read', !swarm.hasNote() && !ev5.some((e) => e.type === 'note'), JSON.stringify(ev5.map((e) => e.type)));
+    swarm.reset(); mock.reset();
+  }
   const chatSrc = fs.readFileSync(path.join(__dirname, '..', 'app', 'chat.cjs'), 'utf8');
   const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer', 'app.js'), 'utf8').replace(/\r\n/g, '\n');
   check('the main agent\'s turns keep a CLI session that breaks off, and the window keeps the message and what was said when a turn ends in an error',

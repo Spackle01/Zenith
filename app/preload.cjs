@@ -67,6 +67,7 @@ contextBridge.exposeInMainWorld('zenith', {
   chat: {
     send: (req) => ipcRenderer.invoke('chat:send', req),
     cancel: (id) => ipcRenderer.send('chat:cancel', id),
+    note: (req) => ipcRenderer.invoke('chat:note', req),
     onEvent: (fn) => {
       const listener = (_e, ev) => fn(ev);
       ipcRenderer.on('chat:event', listener);

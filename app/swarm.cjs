@@ -542,14 +542,38 @@ function listsFor(made) {
 // is read at the next step but never wakes or resumes anyone, so chatter costs no extra model turns.
 const boxOf = (who) => (who === 'main' ? mainInbox : (agents.get(who) || {}).inbox || null);
 const urgent = (box) => Boolean(box && box.some((m) => !m.fyi));
-function mail(who, text, fyi) {
+// read: a function that runs when the mail is handed over (the user's notes use it to show "read").
+function mail(who, text, fyi, read) {
   const box = boxOf(who);
   if (!box) return;
-  box.push({ text: String(text).slice(0, MAIL_MAX), fyi: Boolean(fyi) });
-  if (box.length > 80) { const i = box.findIndex((m) => m.fyi); box.splice(i >= 0 ? i : 0, 1); }
+  box.push({ text: String(text).slice(0, MAIL_MAX), fyi: Boolean(fyi), ...(read ? { read, user: true } : {}) });
+  if (box.length > 80) { let i = box.findIndex((m) => m.fyi); if (i < 0) i = box.findIndex((m) => !m.user); box.splice(i >= 0 ? i : 0, 1); }
   changed();
 }
-const take = (who) => { const box = boxOf(who); return box ? box.splice(0).map((m) => m.text) : []; };
+const take = (who) => {
+  const box = boxOf(who);
+  if (!box) return [];
+  const got = box.splice(0);
+  for (const m of got) if (m.read) { try { m.read(); } catch (e) { /* a hook of the window must not lose the mail */ } }
+  return got.map((m) => m.text);
+};
+
+// A message the user wrote while the lead works (chat.note). It is urgent mail like a manager's: a lead that waits for its team
+// is woken by it, a lead on an API model reads it before its next round, a lead on a CLI reads it with its next tool result.
+// read() runs when the lead is given it.
+function noteFromUser(text, read) {
+  const body = String(text || '').trim().slice(0, MAIL_MAX - 700);
+  if (!body) return false;
+  const pass = mainOpts.solo ? '' : ' If it changes what the team builds, tell the managers with subagent_message.';
+  mail('main', 'Message from the user, written while you were working:\n' + body + '\n\nAct on it now: change what you are doing if it asks for that, and answer it in your next reply.' + pass, false, read || (() => {}));
+  return true;
+}
+// The user's notes the lead has not been given yet are taken back (the turn ended or was stopped); returns how many.
+function dropNotes() {
+  let n = 0;
+  for (let i = mainInbox.length - 1; i >= 0; i--) if (mainInbox[i].user) { mainInbox.splice(i, 1); n++; }
+  return n;
+}
 
 /* ---------- files: owners, shared files, change notices ---------- */
 // Paths are normalised so that comparisons are exact.
@@ -1961,6 +1985,9 @@ module.exports = {
   leadQuestions: () => (talkOn() ? talk.unanswered('main') : []),       // questions put to the lead in a thread and not answered yet
   hasMail: () => urgent(mainInbox),
   takeInbox: () => take('main'),
+  noteFromUser,
+  dropNotes,
+  hasNote: () => mainInbox.some((m) => m.user),
   progressNote,
   usage: usageOf,
   noteUsage,
