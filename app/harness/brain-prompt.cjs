@@ -58,4 +58,4 @@ function text(opts) {
   return parts.join('\n\n');
 }
 
-module.exports = { text, SKILLS };
+module.exports = { text };

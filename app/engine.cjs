@@ -7,13 +7,16 @@
 //
 // What keeps a turn fast and alive:
 // - History stays whole (and the provider's prompt cache warm) until it is really large; then the old
-//   tool traffic is compacted in one go instead of a little every round.
+//   tool traffic is compacted in one go instead of a little every round. If that is not enough, the old
+//   part is written up by the model as a checkpoint (checkpoint()). See docs/engine.md.
+// - The tool calls of a round that only look run together (runCalls); anything that changes something is a barrier.
 // - A request that stops answering is cut off and retried; a stream that breaks is replayed.
 // - A CLI agent keeps its session: a later turn resumes it with only the new message, so it still
 //   knows every file it read and every step it took.
 
 const { app, net } = require('electron');
 const { spawn } = require('node:child_process');
+const { killTree } = require('./proctree.cjs');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -30,6 +33,16 @@ const MAX_ROUNDS = 160;         // tool rounds per API turn (long builds take ma
 const TOOL_TIMEOUT_S = 1900;    // a wait may block up to 30 min
 const envList = (v) => String(v || '').split(',').map(Number).filter((n) => n > 0);
 const RETRIES = envList(process.env.ZENITH_RETRIES).length ? envList(process.env.ZENITH_RETRIES) : [1500, 4000, 10000];   // backoff for transient provider errors
+// The user's choice in Settings (how often, and how long the first wait is) replaces the default list for the requests that follow. Each wait is 2.5 times the one before.
+const WAITS = { short: 800, normal: 1500, long: 5000 };
+let retries = RETRIES;
+function setRetry(count, wait) {
+  const n = Number(count);
+  if (!Number.isInteger(n) || n < 0 || n > 10 || !Object.prototype.hasOwnProperty.call(WAITS, wait)) return retries;
+  if (n === 3 && wait === 'normal') return (retries = RETRIES);
+  retries = Array.from({ length: n }, (_, i) => Math.min(60000, Math.round(WAITS[wait] * 2.5 ** i)));
+  return retries;
+}
 const TRANSIENT = new Set([408, 409, 425, 429, 500, 502, 503, 504, 529]);
 const RETRYABLE_RE = /overload|rate.?limit|too many requests|temporar|try again|busy|capacity|timed? ?out|unavailable/i;
 const CONTEXT_RE = /context|maximum.{0,20}(length|tokens)|too (long|large|many tokens)|token limit|reduce the length/i;
@@ -113,6 +126,73 @@ function compact(msgs, force, chars) {
   return changed;
 }
 
+/* ---------- a summary when trimming is not enough ---------- */
+// compact() shortens old tool traffic, but what is left of a very long job (the agent's own words, the user's messages, the newest
+// results) can still outgrow a model's window. Then the old part of the history is written up by the model itself as a checkpoint
+// (the same structure as /compact: request, files, open work, errors, current work, next step) and replaces it, while the task at the
+// start and the newest messages stay word for word. A request that the provider refuses for its size is answered the same way.
+// Read each time, so that a test can set them for one case.
+const checkpointChars = () => Number(process.env.ZENITH_CHECKPOINT_CHARS) || Math.round(CONTEXT_CHARS * 1.3);   // size at which the history is summed up
+const checkpointTail = (hard) => (Number(process.env.ZENITH_CHECKPOINT_TAIL) || Math.round(CONTEXT_CHARS * 0.4)) / (hard ? 3 : 1);   // what stays word for word
+const CHECKPOINT_MIN_HEAD = 8000;        // less than this is not worth a model call
+const CHECKPOINT_INPUT = 260000;         // most of the old history shown to the one that writes the checkpoint
+const FIRST_KEPT = 20000;                // the first message (the task) stays whole when it is at most this long
+const { clip } = require('./textutil.cjs');
+
+// Where the part that stays begins: the newest messages that make up `tail` characters, moved forward off a tool result (a result must
+// stay with the assistant message that asked for it). Messages 0 (system) and 1 (the task) are never part of what is summed up.
+function checkpointCut(msgs, tail) {
+  let size = 0, cut = msgs.length;
+  for (let i = msgs.length - 1; i >= 2; i--) {
+    size += sizeOf([msgs[i]]);
+    cut = i;
+    if (size >= tail) break;
+  }
+  while (cut < msgs.length && msgs[cut].role === 'tool') cut++;
+  return cut;
+}
+
+// The old messages as text for the one who writes the checkpoint: no tool-call structure to get wrong, results short.
+function historyText(list) {
+  const out = [];
+  for (const m of list) {
+    const text = vision.plain(m.content);
+    if (m.role === 'user') out.push('User: ' + text);
+    else if (m.role === 'assistant') {
+      if (text) out.push('Assistant: ' + text);
+      for (const c of m.tool_calls || []) out.push('Assistant called ' + ((c.function && c.function.name) || '?') + '(' + clip(c.function && c.function.arguments, 300) + ')');
+    } else if (m.role === 'tool') out.push('Result: ' + clip(text, 700));
+  }
+  const all = out.join('\n\n');
+  return all.length <= CHECKPOINT_INPUT ? all : all.slice(0, 30000) + '\n\n[… the middle of the earlier conversation is left out …]\n\n' + all.slice(-(CHECKPOINT_INPUT - 30000));
+}
+
+// Sum up the old part of msgs in place. true when the history got shorter. `hard`: the provider refused the size, so keep less.
+async function checkpoint(o, msgs, hard) {
+  const cut = checkpointCut(msgs, checkpointTail(hard));
+  const keepFirst = sizeOf([msgs[1]]) <= FIRST_KEPT;       // the task stays as it was written (and the provider's cache of everything before it)
+  const from = keepFirst ? 2 : 1;
+  if (cut >= msgs.length || cut <= from) return false;
+  const head = msgs.slice(from, cut);
+  if (sizeOf(head) < CHECKPOINT_MIN_HEAD) return false;
+  if (o.onSumUp) await o.onSumUp();
+  const P = require('./harness/prompts.cjs');
+  let summary = '';
+  try {
+    summary = String(await turn({
+      model: o.model, sys: P.COMPACT, messages: [{ role: 'user', content: historyText(head) + '\n\nWrite the checkpoint now.' }],
+      caller: (o.caller || 'agent') + '-checkpoint', session: (o.session || 'x') + '-checkpoint', signal: o.signal, tools: null,
+      priority: o.priority, onUsage: o.onUsage, replay: true,
+    }) || '').trim();
+  } catch (e) {
+    if (o.signal.aborted || (e && e.aborted)) throw new Aborted();
+    return false;                    // the history stays as it is; the turn goes on without a summary
+  }
+  if (summary.length < 80) return false;
+  msgs.splice(from, cut - from, { role: 'user', content: P.CHECKPOINT_PREFIX + '\n\n<checkpoint>\n' + summary + '\n</checkpoint>' });
+  return true;
+}
+
 // One temp folder for the files of a turn (bridge config, system prompt, an agy workspace). Its path is
 // worked out once; a killed run leaves files behind, so it is swept once per process for what is old.
 const SWEEP_AGE_MS = 24 * 60 * 60 * 1000;
@@ -166,12 +246,6 @@ function spawnCli(bin, args, env, cwd) {
   return spawn(cmd, argv, opts);
 }
 
-function killTree(child) {
-  if (!child || child.exitCode !== null) return;
-  if (WIN) { try { spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }); } catch (e) {} }
-  else { try { child.kill('SIGTERM'); } catch (e) {} }
-}
-
 function lines(stream, onLine) {
   let buf = '';
   stream.setEncoding('utf8');
@@ -194,6 +268,14 @@ const providerOf = (o) => (o && o.model && o.model.provider) || 'unknown';
 // Tokens are estimated from characters: providers send usage in different shapes (and the CLIs send none),
 // and an estimate that is always there is worth more than an exact count that is sometimes missing.
 const estimate = (chars) => Math.ceil(Math.max(0, chars) / 4);
+// What a CLI reports of its own turn, as the figures of onUsage (exact: true), or null when it says nothing usable. `read` is every token of the prompt (the part its cache
+// served included), `cached` the part of it that the cache served, `written` what the model produced.
+function cliUsage(read, cached, written, startedAt) {
+  const n = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.round(Number(v)) : 0);
+  const inTok = n(read), outTok = n(written);
+  if (!inTok && !outTok) return null;
+  return { in: inTok, out: outTok, cached: Math.min(n(cached), inTok), exact: true, ms: Date.now() - startedAt };
+}
 
 /* ---------- tool bridge (for the CLIs) ---------- */
 let toolList = () => [];
@@ -271,7 +353,7 @@ const MAX_OUT = 8192;
 async function request(o, make, wire, msgs, hadText, chars) {
   const effKey = o.model.provider + '/' + o.model.id + '/' + (o.effort || '');
   const effTries = o.effort ? (apiEffort.has(effKey) ? [apiEffort.get(effKey)] : effortLadder(o.effort)) : [null];
-  let effIdx = 0, squeezed = false, empty = 0, blinded = false;
+  let effIdx = 0, squeezed = false, summed = false, empty = 0, blinded = false;
   for (let attempt = 0; ; attempt++) {
     if (o.signal.aborted) throw new Aborted();
     const req = make();
@@ -285,6 +367,7 @@ async function request(o, make, wire, msgs, hadText, chars) {
     const watched = { ...o, onText: (t) => { shown = true; o.onText(t); } };
     try {
       alive();
+      const sentAt = Date.now();                    // (the time a request waited for its turn at the provider is not part of it)
       const res = await net.fetch(req.url, {
         method: 'POST',
         headers: { ...req.headers, 'User-Agent': USER_AGENT() },
@@ -295,8 +378,12 @@ async function request(o, make, wire, msgs, hadText, chars) {
         if (o.effort && wire.effortOn(req.body)) apiEffort.set(effKey, effTries[effIdx]);
         if (sched) sched.note(providerOf(o), { ok: true });
         const r = await wire.read(res, watched, alive, hadText);
+        // What the provider says the request cost (and how much of it its cache served) when it says; else an estimate from characters.
         if (o.onUsage && (r.text || r.calls.length)) {
-          o.onUsage({ in: estimate(chars === undefined ? sizeOf(msgs) : chars), out: estimate(r.text.length + r.calls.reduce((n, c) => n + c.args.length + c.name.length, 0)) });
+          const ms = Date.now() - sentAt;
+          o.onUsage(r.usage
+            ? { ...r.usage, exact: true, ms }
+            : { in: estimate(chars === undefined ? sizeOf(msgs) : chars), out: estimate(r.text.length + r.calls.reduce((n, c) => n + c.args.length + c.name.length, 0)), ms });
         }
         if (r.text || r.calls.length || empty >= 2) return r;
         empty++;                                   // an answer with nothing in it: ask again
@@ -315,17 +402,22 @@ async function request(o, make, wire, msgs, hadText, chars) {
           attempt--;
           continue;
         }
+        // The provider does not know the option that asks for usage figures: asked again without it, and never with it again.
+        if ((res.status === 400 || res.status === 422) && /stream_options|include_usage/i.test(failure) && wire.dropUsage && wire.dropUsage(req.body, req.url)) {
+          attempt--;
+          continue;
+        }
         // The provider rejected the effort setting: step down (max -> high -> provider default) and try again.
         if ((res.status === 400 || res.status === 422) && wire.effortOn(req.body) && effIdx < effTries.length - 1) {
           effIdx++;
           attempt--;
           continue;
         }
-        // The history no longer fits the model: compact it hard, once, and try again.
-        if ((res.status === 400 || res.status === 413) && !squeezed && CONTEXT_RE.test(failure) && compact(msgs, true)) {
-          squeezed = true;
-          attempt--;
-          continue;
+        // The history no longer fits the model: compact it hard, once, and try again; if that changes nothing (or is not enough),
+        // the old part is summed up, once.
+        if ((res.status === 400 || res.status === 413) && CONTEXT_RE.test(failure)) {
+          if (!squeezed && compact(msgs, true)) { squeezed = true; attempt--; continue; }
+          if (!summed && await checkpoint(o, msgs, true)) { summed = true; attempt--; continue; }
         }
         if (!TRANSIENT.has(res.status)) throw fatal(failure);
       }
@@ -339,9 +431,9 @@ async function request(o, make, wire, msgs, hadText, chars) {
       o.signal.removeEventListener('abort', onAbort);
       release();
     }
-    if (attempt >= RETRIES.length) throw new Error(failure);
+    if (attempt >= retries.length) throw new Error(failure);
     if (o.onRetry) o.onRetry(attempt + 1);
-    await sleep(RETRIES[attempt], o.signal);
+    await sleep(retries[attempt], o.signal);
   }
 }
 
@@ -376,8 +468,8 @@ async function pluginExchange(o, step) {
     } finally {
       release();
     }
-    if (attempt >= RETRIES.length) throw new Error(failure);
-    await sleep(RETRIES[attempt], o.signal);
+    if (attempt >= retries.length) throw new Error(failure);
+    await sleep(retries[attempt], o.signal);
   }
 }
 
@@ -413,7 +505,7 @@ async function runApi(o, exchange) {
   };
   const msgs = [{ role: 'system', content: system }, ...o.messages.map(drop)];
   const rounds = Math.max(2, Number(o.maxRounds) || MAX_ROUNDS);
-  let out = '';
+  let out = '', summaryFailed = false;
   for (let round = 0; round < rounds; round++) {
     refresh();
     if (msgs[0].content !== system) msgs[0].content = system;
@@ -423,6 +515,10 @@ async function runApi(o, exchange) {
     // One size count per round: compact() is given it, and only a compaction makes it count again.
     let chars = sizeOf(msgs);
     if (compact(msgs, false, chars)) chars = sizeOf(msgs);
+    // Still large after trimming: the old part is summed up (once it fails, not again in this turn).
+    if (chars >= checkpointChars() && !summaryFailed) {
+      if (await checkpoint(o, msgs, false)) chars = sizeOf(msgs); else summaryFailed = true;
+    }
     const make = exchange ? null : () => {
       const req = wire.build({
         target, model: o.model.id, system: msgs[0].content, messages: msgs.slice(1),
@@ -442,21 +538,46 @@ async function runApi(o, exchange) {
     const assistant = { role: 'assistant', content: r.text || null, tool_calls: r.calls.map((c, n) => ({ id: c.id || 'call_' + round + '_' + n, type: 'function', function: { name: c.name, arguments: c.args || '{}' } })) };
     if (r.reasoning) assistant.reasoning_content = r.reasoning;
     msgs.push(assistant);
-    for (const c of assistant.tool_calls) {
-      let args = null;
-      try { args = JSON.parse(c.function.arguments || '{}'); } catch (e) {}
-      // Arguments that are not JSON would be sent back to the provider as they are and rejected there.
-      if (!args || typeof args !== 'object') c.function.arguments = '{}';
-      const result = args && typeof args === 'object' ? await o.callTool(c.function.name, args, o.signal)
-        : { error: r.finish === 'length' ? CUT_OFF : 'The arguments were not valid JSON; nothing was done. Send the call again.' };
-      if (o.signal.aborted) throw new Aborted();
-      msgs.push({ role: 'tool', tool_call_id: c.id, content: typeof result === 'string' ? result : JSON.stringify(result) });
-    }
+    const results = await runCalls(o, assistant.tool_calls, r.finish, () => msgs);
+    assistant.tool_calls.forEach((c, n) => msgs.push({ role: 'tool', tool_call_id: c.id, content: typeof results[n] === 'string' ? results[n] : JSON.stringify(results[n]) }));
     // Pictures a tool showed (view_image, a page screenshot) come after all the results of the round.
     const shown = vision.take(o.caller);
     if (shown.length) msgs.push(await seeing(o, shown));
   }
   return out;
+}
+
+// The tool calls of one round, as the model wrote them. Calls that only look (o.parallel(name, args): reading files, searching,
+// fetching a page) run together, up to PARALLEL_CALLS at a time: five reads cost the time of the slowest, not of all five. Anything
+// that changes something or waits is a barrier: the looking calls before it are done first, it runs alone, and the ones after it start
+// when it has finished, so the order of effects is the order the model wrote. The results come back in that order too.
+const PARALLEL_CALLS = 8;
+// `history` gives a tool the conversation as it stands (subagent_fork starts an agent from it): the 4th argument of callTool.
+async function runCalls(o, calls, finish, history) {
+  const results = new Array(calls.length);
+  const parsed = calls.map((c) => {
+    let args = null;
+    try { args = JSON.parse(c.function.arguments || '{}'); } catch (e) {}
+    // Arguments that are not JSON would be sent back to the provider as they are and rejected there.
+    if (!args || typeof args !== 'object') { c.function.arguments = '{}'; return null; }
+    return args;
+  });
+  const one = async (n) => {
+    if (!parsed[n]) return { error: finish === 'length' ? CUT_OFF : 'The arguments were not valid JSON; nothing was done. Send the call again.' };
+    return o.callTool(calls[n].function.name, parsed[n], o.signal, { history });
+  };
+  const together = (n) => typeof o.parallel === 'function' && parsed[n] && o.parallel(calls[n].function.name, parsed[n]) === true;
+  for (let n = 0; n < calls.length;) {
+    if (!together(n)) { results[n] = await one(n); n++; }
+    else {
+      const run = [];
+      for (; n < calls.length && run.length < PARALLEL_CALLS && together(n); n++) run.push(n);
+      const got = await Promise.all(run.map(one));
+      run.forEach((at, k) => { results[at] = got[k]; });
+    }
+    if (o.signal.aborted) throw new Aborted();
+  }
+  return results;
 }
 
 // Pictures a tool showed: put in front of a model that can see them, or written out for one that cannot.
@@ -548,7 +669,8 @@ async function runClaude(o) {
     const child = spawnCli(bin, args, { MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_S * 1000), MCP_TIMEOUT: '30000' });
     const onAbort = () => killTree(child);
     o.signal.addEventListener('abort', onAbort, { once: true });
-    let out = '', got = false, sep = false, failed = null, err = '', dead = false;
+    let out = '', got = false, sep = false, failed = null, err = '', dead = false, usage = null;
+    const startedAt = Date.now();
     const watch = watchCli(o, child, () => { dead = true; });
     lines(child.stdout, (l) => {
       watch.alive();
@@ -561,6 +683,8 @@ async function runClaude(o) {
           got = true; out += ev.delta.text; o.onText(ev.delta.text);
         } else if (ev.type === 'content_block_delta' && ev.delta && ev.delta.type === 'thinking_delta') o.onThink();
       } else if (j.type === 'result') {
+        const u = j.usage || {};
+        usage = cliUsage((u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), u.cache_read_input_tokens, u.output_tokens, startedAt);
         if (j.is_error) failed = short(j.result || j.error || 'Claude Code returned an error.');
         else if (!got && typeof j.result === 'string' && j.result) { got = true; out = j.result; o.onText(j.result); }
         settle('result');
@@ -581,7 +705,7 @@ async function runClaude(o) {
       if (dead) return reject(new Error('Claude Code stopped responding.'));
       if (failed) return reject(new Error(failed));
       if (!got) return reject(new Error(short(err) || 'Claude Code exited (' + code + ').'));
-      if (o.onUsage) o.onUsage({ in: estimate(input.length + o.sys.length), out: estimate(out.length) });
+      if (o.onUsage) o.onUsage(usage || { in: estimate(input.length + o.sys.length), out: estimate(out.length) });
       keepSession(o, sid);
       resolve(out);
     }
@@ -674,7 +798,8 @@ async function runCodexOnce(o, agentKeys) {
     const child = spawnCli(bin, args);
     const onAbort = () => killTree(child);
     o.signal.addEventListener('abort', onAbort, { once: true });
-    let out = '', failed = null, err = '', thread = resume || '', dead = false, began = false;
+    let out = '', failed = null, err = '', thread = resume || '', dead = false, began = false, usage = null;
+    const startedAt = Date.now();
     const watch = watchCli(o, child, () => { dead = true; });
     lines(child.stdout, (l) => {
       watch.alive();
@@ -687,7 +812,7 @@ async function runCodexOnce(o, agentKeys) {
       } else if (j.type === 'item.started' && j.item && j.item.type === 'reasoning') o.onThink();
       else if (j.type === 'turn.failed') { failed = short((j.error && j.error.message) || 'Codex failed.'); settle('turn'); }
       else if (j.type === 'error' && j.message) failed = short(j.message);
-      else if (j.type === 'turn.completed') settle('turn');
+      else if (j.type === 'turn.completed') { const u = j.usage || {}; usage = cliUsage(u.input_tokens, u.cached_input_tokens, u.output_tokens, startedAt); settle('turn'); }
     });
     // Same as Claude Code: the turn is over with turn.completed, not when the process has exited.
     let settled = false;
@@ -707,7 +832,7 @@ async function runCodexOnce(o, agentKeys) {
         if (agentKeys && !began && configRefused(err)) e.configRefused = true;
         return reject(e);
       }
-      if (o.onUsage) o.onUsage({ in: estimate(input.length + sys.length), out: estimate(out.length) });
+      if (o.onUsage) o.onUsage(usage || { in: estimate(input.length + sys.length), out: estimate(out.length) });
       keepSession(o, thread);
       resolve(out);
     }
@@ -759,6 +884,7 @@ async function runAgy(o) {
     const onAbort = () => killTree(child);
     o.signal.addEventListener('abort', onAbort, { once: true });
     let out = '', got = false, lastStep = null, failed = null, err = '', dead = false, conversation = resume || '', usage = null;
+    const startedAt = Date.now();
     const watch = watchCli(o, child, () => { dead = true; });
     const text = agy.textFilter((t, step) => {
       if (step !== lastStep) { if (got) { out += '\n\n'; o.onText('\n\n'); } lastStep = step; }
@@ -795,7 +921,7 @@ async function runAgy(o) {
       if (!got) return reject(new Error(short(err) || 'Antigravity exited (' + code + ').'));
       if (o.onUsage) {
         const u = usage || {};
-        o.onUsage(u.total_tokens ? { in: (u.input_tokens || 0) + (u.cache_read_tokens || 0), out: u.output_tokens || 0 } : { in: estimate(input.length + o.sys.length), out: estimate(out.length) });
+        o.onUsage((u.total_tokens && cliUsage((u.input_tokens || 0) + (u.cache_read_tokens || 0), u.cache_read_tokens, u.output_tokens, startedAt)) || { in: estimate(input.length + o.sys.length), out: estimate(out.length) });
       }
       keepSession(o, conversation);
       resolve(out);
@@ -814,6 +940,8 @@ async function runAgy(o) {
 
 /* o: { model:{group,provider,id}, sys, messages:[{role,content}], caller, tools:[{name,description,parameters}]|null,
         session, signal, onText(t), onThink(), callTool(name,args), inbox()->[string],
+        parallel(name,args)->bool: true for a call that only looks, so that a round of them runs together (runCalls),
+        onSumUp(): the old part of a very long history is about to be written up as a checkpoint (checkpoint()),
         replay: true when the text is not shown live (a broken stream may then be replayed),
         cli: {ref,model} session handle kept by the caller, resumeInput: what is new since the last turn,
         keepOnError: true keeps the CLI session when the turn breaks off, so the next turn resumes it,
@@ -838,4 +966,4 @@ function turn(o) {
   return Promise.reject(new Error('Unknown model.'));
 }
 
-module.exports = { turn, setTools, setScheduler, Aborted, compact, sizeOf, asarUnpacked, codexFeatureArgs, configRefused, CODEX_AGENTS_OFF };
+module.exports = { turn, setRetry, setTools, setScheduler, compact, sizeOf, asarUnpacked, codexFeatureArgs, configRefused, CODEX_AGENTS_OFF };

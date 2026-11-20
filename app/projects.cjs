@@ -10,6 +10,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { writeJson } = require('./fsutil.cjs');
 
 let cfg = { file: () => null, legacy: () => null, base: () => path.join(os.homedir(), 'Documents', 'Zenith Projects'), notify: () => {} };
 let cache = null;
@@ -25,7 +26,7 @@ function configure(o) {
   cache = null;
 }
 
-const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch (e) { return false; } };
+const { isDir } = require('./textutil.cjs');
 const same = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 const uid = () => 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
@@ -67,10 +68,8 @@ function load() {
 function save() {
   const file = cfg.file();
   if (!file || !cache) return;
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify({ projects: cache.projects, active: cache.active, brain: cache.brain, last: cache.last }, null, 2));
-  } catch (e) { /* the list is kept in memory for this run */ }
+  try { writeJson(file, { projects: cache.projects, active: cache.active, brain: cache.brain, last: cache.last }); }
+  catch (e) { /* the list is kept in memory for this run */ }
 }
 
 const changed = () => { try { cfg.notify(); } catch (e) {} };
@@ -191,4 +190,4 @@ function pickBrain(name) {
   return { ok: true };
 }
 
-module.exports = { configure, list, active, activePath, selectedBrain, create, add, rename, remove, select, pickBrain, find, cleanName, folderName };
+module.exports = { configure, list, active, activePath, selectedBrain, create, add, rename, remove, select, pickBrain, find, cleanName };

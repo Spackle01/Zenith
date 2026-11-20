@@ -21,7 +21,6 @@
   if (!body || !pane || !grid || !btn) return;
 
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
-  const NS = 'http://www.w3.org/2000/svg';
   const KEY = 'zenith.displayAgents';
   const PANES = ['data-agents', 'data-plugins', 'data-designs', 'data-brain'];
   const CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
@@ -55,8 +54,7 @@
   new MutationObserver(sync).observe(body, { attributes: true, attributeFilter: PANES.filter((a) => a !== 'data-agents') });
 
   /* ---------- small helpers ---------- */
-  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-  const svg = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
+  const { el, svg } = window.ZDOM;
   const setText = (node, v, flash) => {
     v = v == null ? '' : String(v);
     if (node.textContent === v) return;

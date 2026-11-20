@@ -126,7 +126,7 @@ const rand = (a, b) => a + Math.random() * (b - a);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // Slash commands in a message read as commands, not as prose.
-const CHAT_CMD = /(^|[\s(>])(\/(?:design-creator|skill-creator|design|goal|loop|plan|compact|new|clear|stop|plugin)\b)/gi;
+const CHAT_CMD = /(^|[\s(>])(\/(?:design-creator|skill-creator|design|goal|loop|plan|compact|copy|stats|schedule|new|clear|stop|plugin)\b)/gi;
 const markCmds = html => html.replace(CHAT_CMD, '$1<span class="chat-cmd">$2</span>');
 function bezier(x1, y1, x2, y2) {
   return t => {
@@ -995,7 +995,7 @@ const PB = (() => {  const host = document.getElementById('pb');
   ];
   const COMMANDS = [
     { key: 'goal', name: '/goal' }, { key: 'loop', name: '/loop' }, { key: 'plan', name: '/plan' },
-    { key: 'compact', name: '/compact' }, { key: 'new', name: '/new' }, { key: 'stop', name: '/stop' },
+    { key: 'compact', name: '/compact' }, { key: 'copy', name: '/copy' }, { key: 'stats', name: '/stats' }, { key: 'schedule', name: '/schedule' }, { key: 'new', name: '/new' }, { key: 'stop', name: '/stop' },
     { key: 'plugin', name: '/plugin' }, { key: 'design', name: '/design' }, { key: 'design-creator', name: '/design-creator' },
     { key: 'skill-creator', name: '/skill-creator' },
   ];
@@ -1634,6 +1634,13 @@ const PB = (() => {  const host = document.getElementById('pb');
     // Close whatever menu the prompt bar has open (another control took the stage).
     dismiss() { st.dismissed = true; closeMenus(); render(); },
     setDraft(t) { input.value = t; autosize(); syncBar(); input.focus({ preventScroll: true }); drafted(); },
+    // Text from an answer goes in as a Markdown quote after what is already written, the caret below it.
+    quote(t) {
+      const q = String(t || '').trim().split('\n').map((l) => '> ' + l).join('\n');
+      if (!q.trim()) return;
+      input.value = (input.value.trim() ? input.value.replace(/\s*$/, '') + '\n\n' : '') + q + '\n\n';
+      autosize(); syncBar(); input.focus({ preventScroll: true }); input.setSelectionRange(input.value.length, input.value.length); drafted();
+    },
     // Show a chat's saved draft without echoing it back as a change.
     loadDraft(t) { input.value = t || ''; st.dismissed = false; closeMenus(); autosize(); render(); },
     on(handlers) { Object.assign(st, handlers); if (st.model && handlers.onModel) handlers.onModel(st.model, { silent: true }); },
@@ -1666,14 +1673,77 @@ function userMessage(text, attachments = []) {
   const att = (f) => (typeof f === 'string' ? `<span>${esc(f)}</span>`
     : f.image ? `<button type="button" class="att-pic" data-path="${esc(f.path)}" aria-label="${esc(f.name)}"><img src="${esc(fileUrl(f.path))}" alt="${esc(f.name)}"></button>`
       : `<span class="att-file" data-path="${esc(f.path)}">${esc(f.name)}</span>`);
-  el.innerHTML = (text ? markCmds(esc(text).replace(/\n/g, '<br>')) : '') + (attachments.length ? `<div class="files-att">${attachments.map(att).join('')}</div>` : '');
+  el.innerHTML = (text ? bubbleHtml(text) : '') + (attachments.length ? `<div class="files-att">${attachments.map(att).join('')}</div>` : '');
   return el;
+}
+// What a message holds: quotes from the answers it begins with (lines that start with ">"), shown small, three lines of them until a
+// click opens the rest, then the message itself.
+function bubbleHtml(text) {
+  const lines = text.split('\n');
+  let i = 0;
+  while (i < lines.length && (lines[i].startsWith('>') || !lines[i].trim())) i++;
+  const quote = lines.slice(0, i).filter((l) => l.startsWith('>')).map((l) => l.replace(/^> ?/, '')).join('\n').trim();
+  if (!quote) return withSecretsHidden(text);
+  const rest = lines.slice(i).join('\n');
+  return `<div class="quote" title="Click to show all">${withSecretsHidden(quote)}</div>` + (rest.trim() ? withSecretsHidden(rest) : '');
+}
+// A key or token the user pasted into a message is shown hidden (renderer/secrets.js); a click shows it, another hides it again.
+// The model and the saved chat have the text as it was written: only what is on screen is covered.
+function withSecretsHidden(text) {
+  const plain = (s) => markCmds(esc(s).replace(/\n/g, '<br>'));
+  const hits = window.ZSECRETS ? ZSECRETS.find(text) : [];
+  if (!hits.length) return plain(text);
+  let out = '', at = 0;
+  for (const h of hits) {
+    const full = text.slice(h.start, h.end);
+    out += plain(text.slice(at, h.start)) + `<button type="button" class="secret" data-hidden data-full="${esc(full)}" title="${esc(h.kind)}: click to show">${esc(ZSECRETS.hide(full))}</button>`;
+    at = h.end;
+  }
+  return out + plain(text.slice(at));
 }
 // A picture or file in a message opens in its own app.
 logEl.addEventListener('click', (e) => {
+  const quote = e.target.closest('.quote');
+  if (quote && !e.target.closest('.secret')) { quote.toggleAttribute('data-open'); quote.title = quote.hasAttribute('data-open') ? 'Click to fold' : 'Click to show all'; return; }
+  const secret = e.target.closest('.secret');
+  if (secret) {
+    const hidden = secret.hasAttribute('data-hidden');
+    secret.textContent = hidden ? secret.dataset.full : ZSECRETS.hide(secret.dataset.full);
+    secret.toggleAttribute('data-hidden', !hidden);
+    secret.title = (secret.title.split(':')[0]) + (hidden ? ': click to hide' : ': click to show');
+    return;
+  }
   const t = e.target.closest('.att-pic, .att-file');
   if (t && t.dataset.path && shell && shell.fs) shell.fs.open(t.dataset.path).catch(() => {});
 });
+/* Quote: text selected in an answer goes into the prompt as a Markdown quote; the message that is sent shows it small (bubbleHtml). */
+const quoteBtn = document.createElement('button');
+quoteBtn.type = 'button'; quoteBtn.className = 'quote-btn'; quoteBtn.textContent = 'Quote'; quoteBtn.hidden = true;
+document.body.appendChild(quoteBtn);
+let quoteText = '';
+const hideQuote = () => { quoteBtn.hidden = true; quoteText = ''; };
+function showQuote() {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return hideQuote();
+  const range = sel.getRangeAt(0);
+  const at = range.commonAncestorContainer;
+  const answer = (at.nodeType === 1 ? at : at.parentElement) && (at.nodeType === 1 ? at : at.parentElement).closest('.msg.zen:not(.err)');
+  const text = sel.toString().trim();
+  if (!answer || !logEl.contains(answer) || text.length < 2) return hideQuote();
+  quoteText = text.slice(0, 4000);
+  const r = range.getBoundingClientRect();
+  quoteBtn.hidden = false;
+  const w = quoteBtn.offsetWidth || 54;
+  quoteBtn.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + 'px';
+  quoteBtn.style.top = Math.max(8, r.top - 34) + 'px';
+}
+logEl.addEventListener('mouseup', () => setTimeout(showQuote, 0));
+document.addEventListener('keyup', (e) => { if (e.shiftKey) setTimeout(showQuote, 0); });
+document.addEventListener('selectionchange', () => { if (!quoteBtn.hidden) { const s = window.getSelection(); if (!s || s.isCollapsed) hideQuote(); } });
+logEl.addEventListener('scroll', hideQuote, { passive: true });
+quoteBtn.addEventListener('mousedown', (e) => e.preventDefault());       // the selection stays while the button is pressed
+quoteBtn.addEventListener('click', () => { const t = quoteText; hideQuote(); window.getSelection().removeAllRanges(); PB.quote(t); });
+
 const toastsEl = document.getElementById('toasts');
 const TOAST_MS = 4800, TOAST_MAX = 4;
 let toastStreak = 0, toastLast = 0;
@@ -1877,6 +1947,8 @@ function onChatEvent(ev) {
     renderTodo(c, ev.todos);
   } else if (ev.type === 'present' && Array.isArray(ev.files)) {
     renderPresent(c, ev.files);
+  } else if (ev.type === 'changes' && Array.isArray(ev.files)) {
+    renderChanges(c, ev.files, Number(ev.more) || 0);
   } else if (ev.type === 'note' && ev.note) {
     // the agent has been given a note the user wrote while it worked
     const n = c.notes && c.notes.get(ev.note);
@@ -1895,6 +1967,13 @@ function onChatEvent(ev) {
     c.el = el;
     c.el.className = 'msg zen err';
     c.el.textContent = ev.text || 'Something went wrong.';
+    // A turn that broke off can be picked up with one click: it says "continue", which the agent reads as "go on from where you were".
+    if (!/not connected|nothing to send|no model/i.test(ev.text || '')) {
+      const again = document.createElement('button');
+      again.type = 'button'; again.className = 'err-act'; again.textContent = 'Continue';
+      again.addEventListener('click', () => { again.remove(); if (!PB.busy()) handleSend('continue', { attachments: [], model: PB.model(), effort: PB.effort(), autoText: false }); });
+      c.el.appendChild(again);
+    }
     // What the agent had said before it broke off stays in the conversation, with the error: "continue" starts from it.
     const said = c.text.trim();
     c.text = c.unsent ? '' : (said ? said + '\n\n' : '') + '[The turn stopped here with an error: ' + (ev.text || 'Something went wrong.') + ']';
@@ -1995,6 +2074,104 @@ function renderPresent(c, files) {
   scroll();
 }
 
+/* ---------- what the turn changed in the project: a card under the answer ---------- */
+// One row per file with its added and removed lines; a row with a diff opens it in place, and the arrow opens the file itself.
+let changedCards = [];                    // kept with the saved chat, like the files handed over
+const CHG_OPEN = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3H3.6A1.6 1.6 0 0 0 2 4.6v7.8A1.6 1.6 0 0 0 3.6 14h7.8a1.6 1.6 0 0 0 1.6-1.6V10M9 2h5v5M14 2L7.5 8.5"/></svg>';
+const CHG_CHEV = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>';
+const CHG_LETTER = { added: 'A', modified: 'M', deleted: 'D' };
+function chgCounts(add, del) {
+  const box = document.createElement('span');
+  box.className = 'chg-n';
+  if (add == null && del == null) return box;
+  if (add) { const a = document.createElement('i'); a.className = 'a'; a.textContent = '+' + add; box.appendChild(a); }
+  if (del) { const d = document.createElement('i'); d.className = 'd'; d.textContent = '−' + del; box.appendChild(d); }
+  return box;
+}
+function chgDiff(text) {
+  const pre = document.createElement('pre');
+  pre.className = 'md-pre md-diff chg-diff-pre';
+  const code = document.createElement('code');
+  for (const line of String(text).split('\n')) {
+    const i = document.createElement('i');
+    i.className = 'dl' + (line[0] === '+' ? ' add' : line[0] === '-' ? ' del' : line[0] === '@' ? ' hunk' : '');
+    i.textContent = line || ' ';
+    code.appendChild(i);
+  }
+  pre.appendChild(code);
+  return pre;
+}
+function changesCard(files, more) {
+  const card = document.createElement('div');
+  card.className = 'chg';
+  let add = 0, del = 0;
+  for (const f of files) { add += f.add || 0; del += f.del || 0; }
+  const total = files.length + (more || 0);
+  const head = document.createElement('button');
+  head.type = 'button'; head.className = 'chg-head';
+  head.innerHTML = '<span class="chg-title"></span><span class="chg-chev">' + CHG_CHEV + '</span>';
+  head.querySelector('.chg-title').textContent = total + (total === 1 ? ' file changed' : ' files changed');
+  head.insertBefore(chgCounts(add, del), head.lastChild);
+  const list = document.createElement('div');
+  list.className = 'chg-list';
+  for (const f of files) {
+    const row = document.createElement('div');
+    row.className = 'chg-row';
+    row.dataset.s = f.status;
+    const line = document.createElement('button');
+    line.type = 'button'; line.className = 'chg-line';
+    const slash = f.path.lastIndexOf('/');
+    line.innerHTML = '<span class="chg-s"></span><span class="chg-p"><span class="chg-dir"></span><span class="chg-name"></span></span>';
+    line.querySelector('.chg-s').textContent = CHG_LETTER[f.status] || 'M';
+    line.querySelector('.chg-dir').textContent = slash >= 0 ? f.path.slice(0, slash + 1) : '';
+    line.querySelector('.chg-name').textContent = slash >= 0 ? f.path.slice(slash + 1) : f.path;
+    line.title = f.path;
+    line.appendChild(chgCounts(f.add, f.del));
+    row.appendChild(line);
+    const open = document.createElement('button');
+    open.type = 'button'; open.className = 'chg-open'; open.innerHTML = CHG_OPEN;
+    open.setAttribute('aria-label', 'Open ' + f.path);
+    if (f.status === 'deleted' || !f.abs) open.disabled = true;
+    open.addEventListener('click', (e) => { if (shell && shell.fs && f.abs) (e.shiftKey ? shell.fs.reveal(f.abs) : shell.fs.open(f.abs)).catch(() => {}); });
+    row.appendChild(open);
+    if (f.diff) {
+      // The diff is built when the row is first opened: a card of twenty files costs nothing until one is looked at.
+      row.dataset.diff = '';
+      line.setAttribute('aria-expanded', 'false');
+      line.addEventListener('click', () => {
+        const opening = !row.hasAttribute('data-open');
+        if (opening && !row.querySelector('.chg-diff-pre')) row.appendChild(chgDiff(f.diff));
+        row.toggleAttribute('data-open', opening);
+        line.setAttribute('aria-expanded', String(opening));
+        scroll();
+      });
+    } else if (f.abs && f.status !== 'deleted') {
+      line.addEventListener('click', (e) => { if (shell && shell.fs) (e.shiftKey ? shell.fs.reveal(f.abs) : shell.fs.open(f.abs)).catch(() => {}); });
+    }
+    list.appendChild(row);
+  }
+  if (more) {
+    const m = document.createElement('div');
+    m.className = 'chg-more'; m.textContent = '+' + more + ' more';
+    list.appendChild(m);
+  }
+  const fold = (open) => { card.toggleAttribute('data-folded', !open); head.setAttribute('aria-expanded', String(open)); };
+  fold(files.length <= 6);
+  head.addEventListener('click', () => { fold(card.hasAttribute('data-folded')); scroll(); });
+  card.append(head, list);
+  return card;
+}
+function renderChanges(c, files, more) {
+  const rows = files.filter((f) => f && typeof f.path === 'string' && CHG_LETTER[f.status]);
+  if (!rows.length) return;
+  if (c.thought) { c.thought.settle(); c.thought = null; }
+  chatFlush(c);
+  logEl.appendChild(changesCard(rows, more));
+  // What is kept with the chat has no diffs (they can be long): a reopened card lists the files and opens them.
+  changedCards.push({ after: history.length, more: more || 0, files: rows.slice(0, 60).map((f) => ({ path: f.path, abs: f.abs, status: f.status, add: f.add, del: f.del })) });
+  scroll();
+}
+
 /* Ask access: shell commands wait for Allow / Deny right in the chat. */
 const Approvals = (() => {
   const cards = new Map();
@@ -2027,6 +2204,7 @@ if (shell && shell.chat && shell.chat.onApproval) shell.chat.onApproval(Approval
 
 // Access: Turbo (default) runs every tool without asking; Ask shows Allow / Deny for shell commands.
 // The main process always holds the current mode, so a switch reaches agents that are already running.
+const retryChoice = (key, fallback) => { try { return localStorage.getItem(key) || fallback; } catch (e) { return fallback; } };
 const accessMode = () => { try { return localStorage.getItem('zenith-access') === 'ask' ? 'ask' : 'turbo'; } catch (e) { return 'turbo'; } };
 try { if (!localStorage.getItem('zenith-access-v2')) { localStorage.setItem('zenith-access', 'turbo'); localStorage.setItem('zenith-access-v2', '1'); } } catch (e) {}
 if (shell && shell.access) shell.access.set(accessMode());
@@ -2169,17 +2347,82 @@ async function compactChat(meta) {
   chatEvent('mgr', '<b>Compact</b> · <span class="ok">done</span>');
 }
 
+// /copy: the whole conversation as Markdown on the clipboard, with the files each turn changed; keys pasted into a message are left out.
+async function copyChat() {
+  if (!history.length) { chatEvent('mgr', '<b>Copy</b> · nothing to copy'); return; }
+  const text = ZTRANSCRIPT.toMarkdown(history, { changed: changedCards, mask: window.ZSECRETS ? ZSECRETS.mask : undefined });
+  try { await navigator.clipboard.writeText(text); chatEvent('mgr', '<b>Copy</b> · <span class="ok">conversation copied</span>'); }
+  catch (e) { chatEvent('mgr', '<b>Copy</b> · failed'); }
+}
+
+// /stats: what this chat has used so far, as a table in the log: requests, tokens read and written, and the share of the tokens read that the
+// provider's own cache served (that share is what makes a long job cheap). Figures the provider reported are plain; estimates carry a ≈.
+const kilo = n => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n));
+// /schedule every 2h <what to do>: a prompt that Zenith runs by itself (automations.cjs), read-only unless it starts with --changes. The task keeps the model, the effort and
+// the project folder this chat has now; Settings > Automations lists, switches, runs and removes them.
+async function scheduleTask(arg, meta) {
+  if (!arg) { PB.setDraft('/schedule every 2h '); return; }
+  let r = null;
+  // (with no model chosen yet the program says so, after it has read the schedule: a wrong command is answered first)
+  try { r = await shell.automations.create({ text: arg, model: meta && meta.model ? modelOf(meta.model) : null, effort: (meta && meta.effort) || PB.effort() }); } catch (e) { r = null; }
+  if (!r || r.error) { chatEvent('mgr', esc((r && r.error) || 'The task could not be made.')); return; }
+  chatEvent('mgr', '<b>Scheduled</b> · ' + esc(r.task.name) + ' · ' + esc(r.task.when) + (r.task.changes ? ' · may change files' : ' · read-only'));
+}
+
+async function showStats(steps) {
+  let u = null;
+  try { u = shell && shell.chat && shell.chat.stats ? await shell.chat.stats() : null; } catch (e) { /* nothing to show */ }
+  if (!u || !u.requests) { chatEvent('mgr', '<b>Stats</b> · nothing used yet'); return; }
+  const box = document.createElement('div');
+  box.className = steps ? 'stats steps' : 'stats';
+  const cell = (cls, text) => { const s = document.createElement('span'); s.className = cls; s.textContent = text; box.appendChild(s); };
+  const line = (name, t, total) => {
+    const sure = t.requests > 0 && t.exact === t.requests;
+    const mark = sure || !t.requests ? '' : '≈';
+    cell('n' + (total ? ' t' : ''), name);
+    cell('v' + (total ? ' t' : ''), String(t.requests));
+    cell('v' + (total ? ' t' : ''), mark + kilo(t.in));
+    cell('v' + (total ? ' t' : ''), t.cachedPct == null ? '–' : t.cachedPct + '%');
+    cell('v' + (total ? ' t' : ''), mark + kilo(t.out));
+  };
+  // /stats steps: one line a request (the last forty): who, what it read, what the provider's cache served, what it wrote, and how long it took
+  if (steps) {
+    for (const h of ['', 'Read', 'Cached', 'Written', 'Time']) cell('h', h);
+    for (const s of (u.steps || [])) {
+      const mark = s.exact ? '' : '≈';
+      cell('n', s.who);
+      cell('v', mark + kilo(s.in));
+      cell('v', s.cached == null || !s.in ? '–' : Math.round(100 * s.cached / s.in) + '%');
+      cell('v', mark + kilo(s.out));
+      cell('v', s.ms == null ? '–' : s.ms < 10000 ? (s.ms / 1000).toFixed(1) + ' s' : Math.round(s.ms / 1000) + ' s');
+    }
+    logEl.appendChild(box);
+    scroll();
+    return;
+  }
+  for (const h of ['', 'Requests', 'Read', 'Cached', 'Written']) cell('h', h);
+  const lead = u.lead || { requests: 0 };
+  if (lead.requests) line('Lead', lead, false);
+  for (const a of (u.agents || []).filter(a => a.requests)) line(a.name || a.id, a, false);
+  line('All', u, true);
+  logEl.appendChild(box);
+  scroll();
+}
+
 const modelOf = m => ({ group: m.group, provider: m.provider, id: m.id, name: m.name });
 
 // Chat commands: /goal, /loop, /plan, /compact, /new, /stop. Anything else goes to the model as typed.
 async function handleSend(text, meta) {
   if (!text) return;
-  const cmd = /^\/(goal|loop|plan|compact|new|clear|stop|plugin|design-creator|skill-creator|design)(?:\s+([\s\S]*))?$/i.exec(text.trim());
+  const cmd = /^\/(goal|loop|plan|compact|copy|stats|schedule|new|clear|stop|plugin|design-creator|skill-creator|design)(?:\s+([\s\S]*))?$/i.exec(text.trim());
   if (!cmd) return ask(text, meta, {});
   const name = cmd[1].toLowerCase(), arg = (cmd[2] || '').trim();
   if (name === 'stop') { Loop.stop(true); stopChat(); return; }
   if (name === 'new' || name === 'clear') { Loop.stop(true); newChat(); return; }
   if (name === 'compact') return compactChat(meta);
+  if (name === 'copy') return copyChat();
+  if (name === 'stats') return showStats(/^steps?$/i.test(arg));
+  if (name === 'schedule') return scheduleTask(arg, meta);
   if (name === 'plan') { if (arg) ask(arg, meta, { mode: 'plan' }, text); else PB.setDraft('/plan '); return; }
   if (name === 'goal') {
     if (/^(stop|clear|pause)$/i.test(arg)) { stopChat(); return; }
@@ -2243,7 +2486,7 @@ async function ask(text, meta, extra, shown) {
   mainRun = { model: meta.model.name || meta.model.id || '', effort: meta.effort || PB.effort() || '' };
   BM.refresh(); wake(1000);
   try {
-    await shell.chat.send({ id: c.id, model: modelOf(meta.model), messages: history.slice(), session, access: accessMode(), effort: meta.effort || PB.effort(), work: WorkMode.get(), brain: BrainMode.get(), ...extra });
+    await shell.chat.send({ id: c.id, model: modelOf(meta.model), messages: history.slice(), session, access: accessMode(), retries: retryChoice('zenith-retries', '3'), retryWait: retryChoice('zenith-retry-wait', 'normal'), effort: meta.effort || PB.effort(), work: WorkMode.get(), brain: BrainMode.get(), ...extra });
   } catch (e) {
     c.unsent = true;          // nothing reached the agent: the message is taken back out of the conversation
     onChatEvent({ id: c.id, type: 'error', text: 'Could not send the message.' });
@@ -2355,7 +2598,7 @@ if (shell && shell.swarm) {
 function newChat() {
   endCurrent();
   history.length = 0;
-  delivered = [];
+  delivered = []; changedCards = [];
   session = chatId = newId();
   logEl.textContent = '';
   HM.show(false);
@@ -2403,12 +2646,12 @@ let lastModel = null;
 function saveChat() {
   if (!shell || !shell.history || !history.some(m => m.role === 'assistant')) return;
   const m = lastModel ? { group: lastModel.group, provider: lastModel.provider, id: lastModel.id, name: lastModel.name } : null;
-  shell.history.save({ id: chatId, session, model: m, messages: history.slice(), presented: delivered.slice() }).catch(() => {});
+  shell.history.save({ id: chatId, session, model: m, messages: history.slice(), presented: delivered.slice(), changed: changedCards.slice() }).catch(() => {});
 }
 function openChat(doc) {
   endCurrent();
   history.length = 0;
-  delivered = [];
+  delivered = []; changedCards = [];
   for (const m of doc.messages || []) history.push(Array.isArray(m.attachments) && m.attachments.length ? { role: m.role, content: m.content, attachments: m.attachments } : { role: m.role, content: m.content });
   chatId = doc.id;
   session = doc.session || doc.id;
@@ -2431,6 +2674,15 @@ function openChat(doc) {
     const anchor = nodes[after];
     const box = presentCards([f]);
     if (anchor && anchor.parentNode === replay) anchor.after(box); else replay.appendChild(box);
+  }
+  // So do the cards of what a turn changed, after the files it handed over.
+  for (const card of Array.isArray(doc.changed) ? doc.changed : []) {
+    if (!card || !Array.isArray(card.files) || !card.files.length) continue;
+    changedCards.push(card);
+    const el = changesCard(card.files.filter((f) => f && typeof f.path === 'string' && CHG_LETTER[f.status]), Number(card.more) || 0);
+    let anchor = nodes[Number(card.after)];
+    if (anchor) { while (anchor.nextElementSibling && anchor.nextElementSibling.classList.contains('dlv')) anchor = anchor.nextElementSibling; }
+    if (anchor && anchor.parentNode === replay) anchor.after(el); else replay.appendChild(el);
   }
   logEl.replaceChildren(replay);
   if (window.ZMD) ZMD.paint(logEl); // tables and diagrams measure the mounted column
@@ -2461,6 +2713,31 @@ const HM = (() => {
     { key: 'older', name: 'Older', open: false },
   ];
   const opened = new Map(GROUPS.map(g => [g.key, g.open]));
+  // Search: a chat shows when every word of the query is in its title (at once) or anywhere in its messages (a moment later, from the main
+  // process, which keeps the text of every chat). While a query stands every day group is open, so nothing found hides in a folded one.
+  const find = document.getElementById('hmFind');
+  let matches = null, searchT = 0, searchSeq = 0;
+  const queryWords = q => q.toLowerCase().split(/\s+/).filter(Boolean);
+  function applyQuery() {
+    clearTimeout(searchT);
+    const q = find.value.trim();
+    const seq = ++searchSeq;
+    if (q.replace(/\s+/g, '').length < 2) { matches = null; if (isOpen) render(false); return; }
+    const w = queryWords(q);
+    const byTitle = new Set(items.filter(c => w.every(x => String(c.title || '').toLowerCase().includes(x))).map(c => c.id));
+    matches = byTitle;
+    if (isOpen) render(false);
+    searchT = setTimeout(async () => {
+      let ids = [];
+      try { ids = (shell && shell.history && await shell.history.search(q)) || []; } catch (e) { /* the titles stay */ }
+      if (seq !== searchSeq) return;
+      matches = new Set([...byTitle, ...ids]);
+      if (isOpen) render(false);
+    }, 160);
+  }
+  find.addEventListener('input', applyQuery);
+  // Escape empties the field first; the panel closes with the next one.
+  find.addEventListener('keydown', e => { if (e.key === 'Escape' && find.value) { find.value = ''; applyQuery(); e.preventDefault(); e.stopPropagation(); } });
   const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const pad = n => String(n).padStart(2, '0');
   const dayStart = t => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
@@ -2486,19 +2763,20 @@ const HM = (() => {
     const top = box.scrollTop;
     const today = dayStart(Date.now());
     const by = new Map();
-    for (const c of items) {
+    const shown = matches ? items.filter(c => matches.has(c.id)) : items;
+    for (const c of shown) {
       const t = c.updatedAt || c.createdAt || 0;
       const k = bucket(t, today);
       if (!by.has(k)) by.set(k, []);
       by.get(k).push({ ...c, t });
     }
     nav.textContent = '';
-    nav.toggleAttribute('data-empty', !items.length);
+    nav.toggleAttribute('data-empty', !shown.length);
     let delay = 0;
     for (const g of GROUPS) {
       const list = by.get(g.key);
       if (!list) continue;
-      const open = opened.get(g.key);
+      const open = matches ? true : opened.get(g.key);
       const sec = document.createElement('div');
       sec.className = 'hm-section';
       if (open) sec.dataset.open = '';
@@ -2549,7 +2827,8 @@ const HM = (() => {
     btn.setAttribute('aria-pressed', String(v));
     box.setAttribute('aria-hidden', String(!v));
     logEl.setAttribute('aria-hidden', String(v));
-    if (v) render(true);
+    if (v) { render(true); requestAnimationFrame(() => find.focus({ preventScroll: true })); }
+    else if (find.value) { find.value = ''; applyQuery(); }              // the next time it opens is a fresh look
   }
 
   btn.setAttribute('aria-pressed', 'false');

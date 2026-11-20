@@ -15,7 +15,7 @@ let YAML = null;
 
 const LIMITS = { files: 400, text: 256 * 1024, depth: 4, json: 256 * 1024 };
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
-const asList = (v) => (typeof v === 'string' ? [v] : Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []).map((x) => x.trim()).filter(Boolean);
+const { asList, slug } = require('./textutil.cjs');
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const lstat = (p) => { try { return fs.lstatSync(p); } catch (e) { return null; } };
 
@@ -61,7 +61,7 @@ function parseMarkdown(text) {
   return { head, body: m[2].trim() };
 }
 const str = (v) => (typeof v === 'string' ? v.trim() : typeof v === 'number' || typeof v === 'boolean' ? String(v) : '');
-const oneLine = (s, n) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n);
+const { squash: oneLine } = require('./textutil.cjs');
 
 // Markdown files below a folder (or one file), shortest paths first, bounded.
 function markdownFiles(root, spec, opts) {
@@ -87,11 +87,10 @@ function markdownFiles(root, spec, opts) {
 }
 
 const rel = (root, abs) => path.relative(root, abs).replace(/\\/g, '/');
-const slug = (s) => String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 
 /* ---------- MCP servers ---------- */
-// .mcp.json is { mcpServers: { name: {...} } } or the map itself. A server with a command is a stdio server;
-// one with a url (http, sse, ws) needs a transport Zenith does not have.
+// .mcp.json is { mcpServers: { name: {...} } } or the map itself. A server with a command is a stdio server; one with a url
+// (type http, streamable-http or sse) is reached over the network (mcp-client.cjs); a WebSocket server needs a transport Zenith does not have.
 function mcpServers(root, manifest, unsupported) {
   const found = [];
   const take = (doc, where) => {
@@ -99,8 +98,19 @@ function mcpServers(root, manifest, unsupported) {
     const map = isObject(doc.mcpServers) ? doc.mcpServers : doc;
     for (const [name, raw] of Object.entries(map)) {
       if (!NAME_RE.test(name) || !isObject(raw)) continue;
-      if (raw.url || /^(?:http|sse|ws|streamable-http)$/i.test(String(raw.type || ''))) {
-        unsupported.push('MCP server "' + name + '" is a ' + String(raw.type || 'remote') + ' server (' + where + '); Zenith runs stdio servers only');
+      const type = String(raw.type || '').toLowerCase();
+      if (type === 'ws' || type === 'websocket') {
+        unsupported.push('MCP server "' + name + '" is a WebSocket server (' + where + '); Zenith reaches servers over stdio, https and SSE');
+        continue;
+      }
+      if (raw.url || type === 'http' || type === 'sse' || type === 'streamable-http') {
+        // A server on the network. The address may hold ${VAR}; whether it is allowed (https) is checked when it is expanded, at start.
+        const url = typeof raw.url === 'string' ? raw.url.trim() : '';
+        if (!/^(?:https?:\/\/|\$\{)/i.test(url)) { unsupported.push('MCP server "' + name + '" has no usable address (' + where + ')'); continue; }
+        found.push({
+          name, url,
+          headers: isObject(raw.headers) ? Object.fromEntries(Object.entries(raw.headers).filter(([k, v]) => typeof k === 'string' && ['string', 'number', 'boolean'].includes(typeof v)).map(([k, v]) => [k, String(v)]).slice(0, 20)) : {},
+        });
         continue;
       }
       if (typeof raw.command !== 'string' || !raw.command.trim()) { unsupported.push('MCP server "' + name + '" has no command'); continue; }
@@ -138,6 +148,8 @@ function expandVars(text, vars, env) {
 function launch(server, root, env) {
   const vars = { CLAUDE_PLUGIN_ROOT: root };
   const fix = (s) => expandVars(s, vars, env || process.env);
+  // A server on the network has an address and headers instead of a program; a token comes from the environment as ${TOKEN}.
+  if (server.url) return { command: '', args: [], env: {}, cwd: '', url: fix(server.url), headers: Object.fromEntries(Object.entries(server.headers || {}).map(([k, v]) => [k, fix(v)])) };
   return {
     command: fix(server.command),
     args: server.args.map(fix),
@@ -147,20 +159,40 @@ function launch(server, root, env) {
 }
 
 /* ---------- a plugin folder ---------- */
-function hookCount(root, manifest, unsupported) {
-  let n = 0;
-  const count = (doc) => {
+// Hooks: { "hooks": { "PreToolUse": [ { "matcher": "Write|Edit", "hooks": [ { "type": "command", "command": "...", "timeout": 10 } ] } ] } }.
+// Zenith runs the command hooks of two events, before and after a tool call (app/hooks.cjs); the other events (a session starting,
+// the user's prompt, a stop) and other kinds of hook have no place in it and are reported as not running.
+const HOOK_EVENTS = new Set(['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'UserPromptSubmit', 'Stop', 'SubagentStop', 'TeammateIdle', 'TaskCompleted', 'SessionStart', 'SessionEnd', 'Notification', 'PreCompact', 'PermissionRequest']);
+function hookEntries(root, manifest, unsupported) {
+  let n = 0, skipped = 0;
+  const list = [];
+  const take = (doc) => {
     const h = isObject(doc) && isObject(doc.hooks) ? doc.hooks : doc;
-    if (isObject(h)) for (const v of Object.values(h)) n += Array.isArray(v) ? v.length : 1;
+    if (!isObject(h)) return;
+    for (const [event, groups] of Object.entries(h)) {
+      for (const g of Array.isArray(groups) ? groups : [groups]) {
+        n++;
+        // a command, or a prompt that a model answers (type "prompt"), or the same with the read-only tools to look things up (type "agent")
+        const usable = (x) => isObject(x) && ((x.type === 'command' && typeof x.command === 'string' && x.command.trim()) || ((x.type === 'prompt' || x.type === 'agent') && typeof x.prompt === 'string' && x.prompt.trim()));
+        const commands = isObject(g) && Array.isArray(g.hooks) ? g.hooks.filter(usable) : [];
+        if (!HOOK_EVENTS.has(event) || !commands.length) { skipped++; continue; }
+        for (const x of commands.slice(0, 8)) {
+          const timeout = Math.min(120, Math.max(1, Math.round(Number(x.timeout)) || 30));
+          const matcher = str(g.matcher).slice(0, 200);
+          if (x.type === 'command') list.push({ event, matcher, command: x.command.trim().slice(0, 2000), timeout });
+          else list.push({ event, matcher, kind: x.type, command: '', prompt: x.prompt.trim().slice(0, 4000), timeout });
+        }
+      }
+    }
   };
-  try { count(readJson(path.join(root, 'hooks', 'hooks.json'))); } catch (e) { /* unreadable hooks are not worth a failure */ }
+  try { take(readJson(path.join(root, 'hooks', 'hooks.json'))); } catch (e) { /* unreadable hooks are not worth a failure */ }
   for (const spec of asList(manifest.hooks)) {
     const file = under(root, spec);
-    if (file) { try { count(readJson(file)); } catch (e) { /* ignore */ } }
+    if (file) { try { take(readJson(file)); } catch (e) { /* ignore */ } }
   }
-  if (isObject(manifest.hooks)) count(manifest.hooks);
-  if (n) unsupported.push('hooks (' + n + ' entr' + (n === 1 ? 'y' : 'ies') + '): Zenith has no tool-call hooks, so they never run');
-  return n;
+  if (isObject(manifest.hooks)) take(manifest.hooks);
+  if (skipped) unsupported.push('hooks (' + skipped + ' entr' + (skipped === 1 ? 'y' : 'ies') + '): Zenith runs the hooks (commands, prompts and agents) of PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit, Stop, SubagentStop, TeammateIdle, TaskCompleted, SessionStart, SessionEnd, Notification, PreCompact and PermissionRequest only, so these never run');
+  return { n, list: list.slice(0, 32) };
 }
 
 // What a plugin folder contributes. `extra` is the plugin's entry in a marketplace, which may carry the same
@@ -227,7 +259,7 @@ function readPlugin(root, extra) {
   }
 
   const servers = mcpServers(root, manifest, unsupported);
-  const hooks = hookCount(root, manifest, unsupported);
+  const { n: hooks, list: hookList } = hookEntries(root, manifest, unsupported);
   if (manifest.lspServers) unsupported.push('LSP servers: Zenith has none');
   if (manifest.outputStyles) unsupported.push('output styles: Zenith has none');
 
@@ -246,7 +278,7 @@ function readPlugin(root, extra) {
       license: str(manifest.license),
       homepage: str(manifest.homepage),
     },
-    skills, commands, agents, mcp: servers, hooks, unsupported,
+    skills, commands, agents, mcp: servers, hooks, hookList, unsupported,
     counts: { skills: skills.length, commands: commands.length, agents: agents.length, mcp: servers.length },
   };
 }
@@ -316,4 +348,4 @@ function looksLikePlugin(root) {
   return Boolean(lstat(path.join(root, 'hooks', 'hooks.json')));
 }
 
-module.exports = { readPlugin, readMarketplace, looksLikePlugin, launch, expandVars, parseMarkdown, NAME_RE };
+module.exports = { readPlugin, readMarketplace, looksLikePlugin, launch, expandVars, NAME_RE };

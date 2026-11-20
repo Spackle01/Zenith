@@ -44,19 +44,21 @@ const defs = [
   },
   {
     name: 'connect_mcp',
-    description: 'Connect a user-requested MCP server after reading its docs. Pass GitHub url (repo needs server.json), npm package + args, or local command and args (with env/cwd as needed). Read the server folder/README first (outside the workspace is fine) and install dependencies via shell. User approves the command.',
+    description: 'Connect an MCP server the user asked for, after reading its docs: GitHub url (repo with server.json), npm package + args, a program on this computer (command and args, with env and cwd), or a hosted server (endpoint + sign-in headers). Read its README first (outside the workspace is fine), install dependencies via shell. The user approves it.',
     parameters: {
       type: 'object', additionalProperties: false,
       properties: {
-        url: str('GitHub repo URL (pass plugin too for a marketplace).'),
+        url: str('GitHub repo URL (with plugin for a marketplace).'),
         plugin: str('Marketplace plugin name.'),
         package: str('npm package name.'),
-        version: str('Optional exact version.'),
-        command: str('Local server executable (PATH name or full path).'),
-        args: { type: 'array', items: { type: 'string' }, description: 'CLI args from docs (e.g. ["mcp"] or script/flags).' },
-        env: { type: 'object', additionalProperties: { type: 'string' }, description: 'Required env vars from docs/user.' },
-        cwd: str('Required working folder full path.'),
-        title: str('Display name for local server.'),
+        version: str('Exact version, optional.'),
+        command: str('Program on this computer: PATH name or full path.'),
+        args: { type: 'array', items: { type: 'string' }, description: 'Arguments from the docs.' },
+        env: { type: 'object', additionalProperties: { type: 'string' }, description: 'Environment variables the docs or user name.' },
+        cwd: str('Working folder, full path.'),
+        endpoint: str('Hosted server: its https address (http only for this computer).'),
+        headers: { type: 'object', additionalProperties: { type: 'string' }, description: 'With endpoint: sign-in headers, e.g. {"Authorization":"Bearer <token>"}.' },
+        title: str('Display name.'),
       },
     },
   },
@@ -89,14 +91,16 @@ async function call(name, args) {
       }
       return { error: (r && r.error) || 'Could not connect that MCP server.' };
     }
-    if (a.command || a.package) {
-      const r = await host.connectPackage(a.command
-        ? { command: a.command, args: a.args, env: a.env, cwd: a.cwd, title: a.title }
-        : { package: a.package, version: a.version, args: a.args, title: a.title });
+    if (a.endpoint || a.command || a.package) {
+      const r = await host.connectPackage(a.endpoint
+        ? { endpoint: a.endpoint, headers: a.headers, title: a.title }
+        : a.command
+          ? { command: a.command, args: a.args, env: a.env, cwd: a.cwd, title: a.title }
+          : { package: a.package, version: a.version, args: a.args, title: a.title });
       if (r && r.ok) return 'Connected "' + r.record.name + '". Its tools are available as mcp_<id> and mcp_<id>_tools in your tool list now; use the _tools one to see what it offers.';
       return { error: (r && r.error) || 'Could not connect that MCP server.' };
     }
-    return { error: 'Pass the MCP server GitHub URL as "url", its npm package as "package" (with "args" from the docs), or the program of a server on this computer as "command" (with "args").' };
+    return { error: 'Pass the MCP server GitHub URL as "url", its npm package as "package" (with "args" from the docs), the program of a server on this computer as "command" (with "args"), or the https address of a hosted server as "endpoint" (with "headers" for its sign-in).' };
   }
   return null;
 }

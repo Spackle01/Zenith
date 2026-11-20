@@ -9,6 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const proctree = require('../proctree.cjs');
 const { TextDecoder } = require('util');
 
 const MAX_MEM = 8 * 1024 * 1024; // characters kept per process
@@ -166,31 +167,11 @@ function killTree(job) {
   const child = job.child;
   job.killedByUs = true;
   if (!job.settled) job.status = 'killed';
-  if (!child || child.pid == null) return Promise.resolve();
+  // a job that has ended is not stopped again: its process id may be another program's by now (proctree.cjs)
+  if (!child || child.pid == null || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   if (process.platform === 'win32') {
-    return new Promise((resolve) => {
-      let killer;
-      try {
-        killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-      } catch (e) {
-        try {
-          child.kill();
-        } catch (e2) {
-          // gone already
-        }
-        resolve();
-        return;
-      }
-      killer.on('error', () => {
-        try {
-          child.kill();
-        } catch (e) {
-          // gone already
-        }
-        resolve();
-      });
-      killer.on('close', () => resolve());
-    });
+    const killer = proctree.killTree(child);
+    return killer ? new Promise((resolve) => { killer.on('close', () => resolve()); killer.on('error', () => resolve()); }) : Promise.resolve();
   }
   try {
     process.kill(-child.pid, 'SIGTERM');
@@ -202,6 +183,7 @@ function killTree(job) {
     }
   }
   const hard = setTimeout(() => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
     try {
       process.kill(-child.pid, 'SIGKILL');
     } catch (e) {
@@ -218,7 +200,7 @@ const defs = [
   {
     name: 'shell',
     description:
-      'Run a command in workspace by default (' + shellLabel + '). Fresh shell each call (use workdir, not cd); slow runs become background jobs.',
+      'Run a command in workspace by default (' + shellLabel + '). Fresh shell each call (use workdir, not cd); slow runs become background jobs. Check the resolved target before deleting or moving files.',
     parameters: {
       type: 'object',
       properties: {

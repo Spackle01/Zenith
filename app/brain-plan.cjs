@@ -35,9 +35,7 @@ const KEEP_CHANGES = 40;
 
 const state = { ref: null, changes: [], version: 0, last: '' };
 
-const oneLine = (s, n) => { s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); return n && s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s; };
-const clock = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
-const nameOf = (rel) => String(rel).replace(/^.*\//, '').replace(/\.md$/i, '');
+const { oneLine, clock, nameOf } = require('./textutil.cjs');
 const SECTIONS = ['Plan', 'Structure', 'Shared files', 'Changes'];
 
 function render(o) {

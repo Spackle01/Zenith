@@ -1,4 +1,15 @@
 'use strict';
+require('./tmpclean.cjs');                       // removes the temp folders this test makes when it ends
+
+// This file twice ended in a full run without a result of its own ("test failed" at the first git test, nothing else, never reproduced in some 200 runs). When a runner
+// loses a file like that, how the process ended is the only clue: these two only watch (they change nothing about how it ends) and say it on standard error.
+process.on('exit', (code) => { if (code) console.error('[plugin-store-formats] the process is ending with exit code ' + code); });
+process.on('uncaughtExceptionMonitor', (e, origin) => console.error('[plugin-store-formats] ' + origin + ': ' + (e && e.stack || e)));
+// The third way a file can be lost without a word: the event loop empties while a test still waits for something that will never come (a child process that
+// went away without a callback). The last line of the file's own `after` hook says the tests were all done; if the loop empties before that, this says so.
+let finished = false;
+process.on('beforeExit', () => { if (!finished) console.error('[plugin-store-formats] the event loop is empty but the tests are not finished: a test is waiting for something that will not happen'); });
+process.on('SIGTERM', () => { console.error('[plugin-store-formats] SIGTERM received'); process.exit(143); });
 
 // Tests for what the plugin store accepts besides its own format: Claude Code plugins, Agent Skills, marketplaces,
 // links to a folder of a repository, and repositories that are far larger than the plugin inside them.
@@ -17,7 +28,7 @@ const { createPluginStore } = require('../app/plugin-store.cjs');
 
 const roots = [];
 const tempDir = (label) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'zenith-formats-' + label + '-')); roots.push(d); return d; };
-test.after(() => { for (const d of roots) { try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 3 }); } catch (e) { /* best effort */ } } });
+test.after(() => { finished = true; for (const d of roots) { try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 3 }); } catch (e) { /* best effort */ } } });
 const put = (dir, files) => {
   for (const [rel, body] of Object.entries(files)) {
     const p = path.join(dir, ...rel.split('/'));
@@ -233,10 +244,16 @@ let gitOk = true;
 try { execFileSync('git', ['--version'], { stdio: 'ignore' }); } catch (e) { gitOk = false; }
 
 // A repository on disk, served to the store as if it were on GitHub. A filter-capable remote is what GitHub is.
+// The repositories of these tests are made with git that knows nothing of the machine it runs on: no system or global configuration (signing, hooks, a file-system monitor,
+// credential helpers, maintenance that starts in the background after a commit and holds the folder), and no prompt. What a developer's own settings did to the first git test
+// could differ from run to run, which is the one cause of a lost file that nothing else ruled out.
+let emptyGitConfig = null;
 function gitRepo(files, branch) {
   const dir = put(tempDir('git'), files);
-  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
-  const git = (...args) => execFileSync('git', args, { cwd: dir, env, stdio: 'pipe' });
+  if (!emptyGitConfig) { emptyGitConfig = path.join(tempDir('gitcfg'), 'config'); fs.writeFileSync(emptyGitConfig, ''); }
+  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: emptyGitConfig, GIT_TERMINAL_PROMPT: '0' };
+  const quiet = ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'commit.gpgsign=false', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=' + path.join(dir, '.no-hooks')];
+  const git = (...args) => execFileSync('git', [...quiet, ...args], { cwd: dir, env, stdio: 'pipe' });
   git('init', '-q', '-b', branch || 'main');
   git('config', 'uploadpack.allowFilter', 'true');
   git('config', 'uploadpack.allowAnySHA1InWant', 'true');

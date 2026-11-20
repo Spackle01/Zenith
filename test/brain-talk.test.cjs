@@ -1,4 +1,5 @@
 'use strict';
+require('./tmpclean.cjs');                       // removes the temp folders this test makes when it ends
 
 // The team's talk in the brain, without Electron: threads (Talk/), the plan note (Plan/), who may write them, and how
 // a hand-made change is told from Zenith's own.

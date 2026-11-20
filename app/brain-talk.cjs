@@ -40,10 +40,7 @@ const state = {
   escalated: new Set(),         // thread keys the lead has been told about
 };
 
-const lower = (s) => String(s == null ? '' : s).trim().toLowerCase();
-const oneLine = (s, n) => { s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); return n && s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s; };
-const clock = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
-const nameOf = (rel) => String(rel).replace(/^.*\//, '').replace(/\.md$/i, '');
+const { lower, oneLine, clock, nameOf } = require('./textutil.cjs');
 const keyOf = (ref) => ref.brain + '/' + ref.path;
 const topicKey = (t) => lower(String(t == null ? '' : t).replace(/^\s*\[\[|\]\]\s*$/g, '').replace(/\.md$/i, '').replace(/^talk\//i, '').replace(/\s+/g, ' '));
 const cleanText = (s) => String(s == null ? '' : s).replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(/\s+$/, '')).filter((l) => l.trim()).join('\n').trim().slice(0, MAX_TEXT);
@@ -270,8 +267,7 @@ function setPlan(name) { state.plan = String(name || ''); }
 function reset() { state.plan = ''; state.threads.clear(); state.asks.length = 0; state.known.clear(); state.escalated.clear(); }
 
 module.exports = {
-  FOLDER, ESCALATE, MAX_ENTRIES,
+  FOLDER, MAX_ENTRIES,
   post, read, find, overview, openBlock, threads, unanswered, dropAsks, userEntries, isThread, peopleOf, setPlan, reset,
   // for tests
-  parseThread, entryLine, statusOf,
-};
+  parseThread, };

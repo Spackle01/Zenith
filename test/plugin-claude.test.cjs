@@ -1,4 +1,5 @@
 'use strict';
+require('./tmpclean.cjs');                       // removes the temp folders this test makes when it ends
 
 // Tests for app/plugin-claude.cjs: Claude Code plugins, Agent Skills and marketplaces read from folders.
 // Only files in temporary folders; nothing is run, nothing is downloaded.
@@ -32,7 +33,7 @@ test('a plugin with skills, commands, agents and an MCP server is read in full',
     'commands/git/ship.md': 'Ship it.',
     'agents/critic.md': '---\nname: critic\ndescription: Finds problems.\nmodel: opus\ntools: Read, Grep\n---\nYou are a harsh critic.',
     '.mcp.json': { mcpServers: { lint: { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/server.js', '--x'], env: { HOME_DIR: '${HOME_FOR_TEST:-fallback}' } } } },
-    'hooks/hooks.json': { hooks: { PostToolUse: [{ matcher: 'Write', hooks: [{ type: 'command', command: 'echo hi' }] }] } },
+    'hooks/hooks.json': { hooks: { PostToolUse: [{ matcher: 'Write', hooks: [{ type: 'command', command: 'echo hi' }] }], ConfigChange: [{ hooks: [{ type: 'command', command: 'echo bye' }] }] } },
   });
   const p = readPlugin(dir);
   assert.equal(p.layout, 'plugin');
@@ -48,8 +49,9 @@ test('a plugin with skills, commands, agents and an MCP server is read in full',
   assert.deepEqual(p.commands.map((c) => c.name).sort(), ['git:ship', 'review']);
   assert.equal(p.commands.find((c) => c.name === 'review').hint, '[branch]');
   assert.equal(p.agents[0].model, 'opus');
-  assert.equal(p.hooks, 1);
-  assert.ok(p.unsupported.some((u) => /hooks/.test(u)), 'hooks are reported, not silently dropped');
+  assert.equal(p.hooks, 2);
+  assert.deepEqual(p.hookList, [{ event: 'PostToolUse', matcher: 'Write', command: 'echo hi', timeout: 30 }], 'the command hook of a tool event runs');
+  assert.ok(p.unsupported.some((u) => /hooks \(1 entry\)/.test(u)), 'a hook of an event Zenith has no place for is reported, not silently dropped');
   const server = launch(p.mcp[0], dir, { HOME_FOR_TEST: '' });
   assert.equal(server.args[0], dir + '/server.js');                    // ${CLAUDE_PLUGIN_ROOT} is the install folder
   assert.equal(server.args[1], '--x');
@@ -57,18 +59,30 @@ test('a plugin with skills, commands, agents and an MCP server is read in full',
   assert.equal(launch(p.mcp[0], dir, { HOME_FOR_TEST: 'set' }).env.HOME_DIR, 'set');
 });
 
-test('remote MCP servers and unknown extras are listed as unsupported', () => {
+test('unknown extras, WebSocket servers and broken entries are listed as unsupported; servers by URL are read', () => {
   const dir = put(tmp('remote'), {
     '.claude-plugin/plugin.json': { name: 'remote', lspServers: { ts: { command: 'x' } }, outputStyles: './styles' },
-    '.mcp.json': { mcpServers: { cloud: { type: 'http', url: 'https://example.invalid/mcp' }, local: { command: 'node', args: ['s.js'] }, broken: {} } },
+    '.mcp.json': { mcpServers: {
+      cloud: { type: 'http', url: 'https://example.invalid/mcp', headers: { Authorization: 'Bearer ${CLOUD_TOKEN}' } },
+      stream: { type: 'sse', url: 'https://example.invalid/sse' },
+      socket: { type: 'ws', url: 'wss://example.invalid/ws' },
+      noaddress: { type: 'http' },
+      local: { command: 'node', args: ['s.js'] }, broken: {},
+    } },
   });
   const p = readPlugin(dir);
-  assert.deepEqual(p.mcp.map((s) => s.name), ['local']);
+  assert.deepEqual(p.mcp.map((s) => s.name), ['cloud', 'stream', 'local']);
+  assert.deepEqual(p.mcp[0], { name: 'cloud', url: 'https://example.invalid/mcp', headers: { Authorization: 'Bearer ${CLOUD_TOKEN}' } });
   const text = p.unsupported.join(' | ');
-  assert.match(text, /"cloud".*stdio servers only/);
+  assert.match(text, /"socket" is a WebSocket server/);
+  assert.match(text, /"noaddress" has no usable address/);
   assert.match(text, /"broken" has no command/);
   assert.match(text, /LSP/);
   assert.match(text, /output styles/);
+  // the address and the headers are filled in from the environment when the server starts
+  const ready = launch(p.mcp[0], dir, { CLOUD_TOKEN: 'tok-1' });
+  assert.deepEqual(ready, { command: '', args: [], env: {}, cwd: '', url: 'https://example.invalid/mcp', headers: { Authorization: 'Bearer tok-1' } });
+  assert.equal(launch({ name: 'x', url: 'https://${HOST_FOR_TEST}/mcp', headers: {} }, dir, { HOST_FOR_TEST: 'h.example' }).url, 'https://h.example/mcp');
 });
 
 test('mcpServers may be declared inline or as a path in plugin.json', () => {
@@ -227,4 +241,103 @@ test('an entry with strict:false lists its parts itself: the folders scanned by 
   // without strict:false the default folder is scanned too, as Claude Code does
   const supplemented = readPlugin(dir, { name: 'all', skills: ['./skills/a'] });
   assert.deepEqual(supplemented.skills.map((s) => s.id).sort(), ['a', 'b', 'c']);
+});
+
+test('hooks: the hooks of the thirteen events Zenith runs are listed (commands, prompts, agents), everything else is reported', () => {
+  const dir = put(tmp('hooks'), {
+    '.claude-plugin/plugin.json': { name: 'hooked' },
+    'hooks/hooks.json': { hooks: {
+      PreToolUse: [
+        { matcher: 'Write|Edit', hooks: [{ type: 'command', command: '${CLAUDE_PLUGIN_ROOT}/check.sh', timeout: 10 }, { type: 'command', command: 'echo second' }] },
+        { matcher: 'Bash', hooks: [{ type: 'prompt', prompt: 'is this safe?' }] },
+        { hooks: [{ type: 'prompt', prompt: '   ' }, { type: 'http', url: 'https://x.example' }] },
+      ],
+      PostToolUse: [{ hooks: [{ type: 'command', command: 'prettier --write', timeout: 9999 }] }],
+      SessionStart: [{ hooks: [{ type: 'command', command: 'echo start' }] }],
+      UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'echo prompt' }] }],
+      Stop: [{ hooks: [{ type: 'command', command: 'echo stop' }] }],
+      SubagentStop: [{ hooks: [{ type: 'command', command: 'echo sub' }] }],
+      Notification: [{ matcher: 'permission_prompt', hooks: [{ type: 'command', command: 'echo note' }] }],
+      PreCompact: [{ matcher: 'auto', hooks: [{ type: 'command', command: 'echo pre' }] }],
+      SessionEnd: [{ hooks: [{ type: 'command', command: 'echo end' }] }],
+      PermissionRequest: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo ask' }] }],
+      PostToolUseFailure: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo failed' }] }],
+      TeammateIdle: [{ hooks: [{ type: 'command', command: 'echo idle' }] }],
+      TaskCompleted: [{ hooks: [{ type: 'command', command: 'echo done' }, { type: 'agent', prompt: 'Run the tests and say if they pass.', timeout: 90 }] }],
+      ConfigChange: [{ hooks: [{ type: 'command', command: 'echo cfg' }] }],
+    } },
+  });
+  const p = readPlugin(dir);
+  assert.deepEqual(p.hookList, [
+    { event: 'PreToolUse', matcher: 'Write|Edit', command: '${CLAUDE_PLUGIN_ROOT}/check.sh', timeout: 10 },
+    { event: 'PreToolUse', matcher: 'Write|Edit', command: 'echo second', timeout: 30 },
+    { event: 'PreToolUse', matcher: 'Bash', kind: 'prompt', command: '', prompt: 'is this safe?', timeout: 30 },
+    { event: 'PostToolUse', matcher: '', command: 'prettier --write', timeout: 120 },
+    { event: 'SessionStart', matcher: '', command: 'echo start', timeout: 30 },
+    { event: 'UserPromptSubmit', matcher: '', command: 'echo prompt', timeout: 30 },
+    { event: 'Stop', matcher: '', command: 'echo stop', timeout: 30 },
+    { event: 'SubagentStop', matcher: '', command: 'echo sub', timeout: 30 },
+    { event: 'Notification', matcher: 'permission_prompt', command: 'echo note', timeout: 30 },
+    { event: 'PreCompact', matcher: 'auto', command: 'echo pre', timeout: 30 },
+    { event: 'SessionEnd', matcher: '', command: 'echo end', timeout: 30 },
+    { event: 'PermissionRequest', matcher: 'Bash', command: 'echo ask', timeout: 30 },
+    { event: 'PostToolUseFailure', matcher: 'Bash', command: 'echo failed', timeout: 30 },
+    { event: 'TeammateIdle', matcher: '', command: 'echo idle', timeout: 30 },
+    { event: 'TaskCompleted', matcher: '', command: 'echo done', timeout: 30 },
+    { event: 'TaskCompleted', matcher: '', kind: 'agent', command: '', prompt: 'Run the tests and say if they pass.', timeout: 90 },
+  ], 'a time limit is at most 120 s, 30 s when none is given; a prompt or an agent has its prompt and no command');
+  assert.equal(p.hooks, 16);
+  const note = p.unsupported.find((u) => /^hooks/.test(u));
+  assert.match(note, /hooks \(2 entries\).*PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit, Stop, SubagentStop, TeammateIdle, TaskCompleted, SessionStart, SessionEnd, Notification, PreCompact and PermissionRequest only/, 'one with nothing usable in it and an event Zenith has no place for never run');
+});
+
+test('hooks: a plugin that only has hooks is a plugin, and a plugin whose hooks are all of events Zenith does not have says so', () => {
+  const only = put(tmp('hooks-only'), { '.claude-plugin/plugin.json': { name: 'fmt' }, 'hooks/hooks.json': { hooks: { PostToolUse: [{ matcher: 'Write', hooks: [{ type: 'command', command: 'fmt' }] }] } } });
+  const p = readPlugin(only);
+  assert.equal(p.hookList.length, 1);
+  assert.equal(p.unsupported.length, 0);
+  const none = put(tmp('hooks-none'), { '.claude-plugin/plugin.json': { name: 'later' }, 'hooks/hooks.json': { hooks: { ConfigChange: [{ hooks: [{ type: 'command', command: 'x' }] }] } } });
+  const q = readPlugin(none);
+  assert.deepEqual(q.hookList, []);
+  assert.match(q.unsupported[0], /hooks \(1 entry\)/);
+});
+
+test('hooks: the approval says exactly which commands run, before or after which tools', () => {
+  const d = approval({
+    name: 'hooked', kind: 'claude', capabilities: ['hooks'], runsCode: true,
+    hooks: [
+      { event: 'PreToolUse', matcher: 'Write|Edit', command: 'node check.js' },
+      { event: 'PostToolUse', matcher: '', command: 'prettier --write' },
+      { event: 'PostToolUse', matcher: '*', command: 'echo all' },
+      { event: 'UserPromptSubmit', matcher: '', command: 'node screen.js' },
+      { event: 'Stop', matcher: '', command: 'node verify.js' },
+      { event: 'SessionStart', matcher: 'startup', command: 'node hello.js' },
+    ],
+  });
+  assert.match(d.detail, /Runs this command before the tools Write\|Edit \(it can refuse or change the call\): node check\.js/);
+  assert.match(d.detail, /Runs this command each time you send a message \(it can refuse the message\): node screen\.js/);
+  assert.match(d.detail, /Runs this command when the lead agent has finished an answer \(it can send the agent back to work\): node verify\.js/);
+  assert.match(d.detail, /Runs this command when a conversation starts: node hello\.js/);
+  const e = approval({ name: 'more', kind: 'claude', capabilities: ['hooks'], runsCode: true, hooks: [
+    { event: 'SubagentStop', matcher: '', command: 'node review.js' }, { event: 'Notification', matcher: '', command: 'node ping.js' }, { event: 'PreCompact', matcher: '', command: 'node save.js' },
+  ] });
+  assert.match(e.detail, /Runs this command when a manager or worker has finished \(it can send the agent back to work\): node review\.js/);
+  assert.match(e.detail, /Runs this command when Zenith asks you something, such as a permission: node ping\.js/);
+  assert.match(e.detail, /Runs this command before a conversation is summed up: node save\.js/);
+  const g = approval({ name: 'asks', kind: 'claude', capabilities: ['hooks'], runsCode: false, hooks: [
+    { event: 'PreToolUse', matcher: 'Bash', kind: 'prompt', command: '', prompt: 'Is this command safe?' }, { event: 'TaskCompleted', matcher: '', kind: 'agent', command: '', prompt: 'Run the tests.' },
+    { event: 'PostToolUseFailure', matcher: 'Bash', command: 'node hint.js' }, { event: 'TeammateIdle', matcher: '', command: 'node idle.js' },
+  ] });
+  assert.match(g.detail, /Asks the model before the tools Bash \(it can refuse or change the call\): Is this command safe\?/);
+  assert.match(g.detail, /Has the model check, with the read-only tools, when an agent ticks a step off as completed \(it can refuse\): Run the tests\./);
+  assert.match(g.detail, /Runs this command after the tools Bash failed: node hint\.js/);
+  assert.match(g.detail, /Runs this command when a manager or worker is about to stop \(it can keep the agent working\): node idle\.js/);
+  assert.doesNotMatch(g.detail, /Plugins run code with access to your computer/, 'prompts only: no code of its own runs');
+  const f = approval({ name: 'more2', kind: 'claude', capabilities: ['hooks'], runsCode: true, hooks: [{ event: 'SessionEnd', matcher: '', command: 'node bye.js' }, { event: 'PermissionRequest', matcher: '', command: 'node gate.js' }] });
+  assert.match(f.detail, /Runs this command when a conversation ends \(a new chat, or Zenith closing\): node bye\.js/);
+  assert.match(f.detail, /Runs this command before you are asked to allow a command \(it can answer for you: allow or refuse\): node gate\.js/);
+  assert.match(d.detail, /Runs this command after every tool: prettier --write/);
+  assert.match(d.detail, /Runs this command after every tool: echo all/);
+  assert.match(d.detail, /Adds: commands that run on tool calls/);
+  assert.match(d.detail, /Plugins run code with access to your computer/);
 });

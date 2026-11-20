@@ -7,6 +7,7 @@
 const { app } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const secrets = require('../renderer/secrets.js');
 
 const MAX = 4 * 1024 * 1024;
 let file = null, size = 0;
@@ -23,7 +24,8 @@ function open() {
 function log(type, data) {
   try {
     const f = open();
-    const line = JSON.stringify({ t: new Date().toISOString(), type, ...(data || {}) }) + '\n';
+    // The log keeps what was asked and who did what, not the keys a user pasted into a request (renderer/secrets.js).
+    const line = secrets.mask(JSON.stringify({ t: new Date().toISOString(), type, ...(data || {}) })) + '\n';
     if (size + line.length > MAX) {
       try { fs.renameSync(f, f + '.1'); } catch (e) {}
       size = 0;

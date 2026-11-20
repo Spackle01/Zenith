@@ -18,6 +18,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { writeAtomic, writeJson } = require('./fsutil.cjs');
 const { app, BrowserWindow } = require('electron');
 let _docs = null;
 const docs = () => (_docs ||= require('./design-docs.cjs'));
@@ -312,10 +313,8 @@ async function save(input) {
   };
   try {
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, id + '.png'), png);
-    const tmp = path.join(dir, id + '.json.tmp');
-    fs.writeFileSync(tmp, JSON.stringify(rec, null, 2));
-    fs.renameSync(tmp, path.join(dir, id + '.json'));
+    writeAtomic(path.join(dir, id + '.png'), png);
+    writeJson(path.join(dir, id + '.json'), rec);
   } catch (e) {
     return { ok: false, error: 'The design could not be written: ' + ((e && e.message) || 'unknown error') };
   }
@@ -335,4 +334,4 @@ function remove(id) {
   return { ok: true };
 }
 
-module.exports = { list, get, use, find, save, remove, shot, onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }, customDir };
+module.exports = { list, get, use, find, save, remove, shot, onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); } };

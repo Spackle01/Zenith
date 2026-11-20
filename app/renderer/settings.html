@@ -17,6 +17,7 @@
         <button type="button" class="tab" role="tab" id="tab-providers" data-tab="providers" aria-controls="panel-providers" aria-selected="false" tabindex="-1">Model Providers</button>
         <button type="button" class="tab" role="tab" id="tab-subagents" data-tab="subagents" aria-controls="panel-subagents" aria-selected="false" tabindex="-1">Subagent use</button>
         <button type="button" class="tab" role="tab" id="tab-managers" data-tab="managers" aria-controls="panel-managers" aria-selected="false" tabindex="-1">Managers</button>
+        <button type="button" class="tab" role="tab" id="tab-automations" data-tab="automations" aria-controls="panel-automations" aria-selected="false" tabindex="-1">Automations</button>
       </div>
       <button type="button" class="modal-x" data-close aria-label="Close"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M3 3l6 6M9 3l-6 6"/></svg></button>
     </div>
@@ -24,6 +25,8 @@
       <section class="tab-panel" id="panel-general" role="tabpanel" aria-labelledby="tab-general" data-panel="general" data-on>
         <div class="set-row"><span class="set-name">Theme</span><div class="seg" role="radiogroup" aria-label="Theme" data-key="zenith-theme"><span class="seg-glow"></span><button type="button" role="radio" data-v="dark">Dark</button><button type="button" role="radio" data-v="light">Light</button></div></div>
         <div class="set-row"><span class="set-name">Access</span><div class="seg" role="radiogroup" aria-label="Access" data-key="zenith-access"><span class="seg-glow"></span><button type="button" role="radio" data-v="turbo">Turbo</button><button type="button" role="radio" data-v="ask">Ask</button></div></div>
+        <div class="set-row"><span class="set-name">Retries</span><div class="seg" role="radiogroup" aria-label="Retries" data-key="zenith-retries"><span class="seg-glow"></span><button type="button" role="radio" data-v="0">Off</button><button type="button" role="radio" data-v="3">3</button><button type="button" role="radio" data-v="6">6</button><button type="button" role="radio" data-v="10">10</button></div></div>
+        <div class="set-row"><span class="set-name">Retry wait</span><div class="seg" role="radiogroup" aria-label="Retry wait" data-key="zenith-retry-wait"><span class="seg-glow"></span><button type="button" role="radio" data-v="short">Short</button><button type="button" role="radio" data-v="normal">Normal</button><button type="button" role="radio" data-v="long">Long</button></div></div>
         <div class="set-row set-text"><label class="set-name" for="instructions">Custom instructions</label><textarea id="instructions" maxlength="8000" spellcheck="false"></textarea></div>
         <div class="set-row"><span class="set-name">Version</span><span class="set-val" id="appVersion"></span></div>
       </section>
@@ -71,8 +74,16 @@
         <div class="mg" id="mgList"></div>
         <div class="mg-foot"><span class="set-name">Own presets and skills</span><button type="button" class="mg-open" id="mgOpen">Open folder</button></div>
       </section>
+      <section class="tab-panel" id="panel-automations" role="tabpanel" aria-labelledby="tab-automations" data-panel="automations">
+        <div class="au" id="auList"></div>
+        <div class="au-foot">
+          <div class="set-row"><span class="set-name">Keep running when closed</span><div class="seg" role="radiogroup" aria-label="Keep running when closed" data-key="zenith-au-background"><span class="seg-glow"></span><button type="button" role="radio" data-v="off">Off</button><button type="button" role="radio" data-v="on">On</button></div></div>
+          <div class="set-row"><span class="set-name">Start with Windows</span><div class="seg" role="radiogroup" aria-label="Start with Windows" data-key="zenith-au-login"><span class="seg-glow"></span><button type="button" role="radio" data-v="off">Off</button><button type="button" role="radio" data-v="on">On</button></div></div>
+        </div>
+      </section>
     </div>
   </div>
+<script src="dom.js"></script>
 <script src="settings.js"></script>
 </body>
 </html>

@@ -60,7 +60,7 @@ const defs = [{
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const clamp = (v, lo, hi, dflt) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : dflt; };
-const cut = (s, n) => { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n) + '…' : s; };
+const { clip: cut } = require('../textutil.cjs');
 const within = (root, abs) => {
   const fold = process.platform === 'win32';
   const r = fold ? path.resolve(root).toLowerCase() : path.resolve(root);

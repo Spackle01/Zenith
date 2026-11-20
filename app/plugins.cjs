@@ -39,8 +39,9 @@ function ensureRuntime() {
 
 // A plugin's own parts first, then the MCP servers it declares. A server that does not start is reported with
 // the plugin: when it was all the plugin had, the plugin fails; otherwise the rest keeps working and says so.
-async function activateRecord(record) {
-  if (isMcpRecord(record)) return ensureMcp().activate(record);
+// opts.interactive: the user just connected this server or switched it on, so a sign-in it asks for may open their browser (mcp-oauth.cjs).
+async function activateRecord(record, opts) {
+  if (isMcpRecord(record)) return ensureMcp().activate(record, opts);
   const rt = ensureRuntime();
   await rt.activate(record);
   const servers = rt.mcpServers(record.id);
@@ -50,7 +51,7 @@ async function activateRecord(record) {
     for (const server of servers) {
       const id = record.id + '--' + server.name;
       try {
-        await m.activate({ id, name: (record.name || record.id) + ' · ' + server.name, mcp: { command: server.command, args: server.args, env: server.env } });
+        await m.activate({ id, name: (record.name || record.id) + ' · ' + server.name, mcp: { command: server.command, args: server.args, env: server.env, url: server.url, headers: server.headers } });
         ids.push(id);
       } catch (e) {
         const why = (e && e.message) || String(e);
@@ -72,6 +73,18 @@ async function deactivateRecord(id) {
   return runtime ? runtime.deactivate(id) : false;
 }
 
+// The sign-ins of MCP servers on the network are kept encrypted in userData/mcp-auth.json, like the model keys; the browser is the user's own (mcp-oauth.cjs).
+function configureSignIn(app) {
+  const { safeStorage, net } = require('electron');
+  const ok = () => { try { return safeStorage.isEncryptionAvailable(); } catch (e) { return false; } };
+  const oauth = require('./mcp-oauth.cjs');
+  oauth.configure({
+    store: oauth.createTokenStore({ file: require('node:path').join(app.getPath('userData'), 'mcp-auth.json'), encrypt: ok() ? (t) => safeStorage.encryptString(t) : undefined, decrypt: ok() ? (b) => safeStorage.decryptString(b) : undefined }),
+    fetch: (...args) => net.fetch(...args),
+    openBrowser: async (url) => { if (callbacks.openExternal) await callbacks.openExternal(url); else throw new Error('The browser could not be opened.'); },
+  });
+}
+
 async function init(options = {}) {
   if (store) return;
   await Promise.resolve();
@@ -81,6 +94,7 @@ async function init(options = {}) {
   pluginsRoot = path.join(app.getPath('userData'), 'plugins');
   dataRoot = path.join(app.getPath('userData'), 'plugin-data');
   mcpDataRoot = path.join(app.getPath('userData'), 'mcp-data');
+  configureSignIn(app);
   store = require('./plugin-store.cjs').createPluginStore({
     root: pluginsRoot,
     approve: (info) => callbacks.approve ? callbacks.approve(info) : Promise.resolve(false),
@@ -110,7 +124,7 @@ module.exports = {
   ready: () => booted,
   list: () => store ? store.list() : [],
   install: (url, options) => store ? store.install(url, options) : Promise.resolve(starting),
-  remove: (id) => store ? store.remove(id) : Promise.resolve(starting),
+  remove: async (id) => { const r = store ? await store.remove(id) : starting; if (r && r.ok) require('./mcp-oauth.cjs').forget(String(id)); return r; },
   toggle: (id, enabled) => store ? store.toggle(id, enabled) : Promise.resolve(starting),
   catalog: () => store ? store.catalog() : [],
   readFile: (id, rel) => store ? store.readFile(id, rel) : starting,
@@ -131,6 +145,8 @@ module.exports = {
   instructions: () => [runtime ? runtime.instructions() : '', mcp ? mcp.instructions() : ''].filter(Boolean).join('\n\n'),
   contributions: () => runtime ? runtime.contributions() : { skills: [], presets: [] },
   ui: () => runtime ? runtime.ui() : [],
+  // The commands of running plugins that go off before and after a tool call (app/hooks.cjs).
+  hooks: () => runtime ? runtime.hookList() : [],
   revision: () => (runtime ? runtime.revision() : 0) + (mcp ? mcp.revision() : 0) + (llm ? llm.revision() : 0),
   // Model providers that plugins register (DeepSeek Harness adapters): used by the model catalogue and the engine.
   llm: {

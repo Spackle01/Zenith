@@ -50,11 +50,26 @@ const resumed = (reason, remembered) => 'Zenith: ' + (reason ? 'your previous tu
   (remembered ? 'Everything you did is above.' : 'Only the messages remain; tool calls and results are not in this conversation. Check the workspace and team before relying on prior work.') +
   ' Follow the latest user message. If it just says continue, pick the work up where it stopped; do not restart or ask what the task was.';
 
+// The team of a conversation that was open when the program was closed: its agents are gone, the files they wrote are not.
+// ...and the same when its agents could be brought back (swarm.restoreAgents): they are listed again, stopped or finished, each with its own memory of what it did.
+const teamBack = (text) => 'Zenith: the program was closed since this conversation had a team. Its agents are back as they were, finished or stopped (an agent that was at work is marked stopped), each with its own memory of what it did: ' +
+  'send one a message with subagent_message and it takes up its part where it was. The blueprint and the board of the team are back too, and nothing the agents were running (a command, a server) is running. How the team stood:\n' + text +
+  '\nLook at the files before relying on any of it.';
+const teamLost = (text) => 'Zenith: the program was closed since this conversation had a team, so those agents are no longer running (what they wrote to disk is still there, and the brain if it is on). ' +
+  'How the team stood:\n' + text + '\nLook at the files before relying on any of it, and start agents again only for what is missing or unfinished.';
+
+// A run that nobody watches (an automation, automations.cjs) and that may only look: it answers with a report.
+const REPORT_RUN = "Scheduled run, read-only, and nobody is watching: use the read-only tools, change nothing, and finish with a short report: what matters first, then the details. If something needs doing, say what and where; do not do it.";
+
+// A hook of a plugin that is a question for the model (hooks.cjs): it answers with one JSON object.
+const HOOK_PROMPT = "You check one thing for a plugin, quickly. Answer with a single JSON object and nothing else: {\"ok\": true} when it is fine, or {\"ok\": false, \"reason\": \"one sentence\"} when it is not.";
+const HOOK_AGENT = HOOK_PROMPT + " You may use the read-only tools to look at the project first; do not change anything.";
+
 const PLAN = "Plan mode: use read-only tools, change nothing, and give concrete steps, files each touches, and risks.";
 
 const GOAL = "Work in rounds until the goal is achieved. Call goal_update with \"complete\" after verifying the whole goal, or \"blocked\" only if the user is needed to proceed.";
 
-const PLUGINS = "\"/plugin <id> <request>\": plugin_list, plugin_read, plugin_write (code, tools or a Markdown skill declared in the manifest); keep package.json valid, then plugin_reload. For a remote MCP server, read provider docs (web_search, web_fetch) and connect_mcp with the GitHub URL or npm package and documented arguments. For a local server, read its folder and README, install dependencies via shell, then connect_mcp with command, args, env and cwd. List tools with mcp_<id>_tools and tell the user what is available.";
+const PLUGINS = "\"/plugin <id> <request>\": plugin_list, plugin_read, plugin_write (code, tools or a Markdown skill declared in the manifest); keep package.json valid, then plugin_reload. For a hosted MCP server, read provider docs (web_search, web_fetch) and connect_mcp with its https endpoint and the documented sign-in headers, or with the GitHub URL or npm package and documented arguments. For a local server, read its folder and README, install dependencies via shell, then connect_mcp with command, args, env and cwd. List tools with mcp_<id>_tools and tell the user what is available.";
 
 const DECISION = [
   "decision_ask uses a separate, fast TypeSafe Jev model: noul (probability a statement is true), choice (one option), score (rubric level). Answers take a fraction of a second, no generation or text. For repeated bounded judgments (sorting, routing, gating, yes/no), ask for judgments, not decisions (\"Is a refund asked for?\"). Keep rules in code; one judgment per question, several per call. Noul >0.7 is yes, <0.3 no, otherwise unsettled.",
@@ -126,7 +141,7 @@ const brainTodo = (s) => s
 /* ---------- managers and workers ---------- */
 
 // How a manager runs its workers: the whole split planned first, then everything that can run started together.
-const PARALLEL = "Before spawning, list pieces and dependencies. Start all in one step, one subagent_spawn per piece; needs: [worker] starts dependent work as soon as its result is ready. Spawns return immediately: never spawn one, wait for it, then spawn the next. Do your share while workers run; when checking a report, start what it unlocks in that step. Start independent side pieces beside it when one worker is slow (contract tests, docs, cleanup of your own files).";
+const PARALLEL = "Before spawning, list pieces and dependencies. Start all in one step, one subagent_spawn per piece (subagent_fork instead when a piece depends on the conversation so far and a brief would take pages: the fork starts knowing all of it); needs: [worker] starts dependent work as soon as its result is ready. Spawns return immediately: never spawn one, wait for it, then spawn the next. Do your share while workers run; when checking a report, start what it unlocks in that step. Start independent side pieces beside it when one worker is slow (contract tests, docs, cleanup of your own files).";
 
 const REPORT = "Report in at most 400 words, no preamble: (1) each Done-when item with proof or why not done; (2) exact handoff (paths, names, signatures, positions, sizes, blueprint differences); (3) changed files. Include evidence: the recipient gets no transcript or tool output. " +
   "If unfinished, start \"BLOCKED:\" plus missing (file, value or result), conflict (facts disagree), or failing (a check keeps failing), then say exactly what is needed. Report doubts; no DONE_WITH_CONCERNS status.";
@@ -191,4 +206,7 @@ const talkOpen = (list) => "Talk checkpoint: unanswered team questions in the br
   list.slice(0, 8).map((q) => '- [[' + q.name + ']] ' + q.from + ': ' + String(q.text).replace(/\s+/g, ' ').slice(0, 140)).join('\n') +
   "\nAnswer in each brain_talk thread (same topic; decide: true if others build on it), or say why you cannot. Do not answer the user again.";
 
-module.exports = { standing, standingChanged, resumed, QUALITY, BASE, WORK, PLAN, GOAL, PLUGINS, DECISION, TEAM, NEWS_MANAGER, SOLO, PARALLEL, REPORT, RULES, RULES_TALK, rulesFor, talkWords, COMPACT, CHECKPOINT_PREFIX, BRAIN_CHECKPOINT, goalRound, brainTodo, brainOpen, talkOpen };
+// A plugin hook that runs when the lead has finished (the Stop event) is not satisfied: its reason, for one more round of work.
+const hookStop = (reason) => "A plugin hook asks you to continue before you finish:\n" + String(reason).slice(0, 2000) + "\nDo what it asks, then answer again briefly.";
+
+module.exports = { HOOK_PROMPT, HOOK_AGENT, REPORT_RUN, teamBack, teamLost, hookStop, standing, standingChanged, resumed, BASE, WORK, PLAN, GOAL, PLUGINS, DECISION, TEAM, NEWS_MANAGER, SOLO, PARALLEL, REPORT, RULES, RULES_TALK, rulesFor, talkWords, COMPACT, CHECKPOINT_PREFIX, BRAIN_CHECKPOINT, goalRound, brainTodo, brainOpen, talkOpen };

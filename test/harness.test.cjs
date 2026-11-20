@@ -1,4 +1,5 @@
 'use strict';
+require('./tmpclean.cjs');                       // removes the temp folders this test makes when it ends
 
 // End-to-end tests of the harness, run under Electron:  npm test
 // The real chat pipeline, engine, swarm and tools run against a scripted model (mock-provider.cjs) in a
@@ -808,7 +809,8 @@ app.whenReady().then(async () => {
       "  if (how === 'old' && /multi_agent_v2/.test(argv)) { process.stderr.write('Error: invalid type: map, expected a boolean\\nin `features`\\n'); process.exit(1); }",
       "  const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');",
       "  out({ type: 'thread.started', thread_id: 'thr-1' }); out({ type: 'turn.started' });",
-      "  out({ type: 'item.completed', item: { type: 'agent_message', text: 'Codex answers.' } }); out({ type: 'turn.completed' });",
+      "  out({ type: 'item.completed', item: { type: 'agent_message', text: 'Codex answers.' } });",
+      "  out(how === 'nousage' ? { type: 'turn.completed' } : { type: 'turn.completed', usage: { input_tokens: 5000, cached_input_tokens: 4000, output_tokens: 120, reasoning_output_tokens: 30 } });",
       "});",
     ].join('\n'));
     const bin = path.join(tmp, process.platform === 'win32' ? 'fake-codex.cmd' : 'fake-codex.sh');
@@ -841,6 +843,47 @@ app.whenReady().then(async () => {
     check('and it is not asked again with them for the rest of the session', r5 === 'ok:Codex answers.' && l5.length === 6 && !/multi_agent_v2/.test(l5[5]), r5 + ' | ' + l5.length);
     check('the refusal is recognised by what Codex says, not by anything else', engine.configRefused('Error: invalid type: map, expected a boolean\nin `features`') && !engine.configRefused('Error: the model is overloaded') && !engine.configRefused(''));
     check('the switches are the same ones the module exports', JSON.stringify(engine.CODEX_AGENTS_OFF) === JSON.stringify(keys) && !engine.codexFeatureArgs(false).join(' ').includes('multi_agent_v2') && engine.codexFeatureArgs(true).join(' ').includes('disable_native_tools'));
+    // what the CLI says it used is what the chat is told (exact, with the share its cache served); a CLI that says nothing is estimated as before
+    const usedBy = async (caller) => { let u = null; await engine.turn({ model: CODEX, sys: 'You are the lead.', caller, signal: new AbortController().signal, tools: null, messages: [{ role: 'user', content: 'build the seahorse page' }], onUsage: (x) => { u = x; } }); return u; };
+    fs.writeFileSync(mode, 'ok');
+    const usedCodex = await usedBy('codex-usage');
+    check('a Codex turn reports its own tokens: read (what its cache served included), the cache\'s share, written, and the time', usedCodex && usedCodex.in === 5000 && usedCodex.cached === 4000 && usedCodex.out === 120 && usedCodex.exact === true && usedCodex.ms >= 0, JSON.stringify(usedCodex));
+    fs.writeFileSync(mode, 'nousage');
+    const guessed = await usedBy('codex-usage-2');
+    check('a Codex that reports nothing is estimated from characters, as before', guessed && guessed.exact === undefined && guessed.in > 0 && guessed.out > 0, JSON.stringify(guessed));
+    clis.pathOf = was;
+  }
+
+  /* ---------- F3c. Claude Code reports the usage of its turn in the result event ---------- */
+  console.log('\nF3c. Claude Code usage');
+  {
+    const clis = require('../app/clis.cjs');
+    const was = clis.pathOf;
+    const mode = path.join(tmp, 'claude-mode.txt');
+    const js = path.join(tmp, 'fake-claude.js');
+    fs.writeFileSync(js, [
+      "const fs = require('fs');",
+      "let how = ''; try { how = fs.readFileSync(" + JSON.stringify(mode) + ", 'utf8').trim(); } catch (e) {}",
+      "process.stdin.resume(); process.stdin.on('data', () => {}); process.stdin.on('end', () => {});",
+      "const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');",
+      "out({ type: 'stream_event', event: { type: 'message_start' } });",
+      "out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Claude answers.' } } });",
+      "out(how === 'nousage' ? { type: 'result', result: 'Claude answers.' } : { type: 'result', result: 'Claude answers.', usage: { input_tokens: 40, cache_creation_input_tokens: 160, cache_read_input_tokens: 9800, output_tokens: 300 } });",
+      "setTimeout(() => process.exit(0), 50);",
+    ].join('\n'));
+    const bin = path.join(tmp, process.platform === 'win32' ? 'fake-claude.cmd' : 'fake-claude.sh');
+    fs.writeFileSync(bin, process.platform === 'win32'
+      ? '@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"' + process.execPath + '" "' + js + '" %*\r\n'
+      : '#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec "' + process.execPath + '" "' + js + '" "$@"\n', { mode: 0o755 });
+    clis.pathOf = (id) => (id === 'claude-code' ? bin : was(id));
+    const CLAUDE = { group: 'subs', provider: 'claude-code', id: 'fake-claude', name: 'Fake Claude' };
+    const usedBy = async (caller) => { let u = null; const text = await engine.turn({ model: CLAUDE, sys: 'You are the lead.', caller, signal: new AbortController().signal, tools: null, messages: [{ role: 'user', content: 'build the seahorse page' }], onUsage: (x) => { u = x; } }); return { u, text }; };
+    fs.writeFileSync(mode, 'ok');
+    const withUsage = await usedBy('claude-usage');
+    check('a Claude Code turn reports its own tokens: read (the cache included), the cache\'s share, written', withUsage.text === 'Claude answers.' && withUsage.u && withUsage.u.in === 10000 && withUsage.u.cached === 9800 && withUsage.u.out === 300 && withUsage.u.exact === true, JSON.stringify(withUsage));
+    fs.writeFileSync(mode, 'nousage');
+    const without = await usedBy('claude-usage-2');
+    check('a Claude Code that reports nothing is estimated from characters, as before', without.u && without.u.exact === undefined && without.u.in > 0 && without.u.out > 0, JSON.stringify(without));
     clis.pathOf = was;
   }
 
@@ -2025,5 +2068,6 @@ app.whenReady().then(async () => {
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   await mock.close();
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
+  require('./tmpclean.cjs').cleanNow();           // the temp folders of this run (Electron's app.exit skips the exit event)
   app.exit(failed ? 1 : 0);
 }).catch((e) => { console.error(e); app.exit(2); });

@@ -58,6 +58,22 @@ shape exists.
 | The news column: the lead and the managers post blocks (`news_post`, 11 templates, one block per key, 10 at most) that the left window shows instead of the agent tree; Zenith keeps the whole-task donut and one bar per manager live itself; a block can follow a real output (`from`: the workers, the files made, a file the work keeps writing), no more than 2 blocks of one template, and the blocks of finished agents are cleared | `news.cjs`, `swarm.cjs` `newsPost`, `liveJob`, `newsSource`; `prompts.cjs` `NEWS_LEAD`, `NEWS_MANAGER` | the user following a job through a list of agent names (see `docs/news.md`) |
 | A job goal and 2-5 checks of the whole job (`goal`, `success_when`) in `team_start`, at the top of every agent's blueprint; held against the reports when the last one is in | `tools.cjs` `TEAM_START`, `swarm.cjs` `goalBlock`, `jobCheck`, `setGoal` | parts that are each "done" and together miss what the user asked for |
 
+## A fork: an agent that already knows the conversation
+
+`subagent_fork` (the lead and the managers that may delegate; `name`, `task`, `done_when`, `files`) starts an agent like `subagent_spawn` does, with one difference: its first messages are **a copy of
+the conversation of the one that asks** (the user's request, what it said, every tool it called and what came back), then a message that says it is a fork of that agent and what it is to do. Use it when a
+piece depends on what was said and done so far and a brief would take pages; a piece that stands alone is better started with `subagent_spawn` and a good brief, which costs less.
+
+- **The copy is cut where the history is valid.** The round in which the fork was asked for has calls without results yet, and a history with such a call is not valid to send to a provider: the copy ends
+  before that round. The system prompt of the asker is not copied: the fork has its own, with its own role and its own tools (a call in the copy of a tool it does not have is only history to it).
+- **A model hands on only what Zenith holds.** An API model's conversation is in the engine and is given to the tool (the engine passes `history()` as a fourth argument of every tool call); a CLI model's
+  conversation is in its own program, and its fork is refused with "Nothing to hand on … use subagent_spawn". The history cannot be given through the arguments: only the tool itself passes it on.
+- **A long history is summed up as usual**: the fork's own engine writes the checkpoint when it grows past the limit, like any agent's.
+- **Not the cache.** DeepSeek Harness's fork exists so that a caching provider bills the shared history once; that needs the system prompt, the tool list and the history to be identical, and Zenith's roles
+  differ in all three (and may run on different models). The fork here gives the context, not the saving; `/stats` shows what the cache served per agent.
+- Tested end to end (`test/parity.test.cjs`, section M): the fork's first request carries the lead's request and what it read, ends with the fork message, has no open tool round, and has its own system
+  prompt; its report reaches the lead; a fork without a conversation, or with an `inherit` argument, is refused.
+
 ## Deliberately not done
 
 - No self-review loop inside one agent: a fresh-context Kritik manager does that job, and only once.

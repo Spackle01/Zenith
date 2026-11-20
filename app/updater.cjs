@@ -312,4 +312,4 @@ function createUpdater(options) {
   return { state: snapshot, check, install, start, stop };
 }
 
-module.exports = { createUpdater, parseVersion, compareVersions, pickRelease, pickAsset, DEFAULT_REPO };
+module.exports = { createUpdater, parseVersion, compareVersions, pickRelease, pickAsset };

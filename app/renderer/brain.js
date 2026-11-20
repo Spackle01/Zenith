@@ -24,12 +24,10 @@
 
   const COLORS = ['red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'pink'];
   const state = { open: false, projects: [], active: '', brain: '' };
-  const readJson = (key, fallback) => { try { const v = JSON.parse(localStorage.getItem(key) || 'null'); return v == null ? fallback : v; } catch (e) { return fallback; } };
-  const writeJson = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {} };
+  const { readJson, writeJson, el } = window.ZDOM;
   const closedProjects = new Set(readJson('zenith-brain-closed', []));
   const saveClosed = () => writeJson('zenith-brain-closed', [...closedProjects]);
 
-  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
   const activeProject = () => state.projects.find((p) => p.id === state.active) || null;

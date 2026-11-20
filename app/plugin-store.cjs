@@ -13,19 +13,18 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-let _crypto = null;
-const cryptoMod = () => (_crypto ||= require('node:crypto'));
+const { writeJson } = require('./fsutil.cjs');
+const cryptoMod = require('./textutil.cjs').lazy(() => require('node:crypto'));
 let _https = null;
 const httpsMod = () => (_https ||= require('node:https'));
 let _execFile = null;
 const execFileFn = () => (_execFile ||= require('node:child_process').execFile);
 
-let _claude = null;
-const getClaude = () => (_claude ||= require('./plugin-claude.cjs'));
+const getClaude = require('./textutil.cjs').lazy(() => require('./plugin-claude.cjs'));
 
 const LIMITS = { manifest: 256 * 1024, config: 64 * 1024, files: 5000, bytes: 64 * 1024 * 1024, modules: 512 * 1024 * 1024 };
 // 'mcp' marks a record that IS an MCP server (no files); 'mcp-servers' is a plugin that starts some.
-const CAPABILITIES = ['code', 'skills', 'instructions', 'tools', 'styles', 'renderer', 'presets', 'mcp', 'mcp-servers', 'provider'];
+const CAPABILITIES = ['code', 'skills', 'instructions', 'tools', 'styles', 'renderer', 'presets', 'mcp', 'mcp-servers', 'hooks', 'provider'];
 const KINDS = ['zenith', 'dsh', 'claude', 'skill', 'mcp'];
 const STATUSES = ['enabled', 'disabled', 'error'];
 const ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$/;
@@ -164,16 +163,20 @@ function inspectClaude(root, extra) {
   if (found.skills.length || found.commands.length) caps.add('skills');
   if (found.agents.length) caps.add('presets');
   if (found.mcp.length) caps.add('mcp-servers');
+  if (found.hookList.length) caps.add('hooks');
   if (!caps.size) {
-    throw new Error('Nothing in this plugin can run in Zenith: it has no skills, commands, agents or stdio MCP servers' + (found.unsupported.length ? ' (' + found.unsupported.slice(0, 3).join('; ') + ')' : '') + '.');
+    throw new Error('Nothing in this plugin can run in Zenith: it has no skills, commands, agents, MCP servers or tool hooks' + (found.unsupported.length ? ' (' + found.unsupported.slice(0, 3).join('; ') + ')' : '') + '.');
   }
   return {
     kind: found.layout === 'skill' ? 'skill' : 'claude',
     manifest: { ...found.manifest, claude: { layout: found.layout, counts: found.counts } },
     capabilities: CAPABILITIES.filter((c) => caps.has(c)),
     entry: null, dependencies: {}, notes: found.unsupported.slice(0, 12),
-    runsCode: found.mcp.length > 0,
-    servers: found.mcp.map((s) => ({ name: s.name, command: [s.command, ...s.args].join(' ').slice(0, 300) })),
+    runsCode: found.mcp.length > 0 || found.hookList.some((h) => h.command),
+    hooks: found.hookList.map((h) => (h.kind ? { event: h.event, matcher: h.matcher, command: '', kind: h.kind, prompt: h.prompt.slice(0, 300) } : { event: h.event, matcher: h.matcher, command: h.command.slice(0, 300) })),
+    servers: found.mcp.map((s) => (s.url
+      ? { name: s.name, url: s.url, headers: Object.keys(s.headers || {}) }
+      : { name: s.name, command: [s.command, ...s.args].join(' ').slice(0, 300) })),
     counts: found.counts,
   };
 }
@@ -601,10 +604,7 @@ function createPluginStore(opts) {
   const fail = (error, extra) => ({ ok: false, error, ...(extra || {}) });
 
   function save() {
-    fs.mkdirSync(root, { recursive: true });
-    const tmp = registryFile + '.' + process.pid + '-' + cryptoMod().randomBytes(4).toString('hex') + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify({ version: 1, plugins: records }, null, 2));
-    fs.renameSync(tmp, registryFile);
+    writeJson(registryFile, { version: 1, plugins: records });
   }
 
   function sanitize(raw) {
@@ -640,6 +640,12 @@ function createPluginStore(opts) {
         env: raw.mcp.env && typeof raw.mcp.env === 'object' && !Array.isArray(raw.mcp.env)
           ? Object.fromEntries(Object.entries(raw.mcp.env).filter(([k, v]) => typeof k === 'string' && typeof v === 'string').slice(0, 20))
           : {},
+        cwd: typeof raw.mcp.cwd === 'string' ? raw.mcp.cwd.slice(0, 600) : '',
+        // A server on the network (mcp-client.cjs HttpMcpClient): its address, and the headers it is signed in with.
+        url: typeof raw.mcp.url === 'string' ? raw.mcp.url.slice(0, 2000) : '',
+        headers: raw.mcp.headers && typeof raw.mcp.headers === 'object' && !Array.isArray(raw.mcp.headers)
+          ? Object.fromEntries(Object.entries(raw.mcp.headers).filter(([k, v]) => typeof k === 'string' && typeof v === 'string').slice(0, 20))
+          : {},
       };
     }
     if (rec.status === 'enabled' && !rec.enabled) rec.status = 'disabled';
@@ -657,6 +663,10 @@ function createPluginStore(opts) {
     // An MCP server has no plugin files: its registry record is the configuration.
     if (rec.capabilities.includes('mcp')) {
       if (!rec.mcp) return markError('MCP server configuration is missing.');
+      if (rec.mcp.url) {
+        try { const m = require('./mcp-client.cjs'); m.checkEndpoint(rec.mcp.url); m.checkHeaders(rec.mcp.headers); } catch (e) { return markError('MCP server configuration is invalid: ' + e.message); }
+        return null;
+      }
       if (!rec.mcp.command && !(rec.mcp.package && NAME_RE.test(rec.mcp.package))) return markError('MCP server configuration is invalid.');
       return null;
     }
@@ -886,7 +896,7 @@ function createPluginStore(opts) {
             id, name: record.name, version: record.version, description: record.description, repository: repo.url,
             commit, capabilities: info.capabilities, manifest: info.manifest, dependencies: info.dependencies,
             requiresDependencies: deps.length > 0, warning: WARNING,
-            kind: info.kind, notes: info.notes || [], runsCode: info.runsCode !== false, servers: info.servers || [], counts: info.counts || {}, source: record.source,
+            kind: info.kind, notes: info.notes || [], runsCode: info.runsCode !== false, servers: info.servers || [], hooks: info.hooks || [], counts: info.counts || {}, source: record.source,
           };
           let ok = false;
           try { ok = (await approve(infoForUser)) === true; } catch (e) { return fail('Installation cancelled: approval could not be obtained (' + e.message + ').'); }
@@ -968,7 +978,7 @@ function createPluginStore(opts) {
         if (verify(rec)) { save(); call(changed); return fail(rec.error, { record: clone(rec) }); }
         rec.enabled = true; rec.status = 'enabled'; rec.error = null;
         if (activate) {
-          try { warnOf(rec, await activate(clone(rec))); }
+          try { warnOf(rec, await activate(clone(rec), { interactive: true })); }
           catch (e) {
             rec.status = 'error'; rec.error = 'Plugin did not start: ' + (e && e.message ? e.message : String(e));
             save(); call(changed);
@@ -991,7 +1001,8 @@ function createPluginStore(opts) {
     return records.map((r) => ({
       id: r.id, name: r.name, version: r.version, description: r.description,
       enabled: r.enabled, status: r.status, error: r.error, capabilities: r.capabilities, kind: r.kind, notes: r.notes,
-      mcp: r.mcp ? { package: r.mcp.package, version: r.mcp.version, args: r.mcp.args } : null,
+      // The address of a remote server is shown, never the headers it is signed in with.
+      mcp: r.mcp ? { package: r.mcp.package, version: r.mcp.version, args: r.mcp.args, ...(r.mcp.url ? { url: r.mcp.url, headers: Object.keys(r.mcp.headers || {}) } : {}) } : null,
     }));
   }
   // Paths are always relative to the plugin folder and cannot leave it.
@@ -1053,6 +1064,10 @@ function createPluginStore(opts) {
     const base = String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'local-mcp';
     return base + '-' + cryptoMod().createHash('sha256').update(JSON.stringify([command, args])).digest('hex').slice(0, 8);
   }
+  function idForRemote(name, url) {
+    const base = String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'remote-mcp';
+    return base + '-' + cryptoMod().createHash('sha256').update(String(url)).digest('hex').slice(0, 8);
+  }
   function localServer(input) {
     const command = String(input.command).trim();
     if (!command || command.length > 400 || /[\u0000-\u001f]/.test(command)) return { error: 'The command must be one program (a name on the PATH, or a full path) on one line; its arguments go in args.' };
@@ -1079,7 +1094,13 @@ function createPluginStore(opts) {
       const description = input && typeof input.description === 'string' ? input.description.slice(0, 500) : '';
       const base = { version: '', description, repository: '', commit: null, directory: null, enabled: true, status: 'enabled', error: null, capabilities: ['mcp'] };
       let record;
-      if (input && typeof input.command === 'string' && input.command.trim()) {
+      if (input && typeof input.endpoint === 'string' && input.endpoint.trim()) {
+        // A server on the network: its address and the headers it wants (an API key, a bearer token) as the provider's documentation gives them.
+        let url, headers;
+        try { const m = require('./mcp-client.cjs'); url = m.checkEndpoint(input.endpoint); headers = m.checkHeaders(input.headers); } catch (e) { return fail(e.message); }
+        const name = title || new URL(url).host;
+        record = { ...base, id: idForRemote(name, url), name, manifest: { mcp: { url } }, mcp: { package: '', version: '', args: [], command: '', env: {}, cwd: '', url, headers } };
+      } else if (input && typeof input.command === 'string' && input.command.trim()) {
         const s = localServer(input);
         if (s.error) return fail(s.error);
         const name = title || (s.cwd ? path.basename(s.cwd) : '') || path.basename(s.command).replace(/\.(?:exe|cmd|bat)$/i, '') || 'Local MCP server';
@@ -1107,7 +1128,7 @@ function createPluginStore(opts) {
       save();
       if (activate) {
         progress(report, 'Starting MCP server…');
-        try { await activate(clone(record)); }
+        try { await activate(clone(record), { interactive: true }); }
         catch (e) {
           record.status = 'error';
           record.error = 'MCP server connected but did not start: ' + (e && e.message ? e.message : String(e));

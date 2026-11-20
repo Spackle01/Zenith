@@ -45,6 +45,20 @@ contextBridge.exposeInMainWorld('zenith', {
   access: {
     set: (mode) => ipcRenderer.send('access:set', mode === 'ask' ? 'ask' : 'turbo'),
   },
+  automations: {
+    list: () => ipcRenderer.invoke('automations:list'),
+    create: (spec) => ipcRenderer.invoke('automations:create', spec),
+    toggle: (id, on) => ipcRenderer.invoke('automations:toggle', id, on),
+    remove: (id) => ipcRenderer.invoke('automations:remove', id),
+    run: (id) => ipcRenderer.invoke('automations:run', id),
+    settings: () => ipcRenderer.invoke('automations:settings'),
+    setSettings: (patch) => ipcRenderer.invoke('automations:setSettings', patch),
+    onChange: (cb) => {
+      const listener = (_e, list) => cb(list);
+      ipcRenderer.on('automations:changed', listener);
+      return () => ipcRenderer.removeListener('automations:changed', listener);
+    },
+  },
   subagents: {
     get: () => ipcRenderer.invoke('subagents:get'),
     set: (p) => ipcRenderer.invoke('subagents:set', p),
@@ -68,6 +82,7 @@ contextBridge.exposeInMainWorld('zenith', {
     send: (req) => ipcRenderer.invoke('chat:send', req),
     cancel: (id) => ipcRenderer.send('chat:cancel', id),
     note: (req) => ipcRenderer.invoke('chat:note', req),
+    stats: () => ipcRenderer.invoke('chat:stats'),
     onEvent: (fn) => {
       const listener = (_e, ev) => fn(ev);
       ipcRenderer.on('chat:event', listener);
@@ -84,6 +99,7 @@ contextBridge.exposeInMainWorld('zenith', {
   history: {
     list: () => ipcRenderer.invoke('history:list'),
     get: (id) => ipcRenderer.invoke('history:get', id),
+    search: (query) => ipcRenderer.invoke('history:search', query),
     save: (c) => ipcRenderer.invoke('history:save', c),
     remove: (id) => ipcRenderer.invoke('history:remove', id),
     onChange: (fn) => {

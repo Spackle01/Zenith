@@ -71,6 +71,30 @@ The tool quotes paths against the workspace and reports what it could not hand o
 a model that names a file it never wrote gets told, instead of promising a card that
 does not exist.
 
+## What a turn changed
+
+A turn that changed files ends with a card of them (rows, counts, diffs on a click): docs/changes.md.
+
+## Quotes, keys, copying, continuing, searching
+
+- **Quote.** Select text in an answer and a small **Quote** button appears over it; a click puts the text in the prompt as a Markdown quote
+  (`> …`) after what is already written, the caret below it. A sent message that begins with quote lines shows them small (three lines, a click
+  opens the rest) above what was written; the model gets the Markdown as it is. A selection in one of your own messages, or in an error, offers
+  no button.
+- **Keys you paste.** A key or token in a message you send (a provider's `sk-…`, GitHub and AWS keys, JSON web tokens, a bearer header, a private
+  key block, a password in an address, `API_KEY=…`-style assignments) is hidden in its bubble as `sk-p••••••Uv`; a click shows it, another hides it
+  again. Only the screen is covered: the model and the saved chat have the text as written. The run log (`logs/swarm.log`) never holds them
+  (`app/renderer/secrets.js`, which both the window and the main process load). Plain text that only looks like a code is left alone; the rules and what
+  they leave alone are in `test/secrets.test.cjs`.
+- **/copy.** Puts the whole conversation on the clipboard as Markdown (`## You`, `## Zen`, the attached files, and the files each turn changed),
+  with the keys hidden (`app/renderer/transcript.js`).
+- **Continue.** A turn that ends in an error shows **Continue** under it (not for "not connected" or "nothing to send", where it would not help);
+  one click sends "continue", which the lead reads as "go on from where you were" (docs/chat-memory.md).
+- **Search in the History panel.** The field at the top filters the chats: every word of the query in the title shows the chat at once, every word
+  anywhere in its messages a moment later. The main process keeps the lowercased text of every chat in memory and reads a file again only when it
+  changed, so the first search over 150 chats of 10 KB costs about 70 ms and the next 15 ms (`app/history.cjs` `search`). While a query stands every
+  day group is open. Escape empties the field, the next one closes the panel; the field starts empty each time.
+
 ## How it works
 
 - `app/renderer/md.js` — parser and painter. `ZMD.render(text)` returns the HTML of one
@@ -81,9 +105,13 @@ does not exist.
 - `app/main.cjs` — `zenith://local/?p=<path>` serves a workspace file to the window
   (images), and `fs:open` / `fs:reveal` open a file for a chip or a card. Both are
   limited to the workspace and the home folder.
-- `app/renderer/styles.css` — the `md-*` and `dlv-*` rules.
+- `app/renderer/styles.css` — the `md-*`, `dlv-*`, `chg-*`, `quote` and `secret` rules.
 
 ## Tests
+
+`test/secrets.test.cjs` (what is a key and what is not, hiding, speed), `test/transcript.test.cjs` (`/copy`), `test/parity.test.cjs` section **F**
+(the history search index). The window itself (hiding and showing a key, the log, `/copy`, quoting, Continue, the History search, the card) was
+driven over the debugging port with a scripted model.
 
 `test/markdown.test.cjs` loads `md.js` the way the window does and checks what must and
 must not appear: escaping, link protocols, file chips, images, lists that split when the

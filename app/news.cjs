@@ -476,7 +476,7 @@ function emit() {
 }
 
 module.exports = {
-  TEMPLATES, TONES, MAX_ITEMS, MAX_LEAD, MAX_MANAGER, SAME_MAX, CROWDED, CUT, NEEDS,
+  TEMPLATES, TONES, MAX_ITEMS, SAME_MAX, CROWDED, CUT, NEEDS,
   configure, post, setLive, list, reset,
   // refresh(false): what the swarm asks at every change (files are looked at once a second); refresh(): look at everything now
   refresh: (force) => refresh(force !== false), sweep,

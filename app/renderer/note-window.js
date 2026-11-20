@@ -128,10 +128,8 @@
     changed() {}, reload() {}, navigate() {}, minimize() {}, maximize() {}, close() {},
   };
 
-  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const { el, readJson, writeJson } = window.ZDOM;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const readJson = (key, fallback) => { try { const v = JSON.parse(localStorage.getItem(key) || 'null'); return v == null ? fallback : v; } catch (e) { return fallback; } };
-  const writeJson = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {} };
   // the app saves a note without the empty lines around it; the editor keeps them while the caret may be there
   const trimmed = (s) => String(s || '').replace(/^\n+/, '').replace(/\s+$/, '');
   const lowerName = (n) => ({ title: String(n.title || '').toLowerCase(), name: String(n.name || '').toLowerCase(), path: String(n.path || '').replace(/\.md$/i, '').toLowerCase() });

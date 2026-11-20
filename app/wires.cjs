@@ -72,11 +72,24 @@ function idNames(messages) {
   return names;
 }
 
+/* ---------- usage: what the provider says a request cost ---------- */
+// Every wire hands back { in, out, cached } when the provider reports it: tokens read (all of the prompt), tokens written, and how many of
+// the tokens read came from the provider's prompt cache. A provider that does not report it leaves it out and the engine estimates.
+const count = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v)) : 0);
+function openaiUsage(u) {
+  const details = u.prompt_tokens_details || {};
+  // DeepSeek says prompt_cache_hit_tokens, OpenAI prompt_tokens_details.cached_tokens
+  return { in: count(u.prompt_tokens), out: count(u.completion_tokens), cached: count(details.cached_tokens !== undefined ? details.cached_tokens : u.prompt_cache_hit_tokens) };
+}
+// A provider that refuses `stream_options` (an older OpenAI-style server) is asked without it from then on (engine.cjs sees the refusal).
+const usageOff = new Set();
+
 /* ---------- OpenAI ---------- */
 const openai = {
   id: 'openai',
   build({ target, model, system, messages, tools, maxTokens }) {
     const body = { model, stream: true, messages: [{ role: 'system', content: system }, ...messages] };
+    if (!usageOff.has(target.url)) body.stream_options = { include_usage: true };
     if (tools && tools.length) body.tools = tools;
     if (maxTokens) body.max_tokens = maxTokens;
     return {
@@ -92,11 +105,14 @@ const openai = {
   setEffort(body, level) { if (level) body.reasoning_effort = level; else delete body.reasoning_effort; },
   effortOn: (body) => Boolean(body.reasoning_effort),
   remap(body, msgs, system) { body.messages = [{ role: 'system', content: system }, ...msgs.slice(1)]; },
+  // The provider refused the usage option: not sent to that address again. true when the body had it (the request is worth repeating).
+  dropUsage(body, url) { if (!body.stream_options) return false; delete body.stream_options; usageOff.add(url); return true; },
   async read(res, o, alive, hadText) {
-    let text = '', reasoning = '', finish = '';
+    let text = '', reasoning = '', finish = '', usage = null;
     const calls = [];
     await sse(res, alive, (j) => {
       if (j.error) throw new Error(String(j.error.message || j.error));
+      if (j.usage && typeof j.usage === 'object') usage = openaiUsage(j.usage);
       const ch = j.choices && j.choices[0];
       if (ch && ch.finish_reason) finish = ch.finish_reason;
       const d = ch && ch.delta;
@@ -117,7 +133,7 @@ const openai = {
       }
       return false;
     });
-    return { text, reasoning, calls: calls.filter((c) => c && c.name), finish };
+    return { text, reasoning, calls: calls.filter((c) => c && c.name), finish, ...(usage && (usage.in || usage.out) ? { usage } : {}) };
   },
 };
 
@@ -214,11 +230,19 @@ const anthropic = {
   },
   async read(res, o, alive, hadText) {
     let text = '', reasoning = '', finish = '';
+    const usage = { in: 0, out: 0, cached: 0 };
     const calls = [];
     const blocks = new Map();             // stream index -> { kind, call }
     await sse(res, alive, (ev) => {
       const type = ev.type;
       if (type === 'error') throw new Error(String((ev.error && ev.error.message) || 'The provider reported an error.'));
+      if (type === 'message_start' && ev.message && ev.message.usage) {
+        // the prompt is what was read from the cache, what was written to it and the rest
+        const u = ev.message.usage;
+        usage.cached = count(u.cache_read_input_tokens);
+        usage.in = count(u.input_tokens) + usage.cached + count(u.cache_creation_input_tokens);
+        usage.out = count(u.output_tokens);
+      }
       if (type === 'content_block_start') {
         const b = ev.content_block || {};
         if (b.type === 'tool_use') {
@@ -246,11 +270,12 @@ const anthropic = {
       if (type === 'message_delta') {
         const d = ev.delta || {};
         if (d.stop_reason) finish = STOP_ANTHROPIC[d.stop_reason] || String(d.stop_reason);
+        if (ev.usage && ev.usage.output_tokens !== undefined) usage.out = count(ev.usage.output_tokens);
         return false;
       }
       return type === 'message_stop' ? 'stop' : false;
     });
-    return { text, reasoning, calls: calls.filter((c) => c.name), finish };
+    return { text, reasoning, calls: calls.filter((c) => c.name), finish, ...(usage.in || usage.out ? { usage } : {}) };
   },
 };
 
@@ -354,10 +379,14 @@ const google = {
     if (system) body.systemInstruction = { parts: [{ text: system }] };
   },
   async read(res, o, alive, hadText) {
-    let text = '', reasoning = '', finish = '';
+    let text = '', reasoning = '', finish = '', usage = null;
     const calls = [];
     await sse(res, alive, (j) => {
       if (j.error) throw new Error(String(j.error.message || j.error));
+      if (j.usageMetadata) {
+        const u = j.usageMetadata;
+        usage = { in: count(u.promptTokenCount), out: count(u.candidatesTokenCount) + count(u.thoughtsTokenCount), cached: count(u.cachedContentTokenCount) };
+      }
       if (j.promptFeedback && j.promptFeedback.blockReason) {
         throw new Error('The prompt was blocked (' + j.promptFeedback.blockReason + ').');
       }
@@ -377,11 +406,11 @@ const google = {
       }
       return false;
     });
-    return { text, reasoning, calls: calls.filter((c) => c.name), finish };
+    return { text, reasoning, calls: calls.filter((c) => c.name), finish, ...(usage && (usage.in || usage.out) ? { usage } : {}) };
   },
 };
 
 const WIRES = { openai, anthropic, google };
 const of = (id) => WIRES[id] || openai;
 
-module.exports = { of, WIRES, sse, anthropicTurns, geminiContents, geminiSchema };
+module.exports = { of, sse, anthropicTurns, geminiContents };

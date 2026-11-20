@@ -1,4 +1,5 @@
 'use strict';
+require('./tmpclean.cjs');                       // removes the temp folders this test makes when it ends
 
 // How an MCP server's command is started. A plugin names a program ("od", "npx", "uvx"); on Windows that is
 // usually a .cmd shim, which Node cannot spawn directly. A tiny stdio MCP server stands in for the program.

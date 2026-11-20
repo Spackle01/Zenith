@@ -1,4 +1,5 @@
 'use strict';
+require('./tmpclean.cjs');                       // removes the temp folders this test makes when it ends
 
 // Tests of the plugin runtime against fixture folders on disk: no network, no remote code.
 // Run with: node --test test/plugin-runtime.test.cjs

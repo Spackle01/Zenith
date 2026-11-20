@@ -6,9 +6,11 @@
 
 const { app } = require('electron');
 const { spawn } = require('node:child_process');
+const { killTree } = require('./proctree.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { jsonStore } = require('./fsutil.cjs');
 
 const WIN = process.platform === 'win32';
 const home = os.homedir();
@@ -39,31 +41,7 @@ const CLIS = {
 const agy = require('./agy.cjs');
 
 const file = () => path.join(app.getPath('userData'), 'clis.json');
-let storeCache = null; // { file, mtimeMs, data }
-function load() {
-  const f = file();
-  let mtimeMs = -1;
-  try { mtimeMs = fs.statSync(f).mtimeMs; } catch (e) {}
-  if (storeCache && storeCache.file === f && storeCache.mtimeMs === mtimeMs) return storeCache.data;
-  let data = {};
-  if (mtimeMs >= 0) {
-    try {
-      const d = JSON.parse(fs.readFileSync(f, 'utf8'));
-      if (d && typeof d === 'object') data = d;
-    } catch (e) {}
-  }
-  storeCache = { file: f, mtimeMs, data };
-  return data;
-}
-function save(data) {
-  const f = file();
-  fs.mkdirSync(path.dirname(f), { recursive: true });
-  fs.writeFileSync(f + '.tmp', JSON.stringify(data, null, 2));
-  fs.renameSync(f + '.tmp', f);
-  let mtimeMs = -1;
-  try { mtimeMs = fs.statSync(f).mtimeMs; } catch (e) {}
-  storeCache = { file: f, mtimeMs, data };
-}
+const { load, save } = jsonStore(file);
 
 const FILE_TTL = 10000;
 const fileCache = new Map(); // path -> { at, ok }
@@ -81,11 +59,7 @@ function isFile(p) {
 const inTemp = (p) => path.resolve(p).toLowerCase().startsWith(path.resolve(os.tmpdir()).toLowerCase());
 
 const MAX_RUN_OUT = 2 * 1024 * 1024;
-function killProc(child) {
-  if (!child || child.exitCode !== null) return;
-  if (WIN) { try { spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }); } catch (e) {} }
-  else { try { child.kill(); } catch (e) {} }
-}
+const killProc = (child) => { killTree(child); };
 
 // Run a CLI without a shell window; .cmd shims need cmd.exe on Windows.
 function run(bin, args, timeoutMs) {

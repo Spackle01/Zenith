@@ -311,11 +311,10 @@ async function blind(msgs, o) {
 }
 
 module.exports = {
-  EXT, MAX_SIDE, isImageName, sniff, prepare, fromFile,
-  dataUrl, compose, plain, parseUrl, sizeOf, hasImages, imageCount, withoutImages, isPart,
-  canSee, learn, guess,
+  MAX_SIDE, isImageName, sniff, prepare, fromFile,
+  dataUrl, compose, plain, parseUrl, sizeOf, hasImages, imageCount, withoutImages, canSee, learn, guess,
   push, take, forget,
-  describe, describers, blind,
+  describe, blind,
   dispose,            // the hidden window that draws svg, gif, webp, bmp and avif: closed when the main window is, and after 30 s of no use
   windowCount: () => (converter && !converter.isDestroyed() ? 1 : 0),
 };

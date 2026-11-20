@@ -1,7 +1,7 @@
 'use strict';
 
 // Chat with the main agent: one request = one job, streamed back to the window that asked
-// (chat:event delta | think | step | todo | present | goal | done | error).
+// (chat:event delta | think | step | todo | present | changes | goal | note | done | error).
 // - Two ways of working, chosen with the AI work mode button next to New chat (req.work):
 //   "subagents" (default): the main agent is the lead. For anything to be made it starts a team of managers
 //     from presets with one call (swarm.cjs) and coordinates; small things it does itself through the harness.
@@ -26,9 +26,13 @@ const brain = require('./brain.cjs');
 const brainStart = require('./brain-start.cjs');
 const brainTasks = require('./brain-tasks.cjs');
 const catalog = require('./catalog.cjs');
+const changes = require('./changes.cjs');
 const decision = require('./decision.cjs');
 const library = require('./harness/library.cjs');
 const plugins = require('./plugins.cjs');
+const hooks = require('./hooks.cjs');
+const { oneLine } = require('./textutil.cjs');
+const teamSave = require('./team-save.cjs');
 const P = require('./harness/prompts.cjs');
 const userInstructions = require('./instructions.cjs');
 const attachments = require('./attachments.cjs');
@@ -42,6 +46,7 @@ const libraryText = (brainOn) => {
 };
 // The prompt bar's effort picker.
 const EFFORT_OF = { Low: 'low', Medium: 'medium', High: 'high', Extra: 'xhigh', Max: 'max', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' };
+const STOP_HOOK_ROUNDS = 2;  // times a plugin hook on Stop may send the lead back to work after it has finished
 const AUTO_CONTINUE = 12;  // times one turn resumes after waiting for subagents it left running (or for their messages)
 const GOAL_ROUNDS = 40, GOAL_MAX = 200;
 const TEAM_WAIT_MS = 1800 * 1000;
@@ -58,7 +63,7 @@ function systemPrompt(opts, team) {
   if (opts.brain) parts.push(harness.brainPrompt({ full: Boolean(opts.solo), role: 'main', solo: opts.solo && !opts.plan }));
   if (!opts.plan && decision.available()) parts.push(P.DECISION);
   if (!opts.plan) parts.push(P.PLUGINS);
-  if (opts.plan) parts.push(P.PLAN);
+  if (opts.plan) parts.push(opts.report ? P.REPORT_RUN : P.PLAN);
   if (opts.goal) parts.push(P.GOAL);
   parts.push(harness.environment());
   const notes = harness.projectNotes();
@@ -158,14 +163,17 @@ function recall(session, model, messages) {
 
 const jobs = new Map();
 let seq = 0;
-let rootOf = () => null;
+let rootBase = () => null;
+let rootPin = null;                  // the folder of the automation that is running: it works there, whatever project the window has open
+const rootOf = () => rootPin || rootBase();
 let mainJob = null;                 // the job whose main agent is running (todo / goal events go there)
 
 /* ---------- approvals (Ask access) ---------- */
 let approvalTarget = null;          // webContents of the latest chat window
 const approvals = new Map();        // key -> resolve
 let aSeq = 0;
-harness.setApprover((info) => new Promise((resolve) => {
+// The window asks the user to allow a command and waits for the answer.
+const askUser = (info) => new Promise((resolve) => {
   if (approvalTarget && approvalTarget.isDestroyed()) approvalTarget = null;   // the window that asked is gone
   const wc = approvalTarget;
   if (!wc || wc.isDestroyed()) return resolve(false);
@@ -173,7 +181,17 @@ harness.setApprover((info) => new Promise((resolve) => {
   approvals.set(key, resolve);
   const who = info.agent === 'main' ? '' : (swarm.list().find((a) => a.id === info.agent) || {}).name || info.agent;
   wc.send('chat:approval', { key, agent: info.agent, name: who, command: String(info.command || '').slice(0, 4000), description: String(info.description || '').slice(0, 200) });
-}));
+  hooks.notify('Zenith asks for permission' + (who ? ' for ' + who : '') + ': ' + oneLine(info.command || info.description, 300), 'permission_prompt', { root: rootOf(), session: 'zenith-main' });
+});
+// Before the user is asked, the PermissionRequest hooks of plugins may answer for them (allow, or refuse); with none that does, the window asks.
+harness.setApprover(async (info) => {
+  if (hooks.has('PermissionRequest')) {
+    const verdict = await hooks.permission(info, { root: rootOf(), session: 'zenith-' + (info.agent || 'main') }).catch(() => null);
+    if (verdict && verdict.allow) return true;
+    if (verdict && verdict.block) return false;
+  }
+  return askUser(info);
+});
 function approve(key, ok) {
   const r = approvals.get(key);
   if (!r) return;
@@ -203,9 +221,16 @@ function onHarnessEvent(ev) {
 }
 harness.setSink(onHarnessEvent);
 
+// The team of this conversation, written down for a restart (team-save.cjs); nothing is written, and nothing removed, when there is no team.
+function rememberTeam(session) { const text = swarm.teamSnapshot(); if (text) teamSave.save(session, text, () => ({ agents: swarm.exportAgents(), team: swarm.exportTeam() }), swarm.teamSignature()); }
+
 function send(contents, req) {
   const id = req && typeof req.id === 'string' && /^[\w-]{1,64}$/.test(req.id) && !jobs.has(req.id) ? req.id : 'c' + (++seq) + '-' + Date.now().toString(36);
   let finished = false;
+  if (automationRun && !(req && req.automation)) {
+    try { contents.send('chat:event', { id, type: 'error', text: 'The automation “' + automationRun + '” is running. Try again when it has finished.' }); } catch (e) { /* the window is gone */ }
+    return id;
+  }
   const job = {
     abort: new AbortController(), cancelled: false, goalState: null,
     notes: new Map(),      // note id -> whether the lead has been given it (notes the user wrote while it worked, see note())
@@ -217,6 +242,9 @@ function send(contents, req) {
     // (the ones it was never told were read) and decides what to do with them.
     if ([...job.notes.values()].some((read) => !read)) swarm.dropNotes();
     job.emit(type, msg);
+    if (job.changes) { changes.end(job.changes); job.changes = null; }
+    clearInterval(job.saver);
+    if (job.session) rememberTeam(job.session);
     finished = true; jobs.delete(id); swarm.end();
     if (mainJob === job) mainJob = null;
     // No turn is left to answer a command that waits for Allow: its prompt goes away with the window's turn.
@@ -237,7 +265,9 @@ function send(contents, req) {
     harness.setRoot(rootOf());
     // Brain mode travels with the message: it decides the tools and instructions of this turn. A turn that
     // works (not one that only plans) always has a brain to work in: Zenith makes, colours and seeds it itself.
-    const planning = req.mode === 'plan' && !(req.goal && typeof req.goal.objective === 'string' && req.goal.objective.trim());
+    const planning = (req.mode === 'plan' || req.mode === 'report') && !(req.goal && typeof req.goal.objective === 'string' && req.goal.objective.trim());
+    // What the turn changes in the workspace is listed under its answer (changes.cjs); a plan only reads.
+    if (!planning && rootOf()) job.changes = changes.begin(rootOf());
     if (req.brain === true && !planning) {
       try {
         const ready = brainStart.ensure();
@@ -246,19 +276,36 @@ function send(contents, req) {
     }
     harness.setBrain(req.brain === true);
     if (req.access === 'ask' || req.access === 'turbo') setAccess(req.access);
+    if (req.retries !== undefined) engine.setRetry(req.retries, req.retryWait);        // Settings > General: how often a provider error is tried again
     const goal = req.goal && typeof req.goal.objective === 'string' && req.goal.objective.trim()
       ? { objective: req.goal.objective.trim().slice(0, 4000), max: Math.min(GOAL_MAX, Math.max(1, Number(req.goal.max) || GOAL_ROUNDS)) }
       : null;
     const solo = req.work === 'agent';
     const wantsDecision = decision.available();
-    const opts = { plan: req.mode === 'plan' && !goal, goal: Boolean(goal), solo, soloModel: model.name || model.id, decision: wantsDecision, grant: wantsDecision && !solo, brain: req.brain === true };
+    const opts = { plan: (req.mode === 'plan' || req.mode === 'report') && !goal, report: req.mode === 'report', goal: Boolean(goal), solo, soloModel: model.name || model.id, decision: wantsDecision, grant: wantsDecision && !solo, brain: req.brain === true };
     const session = typeof req.session === 'string' && /^[\w-]{1,64}$/.test(req.session) ? req.session : id;
+    job.session = session;
+    if (!solo) { job.saver = setInterval(() => rememberTeam(session), 5000); job.saver.unref(); }
     // The team roster and the preset library are only needed when a team may be started.
     const team = opts.plan || solo ? '' : catalog.rosterText(await catalog.roster(), model, swarm.loadOf);
     const effort = await effortsFor(model, EFFORT_OF[req.effort] || 'high');
     if (job.cancelled) return job.end();
     const sys = systemPrompt(opts, team);
     const defs = harness.defsFor('main', opts);
+    // Plugin hooks on the message (UserPromptSubmit): one may refuse it, or add to what the lead is told with it.
+    // (the conversation as a file for the hooks that read it: what was said before, and for Stop the answer of this turn as well)
+    const said = (answer) => [...messages.filter((m) => typeof m.content === 'string').map((m) => ({ role: m.role, text: m.content })), ...(answer ? [{ role: 'assistant', text: answer }] : [])];
+    const hookEnv = { root: rootOf(), signal: job.abort.signal, session, transcript: said() };
+    // The lead's history is about to be summed up: the PreCompact hooks run first (they may save the conversation), then the summary is written.
+    const sumUp = async () => { job.emit('step', 'Summing up the earlier work'); if (hooks.has('PreCompact')) await hooks.compact('auto', hookEnv); };
+    let hookContext = '';
+    if (hooks.has('UserPromptSubmit')) {
+      job.emit('step', 'Running plugin hooks');
+      const gate = await hooks.prompt(messages[messages.length - 1].content, hookEnv);
+      if (job.cancelled) return job.end();
+      if (gate.block) return job.fail('A plugin hook refused this message: ' + gate.block);
+      hookContext = gate.context;
+    }
     mainJob = job;
     const latest = messages[messages.length - 1].content;
     const files = attachments.resolve(rootOf(), messages[messages.length - 1].attachments);
@@ -276,6 +323,16 @@ function send(contents, req) {
     mem.broken = '';
     const state = (!continued || gap) && !solo ? swarm.stateNote() : '';
     if (state) input += '\n\n' + state;
+    // A conversation whose program was closed since its team worked: the lead hears how the team stood (once).
+    if ((!continued || gap) && !solo && !state) {
+      const saved = teamSave.take(session);
+      if (saved.text) input += '\n\n' + (swarm.restoreAgents(saved.agents, saved.team) ? P.teamBack(saved.text) : P.teamLost(saved.text));
+    }
+    if (hookContext) input += '\n\nFrom a plugin hook, with the message:\n' + hookContext;
+    if ((!continued || gap) && hooks.has('SessionStart')) {
+      const began = await hooks.start(messages.length > 1 ? 'resume' : 'startup', hookEnv);
+      if (began.context) input += '\n\nFrom a plugin hook, at the start of the conversation:\n' + began.context;
+    }
     if (gap) {
       const meanwhile = solo ? '' : swarm.reportsMessage(swarm.childrenOf('main'));
       input += '\n\n' + P.resumed(interrupted, remembered) + (meanwhile ? '\n\n' + meanwhile : '');
@@ -301,9 +358,9 @@ function send(contents, req) {
             cli: mem.cli, resumeInput, keepOnError: true,
             onText: (t) => { if (fresh && out) job.emit('delta', '\n\n'); fresh = false; job.emit('delta', t); },
             onThink: () => job.emit('think'),
-            onRetry: (n) => job.emit('step', 'Retrying (' + n + ')'),
+            onRetry: (n) => job.emit('step', 'Retrying (' + n + ')'), onSumUp: sumUp,
             onUsage: (u) => swarm.noteUsage('main', u),
-            callTool: (name, args, signal) => swarm.call('main', name, args, signal),
+            callTool: (name, args, signal, ctx) => swarm.call('main', name, args, signal, ctx), parallel: swarm.parallel,
             inbox: () => swarm.takeInbox(),
             onHistory: (h) => { hist = h; },
           });
@@ -338,6 +395,25 @@ function send(contents, req) {
         // A plain conversation is cut to its recent part; a history with tool calls is compacted by the engine instead.
         if (!mem.history && msgs.length > 80) msgs = [msgs[0], ...msgs.slice(-60)];
       }
+      // One more engine turn after the lead has finished: a nudge it answers (Brain mode keeps what was learned, a plugin hook is not satisfied).
+      // `show`: what it says is part of the answer; otherwise the step is for the lead alone.
+      const followUp = async (nudge, label, show) => {
+        job.emit('step', label);
+        let hist = null, fresh = true;
+        const text = await engine.turn({
+          model, effort, sys, messages: [...msgs, { role: 'user', content: nudge }], caller: 'main', session, signal: job.abort.signal, tools: defs, priority: 1000,
+          cli: mem.cli, resumeInput: nudge, keepOnError: true,
+          onText: show ? (t) => { if (fresh && out) job.emit('delta', '\n\n'); fresh = false; job.emit('delta', t); } : () => {},
+          onThink: () => job.emit('think'),
+          onRetry: (n) => job.emit('step', 'Retrying (' + n + ')'), onSumUp: sumUp,
+          onUsage: (u) => swarm.noteUsage('main', u),
+          callTool: (name, args, signal, ctx) => swarm.call('main', name, args, signal, ctx), parallel: swarm.parallel,
+          inbox: () => swarm.takeInbox(),
+          onHistory: (h) => { hist = h; },
+        });
+        if (hist) { msgs = hist; remember(mem, hist); }
+        if (show && text) out += (out ? '\n\n' : '') + text;
+      };
       // Brain mode: a turn that did real work and wrote nothing down gets one more step to keep what it learned.
       if (opts.brain && !opts.plan && !job.cancelled) {
         const stats = harness.brainStats();
@@ -350,22 +426,15 @@ function send(contents, req) {
         const asked = swarm.runningChildren('main').length ? [] : swarm.leadQuestions();
         if (asked.length) nudges.push(P.talkOpen(asked));
         if (nudges.length) {
-          job.emit('step', nudges.length > 1 || left.length ? 'Closing the task list' : asked.length && !stats.work ? 'Answering the team' : 'Writing to the brain');
-          const nudge = nudges.join('\n\n');
-          let hist = null;
-          await engine.turn({
-            model, effort, sys, messages: [...msgs, { role: 'user', content: nudge }], caller: 'main', session, signal: job.abort.signal, tools: defs, priority: 1000,
-            cli: mem.cli, resumeInput: nudge, keepOnError: true,
-            onText: () => {},
-            onThink: () => job.emit('think'),
-            onRetry: (n) => job.emit('step', 'Retrying (' + n + ')'),
-            onUsage: (u) => swarm.noteUsage('main', u),
-            callTool: (name, args, signal) => swarm.call('main', name, args, signal),
-            inbox: () => swarm.takeInbox(),
-            onHistory: (h) => { hist = h; },
-          });
-          if (hist) remember(mem, hist);
+          await followUp(nudges.join('\n\n'), nudges.length > 1 || left.length ? 'Closing the task list' : asked.length && !stats.work ? 'Answering the team' : 'Writing to the brain', false);
         }
+      }
+      // Plugin hooks on Stop: one that is not satisfied sends the lead back to work, a few times at most.
+      for (let again = 0; again < STOP_HOOK_ROUNDS && !job.cancelled && hooks.has('Stop'); again++) {
+        job.emit('step', 'Running plugin hooks');
+        const verdict = await hooks.stop(out, again > 0, { ...hookEnv, transcript: said(out) });
+        if (job.cancelled || !verdict.block) break;
+        await followUp(P.hookStop(verdict.block), 'A plugin hook wants more work', true);
       }
     } catch (e) {
       mem.history = null;             // an unfinished turn is not in it: the next one starts from the conversation
@@ -378,18 +447,56 @@ function send(contents, req) {
     if (job.cancelled) { mem.history = null; mem.broken = 'the user stopped it'; }
     else if (mem.history) remember(mem, forgetPictures(mem.history));
     if (!out && !job.cancelled) { mem.broken = 'no answer came back'; return job.fail('No answer came back.'); }
+    if (job.changes && !job.cancelled) {
+      const r = await job.changes.finish().catch(() => null);
+      if (r && r.files.length) job.emit('changes', null, r);
+    }
     job.end();
   })().catch((e) => { catalog.noteFailure(model && model.provider, e && e.message); job.fail((e && e.message) || 'Something went wrong.'); }));
   return id;
 }
 
 // Summarise a conversation so it can continue with a much smaller context (/compact).
+// A conversation ends (a new chat, or Zenith closing): the SessionEnd hooks run, for at most `ms`.
+async function sessionEnd(reason, ms) {
+  if (!hooks.has('SessionEnd')) return;
+  await hooks.end(reason, { root: rootOf(), session: 'zenith-main', signal: AbortSignal.timeout(Math.max(500, ms || 3000)) }).catch(() => {});
+}
+
+// An automation (automations.cjs): the chat pipeline with no window, in the task's folder, read-only unless the task may change things. Resolves { ok, text },
+// { ok: false, error } or { ok: false, busy: true } when a chat is going (the run is tried again later). It is stopped after two hours.
+let automationRun = '', automationStopped = false;
+function runHeadless({ task }) {
+  return new Promise((resolve) => {
+    if (jobs.size || automationRun) return resolve({ ok: false, busy: true });
+    automationRun = task.name; rootPin = task.folder; automationStopped = false;
+    const parts = [];
+    let failed = '', settled = false, id = '', limit = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true; automationRun = ''; rootPin = null; clearTimeout(limit);
+      if (automationStopped && !failed) failed = 'Zenith was closed before it finished.';
+      resolve(failed ? { ok: false, error: failed } : { ok: true, text: parts.join('') });
+    };
+    const sink = { isDestroyed: () => false, send: (_channel, ev) => {
+      if (!ev) return;
+      if (ev.type === 'delta') parts.push(ev.text || '');
+      else if (ev.type === 'error') { failed = String(ev.text || 'The run failed.'); finish(); }
+      else if (ev.type === 'done') finish();
+    } };
+    id = send(sink, { model: task.model, effort: task.effort, messages: [{ role: 'user', content: task.prompt }], session: 'auto-' + task.id, access: 'turbo', work: 'agent', mode: task.changes ? 'work' : 'report', automation: true });
+    limit = setTimeout(() => { failed = failed || 'It took longer than two hours and was stopped.'; cancel(id); finish(); }, 2 * 3600 * 1000);
+    if (limit.unref) limit.unref();
+  });
+}
+
 async function compact(req) {
   const model = cleanModel(req && req.model);
   const messages = cleanMessages(req && req.messages);
   if (!model || !messages.length) return { error: 'Nothing to compact.' };
   const ctrl = new AbortController();
   try {
+    if (hooks.has('PreCompact')) await hooks.compact('manual', { root: rootOf(), session: 'compact', transcript: messages.filter((m) => typeof m.content === 'string').map((m) => ({ role: m.role, text: m.content })) });
     const text = await engine.turn({ model, sys: P.COMPACT, messages: [...messages, { role: 'user', content: 'Write the checkpoint now.' }], caller: 'compact', session: 'compact-' + Date.now().toString(36), signal: ctrl.signal, tools: null });
     return text && text.trim() ? { summary: text.trim() } : { error: 'No summary came back.' };
   } catch (e) {
@@ -404,7 +511,10 @@ function note(id, text, noteId) {
   if (!job || job.cancelled) return false;
   const nid = typeof noteId === 'string' && /^[\w-]{1,64}$/.test(noteId) ? noteId : 'n' + (++seq);
   job.notes.set(nid, false);
-  const ok = swarm.noteFromUser(typeof text === 'string' ? text : '', () => { job.notes.set(nid, true); job.emit('note', null, { note: nid, read: true }); });
+  const body = typeof text === 'string' ? text : '';
+  const read = () => { job.notes.set(nid, true); job.emit('note', null, { note: nid, read: true }); };
+  // "@Look make it teal" is for that agent of the team; anything else (or a name that is not on the team) is for the lead.
+  const ok = Boolean(swarm.noteToAgent(body, read)) || swarm.noteFromUser(body, read);
   if (!ok) job.notes.delete(nid);
   return ok;
 }
@@ -420,6 +530,12 @@ function cancel(id) {
   job.end();
 }
 
-function cancelAll() { for (const id of [...jobs.keys()]) cancel(id); swarm.stopAll(); denyAll(); harness.killJobs(); }
+// keepAutomation: the window was closed but the program stays for its automations, so a run that is going goes on.
+function cancelAll(options) {
+  if (automationRun && options && options.keepAutomation) return;
+  if (automationRun) automationStopped = true;
+  for (const id of [...jobs.keys()]) cancel(id);
+  swarm.stopAll(); denyAll(); harness.killJobs();
+}
 
-module.exports = { send, note, cancel, cancelAll, compact, approve, setAccess, onHarnessEvent, configure(o) { if (o && typeof o.root === 'function') { rootOf = o.root; brain.configure({ root: o.root }); } } };
+module.exports = { send, note, cancel, cancelAll, compact, sessionEnd, approve, setAccess, onHarnessEvent, configure(o) { if (o && typeof o.root === 'function') { rootBase = o.root; brain.configure({ root: o.root }); } }, runHeadless };

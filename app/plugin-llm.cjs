@@ -230,4 +230,4 @@ function createLlmHost(opts = {}) {
   };
 }
 
-module.exports = { createLlmHost, toRequest, pickEffort, PluginLlmError, contentBlocks };
+module.exports = { createLlmHost, toRequest, pickEffort, PluginLlmError };

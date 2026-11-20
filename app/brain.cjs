@@ -23,6 +23,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { writeAtomic } = require('./fsutil.cjs');
 
 const FOLDER = 'Brains';
 const LEGACY = 'Brain';
@@ -61,7 +62,7 @@ const stripMd = (s) => oneLine(String(s || '')
   .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (m, a, b) => b || a)
   .replace(/[*_~`>#]/g, '')
   .replace(/\s+/g, ' '));
-const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch (e) { return false; } };
+const { isDir } = require('./textutil.cjs');
 const lower = (s) => String(s || '').trim().toLowerCase();
 const reEsc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -605,7 +606,7 @@ function linkIntoIndex(ctx, me, notes, index) {
   const entry = '- [[' + me.name + ']]' + (me.summary ? ' — ' + cut(me.summary, 90) : '');
   const next = addToSection(body, section, entry);
   const text = compose(headSet(head, 'updated', new Date().toISOString().slice(0, 10)), next);
-  try { fs.mkdirSync(path.dirname(abs), { recursive: true }); fs.writeFileSync(abs, text); } catch (e) { return null; }
+  try { writeAtomic(abs, text); } catch (e) { return null; }
   cache.delete(abs);
   return target;
 }
@@ -681,8 +682,7 @@ function readSettings(ctx) {
 
 function saveSettings(ctx, s) {
   try {
-    fs.mkdirSync(path.dirname(settingsPath(ctx)), { recursive: true });
-    fs.writeFileSync(settingsPath(ctx), JSON.stringify({ groups: s.groups, ignored: s.ignored }, null, 2) + '\n');
+    writeAtomic(settingsPath(ctx), JSON.stringify({ groups: s.groups, ignored: s.ignored }, null, 2) + '\n');
     return true;
   } catch (e) { return false; }
 }
@@ -859,8 +859,7 @@ function write(input) {
   headSet(head, 'updated', new Date().toISOString().slice(0, 10));
 
   try {
-    fs.mkdirSync(path.dirname(abs), { recursive: true });
-    fs.writeFileSync(abs, compose(head, body));
+    writeAtomic(abs, compose(head, body));
   } catch (e) {
     return { ok: false, error: 'The note could not be written: ' + ((e && e.message) || 'unknown error') };
   }
@@ -1090,7 +1089,7 @@ function graph(id) {
 }
 
 module.exports = {
-  FOLDER, HOME, COLORS, MAX_CHARS, MAX_LINES,
+  FOLDER, COLORS, MAX_CHARS, MAX_LINES,
   configure(o) {
     if (o && typeof o.root === 'function') rootOf = o.root;
     if (o && typeof o.selected === 'function') selectedOf = o.selected;
@@ -1108,9 +1107,8 @@ module.exports = {
   brainsRoot, brainNames, brains, resolveName, freshName,
   createBrain, renameBrain, removeBrain, moveBrain,
   list, read, write, create, remove, mkdir, search, digest, graph, deadLinks,
-  groups, saveGroups, setGroup, removeGroup, groupName, ensureKindGroups, KIND_GROUPS, isTaskNote, isPlanNote, isTalkNote, isWorkNote,
-  writeCount: () => writes,
+  groups, saveGroups, setGroup, removeGroup, groupName, ensureKindGroups, isPlanNote, isTalkNote, writeCount: () => writes,
   onWrite(fn) { writeListeners.add(fn); return () => writeListeners.delete(fn); },
   // For tests and the UI: the exact normalisations in use.
-  tagOf, tagsOf, safeNote, safeFolder, brainName, splitText, fileNameOf,
+  tagOf, brainName, splitText, fileNameOf,
 };

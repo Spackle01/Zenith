@@ -8,9 +8,8 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-let _crypto = null;
-const cryptoMod = () => (_crypto ||= require('node:crypto'));
-const { McpClient } = require('./mcp-client.cjs');
+const cryptoMod = require('./textutil.cjs').lazy(() => require('node:crypto'));
+const { McpClient, HttpMcpClient } = require('./mcp-client.cjs');
 
 const MAX_INSTRUCTIONS = 8000;
 
@@ -82,23 +81,32 @@ function createMcpManager(options = {}) {
   const dataRoot = options.dataRoot ? path.resolve(String(options.dataRoot)) : null;
   let rev = 0;
 
-  async function activate(record) {
+  // opts.interactive: a sign-in the server asks for may open the user's browser (the user connected it or switched it on just now).
+  async function activate(record, opts = {}) {
     if (!record || typeof record !== 'object' || !record.id) throw new Error('An MCP record needs an id.');
     if (servers.has(record.id)) throw new Error('MCP server "' + record.id + '" is already running.');
     const config = record.mcp && typeof record.mcp === 'object' ? record.mcp : null;
     if (!config) throw new Error('MCP server "' + record.id + '" has no configuration.');
-    const runner = runnerFor(config);
-    // A server gets its own working folder, never the project the user has open; one that lives on this computer can name the
-    // folder it needs to run in (its own project), which the user saw when they approved it.
-    let cwd;
-    if (typeof config.cwd === 'string' && config.cwd) {
-      let st = null;
-      try { st = fs.statSync(config.cwd); } catch (e) { st = null; }
-      if (!st || !st.isDirectory()) throw new Error('The folder of MCP server "' + (record.name || record.id) + '" does not exist: ' + config.cwd);
-      cwd = config.cwd;
-    } else if (dataRoot) { cwd = path.join(dataRoot, slugOf(record.id)); fs.mkdirSync(cwd, { recursive: true }); }
     // Errors name the server the way the user knows it, not by its internal id.
-    const client = new McpClient({ name: record.name || record.id, ...runner, cwd });
+    const name = record.name || record.id;
+    let client;
+    if (typeof config.url === 'string' && config.url) {
+      // A server on the network: reached by URL, signed in with the headers the user gave when they approved it. Headers hold
+      // ${VAR} for a value Zenith reads from its environment when it connects (a plugin's .mcp.json), never a secret in a file.
+      client = new HttpMcpClient({ name, url: config.url, headers: config.headers, oauth: require('./mcp-oauth.cjs').forServer(record.id, config.url, { interactive: opts.interactive === true }) });
+    } else {
+      const runner = runnerFor(config);
+      // A server gets its own working folder, never the project the user has open; one that lives on this computer can name the
+      // folder it needs to run in (its own project), which the user saw when they approved it.
+      let cwd;
+      if (typeof config.cwd === 'string' && config.cwd) {
+        let st = null;
+        try { st = fs.statSync(config.cwd); } catch (e) { st = null; }
+        if (!st || !st.isDirectory()) throw new Error('The folder of MCP server "' + name + '" does not exist: ' + config.cwd);
+        cwd = config.cwd;
+      } else if (dataRoot) { cwd = path.join(dataRoot, slugOf(record.id)); fs.mkdirSync(cwd, { recursive: true }); }
+      client = new McpClient({ name, ...runner, cwd });
+    }
     starting.add(client);
     try {
       await client.start();
@@ -114,6 +122,8 @@ function createMcpManager(options = {}) {
         instructions: client.instructions || '',
         callName: 'mcp_' + s.slice(0, 40),
         listName: 'mcp_' + s.slice(0, 40) + '_tools',
+        // A server that offers resources (documents, records, pages to read) gets a third, read-only tool.
+        resName: client.capabilities && client.capabilities.resources ? 'mcp_' + s.slice(0, 40) + '_resources' : '',
       };
       // Two servers may never answer to the same tool name.
       for (const other of servers.values()) {
@@ -177,15 +187,53 @@ function createMcpManager(options = {}) {
         },
         readOnly: true,
       });
+      if (entry.resName) {
+        out.push({
+          name: entry.resName,
+          description: 'Read what the MCP server "' + entry.title + '" offers as resources (documents, records, pages). Without uri it lists them; with uri it returns that resource.',
+          parameters: {
+            type: 'object', additionalProperties: false,
+            properties: {
+              uri: { type: 'string', description: 'Resource URI from the list (or filled from a template the list shows); omit to list.' },
+              query: { type: 'string', description: 'Without uri: words to look for in names and descriptions.' },
+            },
+          },
+          readOnly: true,
+        });
+      }
     }
     return out;
+  }
+
+  // The resources of one server: a list (filtered by words) with the URI templates it knows, or the text of one resource.
+  async function resources(entry, args) {
+    const uri = String((args && args.uri) || '').trim();
+    try {
+      if (uri) {
+        const parts = await entry.client.readResource(uri);
+        if (!parts.length) return { error: 'The server returned nothing for ' + uri + '.' };
+        return parts.map((p) => (parts.length > 1 ? '## ' + p.uri + '\n' : '') + p.text).join('\n\n');
+      }
+      const words = String((args && args.query) || '').toLowerCase().split(/\s+/).filter(Boolean);
+      const hay = (r) => (r.uri + ' ' + r.name + ' ' + r.description).toLowerCase();
+      const list = (await entry.client.listResources()).filter((r) => words.every((w) => hay(r).includes(w)));
+      const lines = list.slice(0, 100).map((r) => '- ' + r.uri + (r.name && r.name !== r.uri ? ' · ' + r.name : '') + (r.description ? ' — ' + r.description.replace(/\s+/g, ' ').slice(0, 160) : '') + (r.mimeType ? ' [' + r.mimeType + ']' : ''));
+      let templates = [];
+      try { templates = await entry.client.listResourceTemplates(); } catch (e) { /* a server need not have them */ }
+      const t = templates.slice(0, 20).map((x) => '- ' + x.uriTemplate + (x.name ? ' · ' + x.name : '') + (x.description ? ' — ' + x.description.replace(/\s+/g, ' ').slice(0, 160) : ''));
+      return (lines.length ? lines.join('\n') + (list.length > 100 ? '\n… ' + (list.length - 100) + ' more; narrow the query.' : '') : 'No resource matches' + (words.length ? ' "' + words.join(' ') + '"' : '') + '.')
+        + (t.length ? '\n\nURI templates (fill in the parts in braces, then pass the result as uri):\n' + t.join('\n') : '');
+    } catch (e) {
+      return { error: (e && e.message) || 'The MCP resource could not be read.' };
+    }
   }
 
   async function call(name, args, signal) {
     const tool = String(name || '');
     for (const entry of servers.values()) {
-      if (tool !== entry.callName && tool !== entry.listName) continue;
+      if (tool !== entry.callName && tool !== entry.listName && !(entry.resName && tool === entry.resName)) continue;
       if (signal && signal.aborted) return { error: 'The call was stopped.' };
+      if (entry.resName && tool === entry.resName) return resources(entry, args);
       if (tool === entry.listName) {
         const query = String((args && args.query) || '').toLowerCase().trim();
         const limit = Math.min(100, Math.max(1, Number(args && args.limit) || 30));

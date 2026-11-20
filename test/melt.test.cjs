@@ -17,6 +17,8 @@ function element(tag) {
 const sandbox = { document: { createElementNS: (ns, tag) => element(tag) }, performance: { now: () => 0 }, requestAnimationFrame: () => 1, cancelAnimationFrame: () => {}, Math };
 sandbox.window = sandbox;
 vm.createContext(sandbox);
+// the page loads dom.js (the shared helpers) before melt.js
+vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer', 'dom.js'), 'utf8'), sandbox);
 vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer', 'melt.js'), 'utf8'), sandbox);
 const { make, LOOP } = sandbox.window.ZMELT;
 

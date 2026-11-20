@@ -10,8 +10,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-let _crypto = null;
-const cryptoMod = () => (_crypto ||= require('node:crypto'));
+const cryptoMod = require('./textutil.cjs').lazy(() => require('node:crypto'));
 let _createRequire = null;
 const getCreateRequire = () => (_createRequire ||= require('node:module').createRequire);
 let _pathToFileURL = null;
@@ -29,8 +28,7 @@ const getSemver = () => (_semver ||= require('semver'));
 let _YAML = null;
 const getYaml = () => (_YAML ||= require('yaml'));
 const { makeLogger, agentService, makeServices } = require('./plugin-dsh.cjs');
-let _claude = null;
-const getClaude = () => (_claude ||= require('./plugin-claude.cjs'));
+const getClaude = require('./textutil.cjs').lazy(() => require('./plugin-claude.cjs'));
 
 const VERSION = '0.0.2-a';
 const MAX_INSTRUCTIONS = 16000, MAX_INSTR = 12000, MAX_BODY = 12000, MAX_SKILL_TEXT = 2500, MAX_CLAUDE_BODY = 40000;
@@ -45,8 +43,7 @@ const PATCH_OPS = new Set(['replace', 'remove', 'update', 'delete', 'move', 'cop
 const clip = (s, n) => { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 const norm = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
 const inside = (root, p) => { const a = norm(root), b = norm(p); return b === a || b.startsWith(a + path.sep); };
-const asList = (v) => (typeof v === 'string' ? [v] : Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []).map((x) => x.trim()).filter(Boolean);
-const slug = (s) => String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+const { asList, slug } = require('./textutil.cjs');
 const flag = (v, dflt) => (v === undefined ? dflt : v === true || /^(true|yes|1)$/i.test(String(v).trim()));
 const lowerList = (v) => asList(v).flatMap((x) => x.split(',')).map((x) => slug(x)).filter(Boolean);
 const flat = (v) => (Array.isArray(v) ? v : []).map((x) => String(x).toLowerCase());
@@ -374,7 +371,7 @@ function createPluginRuntime(opts = {}) {
       config: record.zenithConfig && typeof record.zenithConfig === 'object' ? record.zenithConfig : null,
       name: '', version: '', main: null, applyFn: null,
       extra: record.extra && typeof record.extra === 'object' ? record.extra : null,
-      servers: [], notes: [], kind: typeof record.kind === 'string' ? record.kind : '',
+      servers: [], hookList: [], notes: [], kind: typeof record.kind === 'string' ? record.kind : '',
     };
     active.set(id, entry);
     try {
@@ -562,6 +559,7 @@ function createPluginRuntime(opts = {}) {
       addPreset(entry, { id: unique('agent-' + a.id), title: a.name, use: a.use || a.name, body: a.body, level: LEVEL_OF(a.model), effort: 'medium', phase: 'build', delegate: false }, a.id);
     }
     entry.servers = found.mcp;
+    entry.hookList = found.hookList || [];
     entry.notes.push(...found.unsupported);
     return true;
   }
@@ -863,6 +861,8 @@ function createPluginRuntime(opts = {}) {
     revision: () => rev,
     // The stdio MCP servers a Claude Code plugin declares, ready to start (variables expanded).
     mcpServers: (id) => { const e = active.get(String(id)); return e ? e.servers.map((sv) => ({ name: sv.name, ...getClaude().launch(sv, e.directory) })) : []; },
+    // The commands that run before and after a tool call (app/hooks.cjs), of every plugin that is running: { plugin, root, event, matcher, command, timeout }.
+    hookList: () => [...active.values()].filter((e) => e.ready && !e.disposed && e.hookList.length).flatMap((e) => e.hookList.map((h) => ({ plugin: e.id, root: e.directory, ...h }))),
     notes: (id) => { const e = active.get(String(id)); return e ? e.notes.slice() : []; },
     isActive: (id) => { const e = active.get(String(id)); return Boolean(e && e.ready && !e.disposed); },
     list: () => [...active.values()].map(summary),

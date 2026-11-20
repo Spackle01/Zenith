@@ -49,13 +49,10 @@ const state = {
   hook: () => {},                   // ({ type: 'changed' | 'assigned' | 'ready', … }) -> void
 };
 
-const lower = (s) => String(s == null ? '' : s).trim().toLowerCase();
-const oneLine = (s, n) => { s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); return n && s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s; };
+const { lower, oneLine, clock, nameOf } = require('./textutil.cjs');
 const tokenOf = (agent) => (agent === 'main' ? 'lead' : String(agent || ''));
 const agentOf = (token) => (/^lead$/i.test(token) ? 'main' : lower(token));
 const keyOf = (ref) => ref.brain + '/' + ref.path;
-const nameOf = (rel) => String(rel).replace(/^.*\//, '').replace(/\.md$/i, '');
-const clock = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
 const firstSentence = (s, n) => {
   const t = oneLine(String(s || '').split(/\n/)[0], 400);
   const cut = t.search(/[.!?](\s|$)/);

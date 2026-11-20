@@ -1,4 +1,5 @@
 'use strict';
+require('./tmpclean.cjs');                       // removes the temp folders this test makes when it ends
 
 // Tests for app/plugin-store.cjs. No network, no git remote and no real npm installs: install tests
 // use the injected downloader and hand-written fixture repositories in temporary folders.
@@ -558,6 +559,62 @@ test('an MCP server that is already on this computer connects by its command, in
   const second = makeStore(root, {});
   await second.store.init();
   assert.equal(second.store.list()[0].mcp.command, 'node');
+});
+test('the folder of a local MCP server is still its folder after a restart', async () => {
+  const root = tempDir('root');
+  const server = tempDir('cwd-mcp');
+  const first = makeStore(root, {});
+  await first.store.init();
+  assert.equal((await first.store.connectMcp({ command: 'node', args: ['x.js'], cwd: server, title: 'In a folder' })).ok, true);
+  const second = makeStore(root, {});
+  await second.store.init();
+  assert.equal(second.store.list()[0].mcp.cwd, server);
+});
+test('a remote MCP server connects by its address and headers: the user sees the address and the header names, never the values', async () => {
+  const root = tempDir('root');
+  const { store, events } = makeStore(root, {});
+  await store.init();
+  const res = await store.connectMcp({ endpoint: 'https://mcp.example.com/v1/mcp#frag', headers: { Authorization: 'Bearer secret-token' }, title: 'Example Docs' });
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.record.name, 'Example Docs');
+  assert.equal(res.record.mcp.url, 'https://mcp.example.com/v1/mcp');
+  assert.deepEqual(res.record.mcp.headers, { Authorization: 'Bearer secret-token' });
+  assert.equal(res.record.mcp.command, '');
+  assert.equal(events.activated.length, 1);
+  assert.equal(events.activated[0].mcp.url, 'https://mcp.example.com/v1/mcp');
+  const text = require('../app/plugin-approval.cjs').describe(events.approved);
+  assert.match(text.detail, /MCP server: connects to https:\/\/mcp\.example\.com\/v1\/mcp/);
+  assert.match(text.detail, /Sends the headers: Authorization/);
+  assert.doesNotMatch(text.detail, /secret-token/);
+  assert.match(text.detail, /server on the network/);
+  assert.doesNotMatch(text.detail, /runs this program/);
+  // what the agents can list shows the address and the names of the headers, not their values
+  const shown = JSON.stringify(store.catalog());
+  assert.match(shown, /mcp\.example\.com/);
+  assert.match(shown, /"headers":\["Authorization"\]/);
+  assert.doesNotMatch(shown, /secret-token/);
+  // it survives a restart, once, and the same server is not connected twice
+  const again = await store.connectMcp({ endpoint: 'https://mcp.example.com/v1/mcp', title: 'Example Docs' });
+  assert.equal(again.ok, false);
+  assert.match(again.error, /already connected/);
+  const second = makeStore(root, {});
+  await second.store.init();
+  const rec = second.store.list()[0];
+  assert.equal(rec.mcp.url, 'https://mcp.example.com/v1/mcp');
+  assert.deepEqual(rec.mcp.headers, { Authorization: 'Bearer secret-token' });
+  assert.equal(rec.status, 'enabled');
+  assert.equal(second.events.activated.length, 1, 'started again with the app');
+});
+test('a remote MCP server is refused when its address or headers are not safe', async () => {
+  const root = tempDir('root');
+  const { store } = makeStore(root, {});
+  await store.init();
+  assert.match((await store.connectMcp({ endpoint: 'http://mcp.example.com/mcp' })).error, /https/);
+  assert.match((await store.connectMcp({ endpoint: 'https://user:pw@mcp.example.com/mcp' })).error, /user name or password/);
+  assert.match((await store.connectMcp({ endpoint: 'nonsense' })).error, /not a valid URL/);
+  assert.match((await store.connectMcp({ endpoint: 'https://mcp.example.com/mcp', headers: { 'Bad Name': 'x' } })).error, /headers/);
+  assert.match((await store.connectMcp({ endpoint: 'https://mcp.example.com/mcp', headers: { A: 'x\r\nY: z' } })).error, /headers/);
+  assert.equal((await store.connectMcp({ endpoint: 'http://127.0.0.1:8123/mcp', title: 'On this computer' })).ok, true, 'a server on this computer may use http');
 });
 test('a local MCP server is refused when its folder is missing, its command is not one program, or its variables are odd', async () => {
   const root = tempDir('root');

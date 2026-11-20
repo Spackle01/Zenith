@@ -1,4 +1,5 @@
 'use strict';
+require('./tmpclean.cjs');                       // removes the temp folders this test makes when it ends
 
 // Tests of the pieces that let other ecosystems' plugins in: Claude Code plugins in the runtime, and the
 // DeepSeek Harness "llm" service that turns a plugin's model adapter into a provider (app/plugin-llm.cjs).
@@ -60,6 +61,22 @@ test('a Claude Code plugin becomes skills, command skills and manager roles, and
   assert.ok(rt.notes('kit').some((n) => /hooks/.test(n)));
   await rt.deactivate('kit');
   assert.deepEqual(rt.contributions().skills, []);
+});
+
+test('the tool hooks of a running Claude Code plugin are listed with its folder, and are gone with it', async () => {
+  const root = dir({
+    '.claude-plugin/plugin.json': { name: 'hooked' },
+    'hooks/hooks.json': { hooks: { PreToolUse: [{ matcher: 'Write', hooks: [{ type: 'command', command: 'node ${CLAUDE_PLUGIN_ROOT}/check.js', timeout: 5 }] }], ConfigChange: [{ hooks: [{ type: 'command', command: 'x' }] }] } },
+  });
+  const rt = runtime();
+  assert.deepEqual(rt.hookList(), []);
+  await rt.activate({ id: 'hooked', directory: root, kind: 'claude' });
+  const list = rt.hookList();
+  assert.equal(list.length, 1);
+  assert.deepEqual(list[0], { plugin: 'hooked', root: fs.realpathSync(root), event: 'PreToolUse', matcher: 'Write', command: 'node ${CLAUDE_PLUGIN_ROOT}/check.js', timeout: 5 });
+  assert.ok(rt.notes('hooked').some((n) => /hooks \(1 entry\)/.test(n)), 'the event it cannot run is still reported');
+  await rt.deactivate('hooked');
+  assert.deepEqual(rt.hookList(), []);
 });
 
 test('a plugin with a package.json but no zenith or dsh manifest is read as a Claude plugin when it has the layout', async () => {

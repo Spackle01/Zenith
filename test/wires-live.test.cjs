@@ -1,4 +1,5 @@
 'use strict';
+require('./tmpclean.cjs');                       // removes the temp folders this test makes when it ends
 // The whole engine through the Anthropic and Gemini wires: a local server speaks each
 // protocol, the agent asks for a tool, the tool runs, and the second round answers.
 // This is what proves a Claude or Gemini key can actually drive Zenith end to end.
@@ -168,5 +169,6 @@ app.whenReady().then(async () => {
   for (const s of [anth.srv, gem.srv, oai.srv]) s.close();
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
+  require('./tmpclean.cjs').cleanNow();           // the temp folders of this run (Electron's app.exit skips the exit event)
   app.exit(failed ? 1 : 0);
 }).catch((e) => { console.error(e); app.exit(2); });

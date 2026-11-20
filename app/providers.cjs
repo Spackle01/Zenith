@@ -15,6 +15,7 @@
 const { app, net, safeStorage } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const { jsonStore } = require('./fsutil.cjs');
 
 // api "openai":    POST {base}/chat/completions, GET {base}/models, bearer key.
 // api "anthropic": POST {base}/v1/messages, GET {base}/v1/models, x-api-key.
@@ -82,35 +83,9 @@ const file = () => path.join(app.getPath('userData'), 'providers.json');
 
 // Store cache keyed by (file path, mtimeMs) so tests calling app.setPath('userData', ...)
 // or external edits never read stale data, while hot-path checks skip disk reads and decryption.
-let storeCache = null; // { file, mtimeMs, data }
 let keyCache = new Map();
-
-function load() {
-  const f = file();
-  let mtimeMs = -1;
-  try { mtimeMs = fs.statSync(f).mtimeMs; } catch (e) {}
-  if (storeCache && storeCache.file === f && storeCache.mtimeMs === mtimeMs) return storeCache.data;
-  let data = {};
-  if (mtimeMs >= 0) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(f, 'utf8'));
-      if (parsed && typeof parsed === 'object') data = parsed;
-    } catch (e) {}
-  }
-  storeCache = { file: f, mtimeMs, data };
-  keyCache = new Map();
-  return data;
-}
-
-function save(data) {
-  const f = file();
-  fs.mkdirSync(path.dirname(f), { recursive: true });
-  fs.writeFileSync(f + '.tmp', JSON.stringify(data, null, 2));
-  fs.renameSync(f + '.tmp', f);
-  let mtimeMs = -1;
-  try { mtimeMs = fs.statSync(f).mtimeMs; } catch (e) {}
-  storeCache = { file: f, mtimeMs, data };
-}
+// (the decrypted keys are forgotten whenever the file is read again from disk)
+const { load, save } = jsonStore(file, () => { keyCache = new Map(); });
 
 // Last verification result per provider (false = key rejected). Unknown until checked.
 const live = {};

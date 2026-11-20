@@ -17,6 +17,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const plugins = require('../plugins.cjs');
+const { writeAtomic } = require('../fsutil.cjs');
 
 const BUILT_IN = { presets: path.join(__dirname, 'presets'), skills: path.join(__dirname, 'skills') };
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -134,9 +135,7 @@ function saveSkill(a, replace) {
   const file = path.join(dir, id + '.md');
   const text = ['---', 'id: ' + id, 'title: ' + title, 'use: ' + use, ...(sources ? ['sources: ' + sources] : []), '---', body, ''].join('\n');
   try {
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(file + '.tmp', text);
-    fs.renameSync(file + '.tmp', file);
+    writeAtomic(file, text);
   } catch (e) { return { error: 'The skill could not be saved: ' + e.message }; }
   cache = null;
   return { ok: true, id, file, chars: body.length, replaced: Boolean(now), shadows: Boolean(now && now.source !== 'extension') };
@@ -173,6 +172,5 @@ module.exports = {
     return pick.map((k) => '- ' + k.id + mark(k) + ': ' + (k.use || k.title)).join('\n');
   },
   reload() { cache = null; },
-  saveSkill, SKILL_MAX,
-  LEVELS, EFFORTS, PHASES,
+  saveSkill, LEVELS, EFFORTS, PHASES,
 };

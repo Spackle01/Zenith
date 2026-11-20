@@ -132,7 +132,7 @@
       </div>
       <div class="chat-stage" id="chatStage">
         <div class="log" id="log"></div>
-        <div class="hist" id="hist" aria-hidden="true"><nav class="hm" id="hm" aria-label="History"></nav></div>
+        <div class="hist" id="hist" aria-hidden="true"><input type="search" class="hm-find" id="hmFind" aria-label="Search history" placeholder="Search" autocomplete="off" spellcheck="false"><nav class="hm" id="hm" aria-label="History"></nav></div>
       </div>
       <div class="composer"><div class="pb" id="pb"></div></div>
       <input type="file" id="filePick" multiple hidden>
@@ -148,7 +148,10 @@
   React Bits — MIT + Commons Clause License Condition v1.0 — Copyright (c) 2026 David Haz.
   Full notice: THIRD_PARTY_NOTICES.md
 -->
+<script src="dom.js"></script>
 <script src="md.js"></script>
+<script src="secrets.js"></script>
+<script src="transcript.js"></script>
 <script src="brain.js"></script>
 <script src="app.js"></script>
 <script src="plugins.js"></script>

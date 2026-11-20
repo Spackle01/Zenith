@@ -1,4 +1,5 @@
 'use strict';
+require('./tmpclean.cjs');                       // removes the temp folders this test makes when it ends
 
 // The brain as the team's todo list, without Electron: the task file format, claim / done / block / add / assign,
 // who may change what, Zenith's own bookkeeping (a job's lists, a worker's line, an agent starting and ending),

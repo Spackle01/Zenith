@@ -111,7 +111,7 @@ const SKILL_GIVE = {
 const NUM01 = { type: 'number', description: '0 to 1.' };
 const NEWS_POST = {
   name: 'post',
-  description: 'Put a block in the user\'s news column or update it: the user follows the job there. One topic = one key; the same key updates the block in place, never a second block. 10 blocks in all (3 per manager, 4 for the lead) and no more than 2 of one template: use a different template for each block. Keep the column to what matters now: drop (drop: true) a block as soon as it is outdated or done with. Short, concrete, no filler. Pick the template by the news: a change over time line or spark, shares of a whole donut, several values columns, compare or ranking, one score gauge or rings, x of y dots, a finished thing milestone, what needs the user alert. Every template takes title, text and tag, plus: progress (value, items [{label,value}]), bars (items), picture (image), gallery (items [{src,caption}]), stat (number, delta), milestone, finding (image optional), steps (items [{text,state}]), files (items [{src}]), alert; line (values), spark (values, number), columns (items [{label,value}]), donut (items: shares), ranking (items), compare (items: before, after), gauge (value), rings (up to 3 items, value 0-1), dots (number "6/10"). Anything that changes while the work runs is live, not reposted: set from to a real output and Zenith keeps the block current: "workers" (your workers as bars), "files" (files your team wrote), or a workspace file the work keeps writing (JSON with number, value, items or values; CSV label,value; a log, its last line; an image). detail opens on click. A refusal shows an example that works. Zenith keeps the whole-task donut ("job") live itself: post key "job" only to give it a title or line.',
+  description: 'Put a block in the user\'s news column or update it: the user follows the job there. One topic = one key; the same key updates the block in place, never a second one. 10 blocks in all (3 per manager, 4 for the lead), at most 2 of one template: vary them, and drop (drop: true) a block once it is outdated or done. Short, concrete, no filler. Pick the template by the news: line, spark (change over time) · donut (shares of a whole) · columns (several values) · compare, ranking · gauge, rings (a score) · dots (x of y) · progress, bars (state of the work) · steps · files · picture, gallery, finding (with pictures) · stat (a figure) · milestone (a finished thing) · alert (needs the user). A template that lacks something is refused with an example that works. Anything that changes while the work runs is live: set from to "workers", "files", or a workspace file the work keeps writing (JSON with number, value, items or values; CSV label,value; a log, its last line; an image), and Zenith keeps the block current. Zenith keeps the whole-task donut ("job") live itself: post key "job" only to give it a title or line.',
   params: S.obj({
     key: S.str('Topic id of 1-3 words, e.g. "hero-image".'),
     template: S.str('Needed for a new block.', { enum: news.TEMPLATES }),
@@ -128,14 +128,14 @@ const NEWS_POST = {
     unit: S.str('Unit after chart values: "s", "%".'),
     items: S.arr(S.obj({
       label: S.str('Name, or the step text.'),
-      value: { type: 'number', description: 'A bar or ring: 0 to 1. A column, share, ranking or line point: the number.' },
+      value: { type: 'number', description: 'Bar or ring: 0 to 1. Column, share, ranking, line point: the number.' },
       state: S.str('Bar: done, working, queued, failed. Step: done, active, todo.'),
-      src: S.str('A picture or finished file: workspace path or https link.'),
+      src: S.str('Picture or finished file: workspace path or https link.'),
       caption: S.str('Short.'),
       note: S.str('A few words.'),
-    }), 'The list the template draws (up to 6; 8 columns, 7 steps, 4 pictures, 24 line points). Plain strings or numbers also work.'),
+    }), 'What the template draws (up to 6; 8 columns, 7 steps, 4 pictures, 24 line points). Plain strings or numbers also work.'),
     values: S.arr({ type: 'number' }, 'Numbers over time for line or spark, 2 to 24.'),
-    from: S.str('A real output the block follows live: "workers", "files", or a workspace path (JSON, CSV, log or image) that the work keeps writing.'),
+    from: S.str('A real output the block follows live: "workers", "files", or a workspace path.'),
     drop: S.bool('true removes the block.'),
   }, ['key']),
 };
@@ -208,6 +208,13 @@ function subagentSubtools(role) {
         ? 'Start another manager lane after kick-off (use when <2 lanes are active, starting independent cleanup/test/research/review lanes). Receives goal, plan, team, board. Runs in background; call all independent spawns in one step, never spawn-wait-spawn.'
         : 'Start a worker for an independent piece (runs in background). Call it once per piece, all in the same step, before waiting; use needs for dependencies. Worker does not see your chat; it gets task, checks, files, skills, blueprint, team, board and user request.',
       params: lead ? managerProps(['name', 'task'], true) : worker() },
+    { name: 'fork', description: 'Start a ' + kid + ' that begins from your own conversation so far (it already knows everything said and done), then does the task. For a piece that depends on that context; any other: spawn.',
+      params: S.obj({
+        name: S.str('Short name.'),
+        task: S.str('What it does, on top of what it knows.'),
+        done_when: S.arr(S.str('Check.'), '1-4 checks.'),
+        files: S.arr(S.str('Path.'), 'Paths it owns.'),
+      }, ['name', 'task', 'done_when']) },
     { name: 'message', description: 'Steer a ' + kid + ' (correction, info, answer). Running reads at next step; finished resumes.',
       params: S.obj({ agent, text: S.str('Specific message with file/symbol names.') }, ['agent', 'text']) },
     { name: 'status', description: 'Show ' + kid + ' state, step and runtime; omit agent for all.',

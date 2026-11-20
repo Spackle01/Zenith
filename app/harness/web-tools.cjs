@@ -47,7 +47,7 @@ const defs = [
   },
 ];
 
-const cut = (s, n) => { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n) + '…' : s; };
+const { clip: cut } = require('../textutil.cjs');
 const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ndash: '–', mdash: '—', hellip: '…', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', copy: '©', deg: '°' };
 const decode = (s) => String(s || '').replace(/&#(\d+);/g, (_m, d) => String.fromCodePoint(Number(d) || 32)).replace(/&#x([0-9a-f]+);/gi, (_m, h) => String.fromCodePoint(parseInt(h, 16) || 32)).replace(/&([a-z]+);/gi, (m, n) => ENT[n.toLowerCase()] || m);
 const strip = (html) => decode(String(html || '').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
@@ -256,4 +256,4 @@ function createWebTools(options) {
   return { defs, call };
 }
 
-module.exports = { createWebTools, htmlToText, publicUrl };
+module.exports = { createWebTools, htmlToText };

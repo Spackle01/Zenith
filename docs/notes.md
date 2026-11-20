@@ -37,10 +37,25 @@ subagent_message." Only the lead gets notes; the managers learn of it from the l
 The window is told when the note is handed over (`chat:event` type `note`, `read: true`), so the tick is the real moment. When a turn ends
 with a note unread, `swarm.dropNotes()` takes it out of the lead's mail, so that it does not appear in a later turn by itself.
 
+## A note to one agent: "@name"
+
+A note that begins with `@` and the id or the job name of an agent of the team goes to that agent instead of the lead: `@m2 use blue`,
+`@Look make it teal`, `@Slides A use the dark theme` (a name of up to four words is written as it is). `swarm.noteToAgent`:
+
+- An agent at work reads it at its next step (an API model before its next round, a CLI with its next tool result); one that has not started reads
+  it when it starts; one that is **done picks its work up again with it**, as with `subagent_message`. The bubble gets its tick when the agent has it.
+- The agent is told it is addressed to it and that its report should say what it did with it.
+- The lead gets a short information note ("The user sent a note to m1 “Owner” (it is not for you): …, do not work against it"), which does not wake
+  it, so that it does not undo what the user asked.
+- A name that is not on the team, or no team at all (one agent working alone), makes it an ordinary note for the lead, as written.
+- When the turn ends or is stopped with such a note unread, it is taken back from the agent's mail too (`dropNotes`), and the window marks it as before.
+
 ## Limits
 
 The agent reads it at its next step, not in the middle of a sentence: during one long model reply or one long shell command the note
-waits for the end of it. Notes go to the lead only (no direct message to a manager). One note is one message; several arrive in order.
+waits for the end of it. A note goes to the lead, or with `@name` to one agent; there is no way yet to write to several at once. One note is
+one message; several arrive in order.
 
 Tests: harness section F4 (API lead mid-turn, note during the last answer, a waiting lead woken, a CLI lead's tool result, no turn / empty /
-stopped). Driven in the real window with a mock model (typing, Enter, the Stop button): 13 checks.
+stopped). Driven in the real window with a mock model (typing, Enter, the Stop button): 13 checks. `test/parity.test.cjs` G: a note to an agent at
+work, to one that had finished (it resumes), to an unknown name (it goes to the lead), the ticks, and the lead being told.

@@ -162,3 +162,60 @@ test('an unknown wire name falls back to openai', () => {
   assert.equal(wires.of('anthropic').id, 'anthropic');
   assert.equal(wires.of('google').id, 'google');
 });
+
+/* ---------- usage: what the provider says a request cost ---------- */
+const sseOf = (chunks) => chunks.map((c) => 'data: ' + JSON.stringify(c) + '\n\n').join('') + 'data: [DONE]\n\n';
+const quiet = { onText() {}, onThink() {} };
+
+test('openai asks for usage and reads it from the last chunk: tokens read and written, and the cache share (OpenAI and DeepSeek names)', async () => {
+  const req = wires.of('openai').build(ctx());
+  assert.deepEqual(req.body.stream_options, { include_usage: true });
+  const open = await wires.of('openai').read(new Response(sseOf([
+    { choices: [{ delta: { content: 'hi' } }] },
+    { choices: [{ delta: {}, finish_reason: 'stop' }] },
+    { choices: [], usage: { prompt_tokens: 1200, completion_tokens: 40, prompt_tokens_details: { cached_tokens: 900 } } },
+  ])), quiet, () => {}, false);
+  assert.deepEqual(open.usage, { in: 1200, out: 40, cached: 900 });
+  assert.equal(open.text, 'hi');
+  const deep = await wires.of('openai').read(new Response(sseOf([
+    { choices: [{ delta: { content: 'x' } }], usage: { prompt_tokens: 500, completion_tokens: 5, prompt_cache_hit_tokens: 320, prompt_cache_miss_tokens: 180 } },
+  ])), quiet, () => {}, false);
+  assert.deepEqual(deep.usage, { in: 500, out: 5, cached: 320 });
+});
+
+test('a stream with no usage has none (the engine then estimates), and odd values are made safe', async () => {
+  const none = await wires.of('openai').read(new Response(sseOf([{ choices: [{ delta: { content: 'x' } }] }])), quiet, () => {}, false);
+  assert.equal(none.usage, undefined);
+  const odd = await wires.of('openai').read(new Response(sseOf([{ choices: [{ delta: { content: 'x' } }], usage: { prompt_tokens: '12', completion_tokens: -3, prompt_tokens_details: { cached_tokens: null } } }])), quiet, () => {}, false);
+  assert.deepEqual(odd.usage, { in: 12, out: 0, cached: 0 });
+});
+
+test('a provider that refuses the option is not asked with it again, but only that address', () => {
+  const w = wires.of('openai');
+  const body = w.build(ctx({ target: { url: 'https://picky.example/v1/chat', key: 'k' } })).body;
+  assert.ok(body.stream_options);
+  assert.equal(w.dropUsage(body, 'https://picky.example/v1/chat'), true);
+  assert.equal(body.stream_options, undefined);
+  assert.equal(w.dropUsage(body, 'https://picky.example/v1/chat'), false, 'nothing left to drop');
+  assert.equal(w.build(ctx({ target: { url: 'https://picky.example/v1/chat', key: 'k' } })).body.stream_options, undefined);
+  assert.ok(w.build(ctx({ target: { url: 'https://other.example/v1/chat', key: 'k' } })).body.stream_options, 'another provider is still asked');
+});
+
+test('anthropic: the prompt is what was read from the cache, what was written to it and the rest; the output comes in message_delta', async () => {
+  const sse = [
+    ['message_start', { message: { usage: { input_tokens: 30, cache_read_input_tokens: 700, cache_creation_input_tokens: 70, output_tokens: 1 } } }],
+    ['content_block_start', { index: 0, content_block: { type: 'text', text: '' } }],
+    ['content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'ok' } }],
+    ['message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 25 } }],
+    ['message_stop', {}],
+  ].map(([type, body]) => 'event: ' + type + '\ndata: ' + JSON.stringify(Object.assign({ type }, body)) + '\n\n').join('');
+  const r = await wires.of('anthropic').read(new Response(sse), quiet, () => {}, false);
+  assert.deepEqual(r.usage, { in: 800, out: 25, cached: 700 });
+  assert.equal(r.text, 'ok');
+});
+
+test('gemini: prompt, candidates plus thoughts, and the cached content', async () => {
+  const sse = 'data: ' + JSON.stringify({ candidates: [{ content: { parts: [{ text: 'hello' }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 400, candidatesTokenCount: 20, thoughtsTokenCount: 30, cachedContentTokenCount: 256 } }) + '\n\n';
+  const r = await wires.of('google').read(new Response(sse), quiet, () => {}, false);
+  assert.deepEqual(r.usage, { in: 400, out: 50, cached: 256 });
+});

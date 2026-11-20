@@ -1,4 +1,5 @@
 'use strict';
+require('./tmpclean.cjs');                       // removes the temp folders this test makes when it ends
 
 // Startup and resource-hygiene regression tests for the main process, plugin stack, and MCP clients.
 // Run with: node --test test/startup.test.cjs

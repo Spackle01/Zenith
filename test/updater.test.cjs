@@ -1,4 +1,5 @@
 'use strict';
+require('./tmpclean.cjs');                       // removes the temp folders this test makes when it ends
 
 // updater.cjs: comparing versions, choosing a release, the check, and the install flow, against a local fake of
 // GitHub's releases API. Nothing here reaches the network or starts an installer.

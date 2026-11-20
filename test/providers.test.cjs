@@ -1,4 +1,5 @@
 'use strict';
+require('./tmpclean.cjs');                       // removes the temp folders this test makes when it ends
 // The provider catalogue, loaded with a stubbed Electron so the list itself can be
 // checked: a provider that is offered must have a real https endpoint and a key name.
 

@@ -157,3 +157,75 @@ does once; skills and presets lost what a model does anyway and what another tex
 - A vault: generate 500 notes with 1 200 `[[links]]` in a scratch folder and time `brain.digest()` cold.
 - Keep scratch builds and profiles small and delete them when the run ends: the drive filled up once during this work and
   cut two source files to 0 bytes (see the brain note "A full disk truncates files during a parallel edit job").
+
+# Third pass: what the features added after 0.0.23a cost, and what they save
+
+Measured on this machine while they were built.
+
+- **A round of looking calls runs together** (docs/engine.md). In the test (`parity.test.cjs` A) three reads of 120 ms each were done within
+  125 ms instead of 360 ms; the gain of a real round is what its slowest call costs against the sum of all of them, so it is largest for page
+  fetches and searches. Nothing that writes or waits is overlapped, so there is no new way for two calls to disagree.
+- **The listing behind the changes card** (docs/changes.md) is names, sizes and times, no contents. This project (433 files outside `node_modules`,
+  `.git` and `dist`) takes 10 to 27 ms; a tree of 25,000 files takes 0.6 to 1.0 s. The first listing runs while the model is still thinking, the one
+  that ends a turn is cut off after 3 s, and a folder over 30,000 files is not listed at all. Reading what a file held before a write is only done
+  for the first write of a file in a turn.
+- **A checkpoint instead of an error or an endless history** (docs/engine.md). A job whose history stays above 416,000 characters after trimming
+  is summed up once: one more request, and the next ones carry a few thousand characters instead of hundreds of thousands. Without it the next step
+  of a very long job was a provider refusal.
+- **The search index of the chats** (`app/history.cjs`): the first search over 150 chats of 10 KB reads them in batches of 12 without blocking the
+  app (73 ms), the next costs 15 ms because only a file that changed is read again. Nothing is read until the History panel is searched.
+- **What every request carries.** `apply_patch` adds 567 characters (about 140 tokens) to the file tools of every agent, about 2 % of the tool
+  schema. The `endpoint` and `headers` of `connect_mcp` are in the lead's request only (about 400 characters more); a server that offers resources
+  adds one tool of about 500 characters for that server, others add nothing. The notes of a folder (AGENTS.md) are in a tool result, once per
+  agent, not in every request.
+- **Hiding keys** scans a message once when it is drawn and a log line once when it is written: 8,000 lines of text with a key at the end take
+  under 10 ms.
+
+## Cleanup done in the same pass
+
+Found by scripts (a search for functions copied between modules, one for exports that nothing else uses, one that sizes the tool definitions of each role), then
+checked against the whole suite:
+
+- **One way to save data.** Eight modules each wrote `file.tmp` and renamed it, and the notes of the brain, the list of projects and the skills were written in place
+  (a crash could cut them). They all go through `app/fsutil.cjs` now (docs/chat-memory.md): crash-safe everywhere, one copy to keep right, and a retry when Windows has the
+  target open for a moment.
+- **18 identical helpers merged** into `app/textutil.cjs` (`oneLine`, `clock`, `nameOf`, `lower`, `asList`, `slug`, `isDir` were copied between the four brain
+  modules, the two plugin modules, `brain.cjs` and `projects.cjs`). Helpers that only look alike (a `cut` that trims and one that does not) were left alone: merging
+  those would change what the user reads.
+- **33 unused exports removed** from 18 modules (constants and helpers that were only ever used inside their own file); one of them, `expandVars` of the plugin
+  format, was put back when the hooks needed it (a survey of what is used goes stale the day a feature uses it). The survey found no function that is
+  defined and never called.
+- **Tool definitions.** The lead carries 30.4 KB of tool definitions in every request (31.1 KB before), a manager 21.1 KB, a worker 16.4 KB. `news_post`, the
+  largest, went from 4.2 to 3.6 KB (its description repeated what its parameters say and what a refused post answers with an example); the rest were already terse. A
+  test pins the phrases that agents rely on in these descriptions (`connect_mcp` must still say "command and args" and "outside the workspace is fine").
+- **What the new work adds to start-up:** the ten modules added since 0.0.23a load in about 6 ms in total, cold, in one process (the rest of the swarm's dependencies take
+  25 to 28 ms); `hooks.cjs` reads the plugin format only when a hook first runs; a tool call with no hooks costs one check of an empty list.
+- **The tests no longer fill the disk.** A full `npm test` used to leave over a hundred `zenith-*` folders in the system's temp folder, some of 7 MB (the brain
+  tests alone, one per test: 1,500 of them), and a development machine had collected 4,265, 548 MB of them (the removed ones were checked against the test names
+  and were all older than half an hour). `test/tmpclean.cjs` (required first by each test) wraps `fs.mkdtempSync` and removes the folders a test made when its process
+  ends; the four Electron tests, whose `app.exit()` skips that, call `cleanNow()`, which removes what it can and leaves any file Chromium still holds to a small
+  detached process. A full run now leaves none.
+- **A test file that was lost twice, and what was found.** `test/plugin-store-formats.test.cjs` twice ended in a full run without a result of its own ("test failed" at file level, nothing else).
+  The first loss is still on disk (the run log): the file died **1.6 s in, right after its test "a plugin whose MCP server did not start", before its first git test**; every test of the file before that
+  had passed. In some 400 runs since (8 to 24 at a time, the CPU busy, with and without the temp cleanup) it never happened again, so **the cause is not proven**. What was found while looking: the
+  MCP client's `killTree` ran `taskkill /pid <pid> /T /F` on a server that had **already ended** (the failing test's server exits on its own), and Windows hands a process id to the next program that
+  starts: a stop of an id that has changed hands would stop that program and its children, silently. It fits the picture (a silent death at the next process start), but a test of 320 starts and stops
+  did not show an id being reused, so it is a hazard and not a diagnosis. It is closed all the same, in this program as well as in the test (below). Also changed: the file's git repositories are made with
+  git that knows nothing of the machine (no system or global configuration, signing, hooks, file-system monitor or background maintenance, no prompt), and the file reports on standard error how its process
+  ended (exit code, uncaught exception, SIGTERM, an event loop that emptied with tests pending), so that a third loss comes with its reason.
+  **It is not tied to that file.** A later full run lost `test/updater.test.cjs` the same way ("test failed", 0.5 s in; that file starts no program and stops none, and passed 5 of 5 alone and in 8 repeated runs of the whole unit stage
+  afterwards), so the cause is something of the machine under the load of a full run, not of the file. Those repeated runs did show two tests that were too tight for a busy machine (the live proxy test waited 8 s for a name that
+  does not exist to fail to resolve; it waits 40 s now), which is the kind of thing that makes a run fail with a message.
+- **One way to stop a program** (`app/proctree.cjs`). Five modules (`clis`, `engine`, `hooks`, `mcp-client`, `harness/shell-tools`) each had their own copy of "taskkill /T /F, else a signal", and
+  four of them also did it to a child that had already ended: its process id may be another program's by then. There is one now: a child with an exit code or a signal recorded is left alone (`alive`), the
+  taskkill is handed back so that the shell tool can wait for it, and the delayed hard kill of a job group on other systems checks the same. `test/proctree.test.cjs` plays the other program: it starts one,
+  hands the helper an ended child carrying that program's id, and checks that it is still running afterwards.
+- **Copies of small helpers merged**, the ones the duplicate scan found: `clip` (engine, view-tools, web-tools had the same one-liner), `squash` (hooks and plugin-claude), `lazy` (the "load it when it is first
+  used" wrapper that mcp, plugin-runtime and plugin-store each wrote for crypto and plugin-claude) in `app/textutil.cjs`; and `jsonStore` in `app/fsutil.cjs`: `clis.cjs` and `providers.cjs` had a word for word
+  copy of "read a JSON file through a cache keyed by its path and modification time, write it atomically" (now one, with a test; a file that holds a list instead of an object reads as empty).
+  In the windows: `app/renderer/dom.js` (`window.ZDOM`: `el`, `svg`, `readJson`, `writeJson`) replaces the copies in `brain.js`, `news.js`, `note-window.js`, `settings.js` and `melt.js`; every page loads it first (all three
+  pages were loaded in Electron with the real preload to see that nothing is missing). What is left of the duplicate scan: `shownVersion` and `fileUrl`, one in the program and one in a window (two worlds that share no module),
+  and nothing else.
+- **What the new tools cost every request.** The lead's and the delegating managers' requests carry the definition of every tool. `subagent_fork` was **1,149 characters** (the seventh largest of the lead's
+  41); its description and the repeated schema text are cut to **715**, so the lead's tool definitions are 31,112 characters and a delegating manager's 25,701 (measured with the script that is described
+  under "Measuring this again"). The scheduled automations and the new hook events add nothing to a request: they are not tools.

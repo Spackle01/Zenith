@@ -1,4 +1,5 @@
 'use strict';
+require('./tmpclean.cjs');                       // removes the temp folders this test makes when it ends
 
 // The brains, without Electron: projects, several vaults per project, names, links, search, the
 // short-note cap, the index that keeps the graph connected, moving a brain, and the project list.

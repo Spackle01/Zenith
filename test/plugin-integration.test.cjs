@@ -1,4 +1,5 @@
 'use strict';
+require('./tmpclean.cjs');                       // removes the temp folders this test makes when it ends
 
 // Integration tests for installed plugins, run under Electron:
 //   electron test/plugin-integration.test.cjs
@@ -313,5 +314,6 @@ module.exports.apply = (ctx) => {
 
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
+  require('./tmpclean.cjs').cleanNow();           // the temp folders of this run (Electron's app.exit skips the exit event)
   app.exit(failed ? 1 : 0);
 }).catch((e) => { console.error(e); app.exit(2); });

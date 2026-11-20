@@ -12,7 +12,6 @@
   // The neck between two circles is drawn the metaball way (Hiroyuki Sato): from each circle a curve leaves at a tangent, so the join
   // is smooth, and the farther apart the circles are, the thinner it gets, until it lets go.
 
-  const NS = 'http://www.w3.org/2000/svg';
   const TAU = Math.PI * 2;
   const LOOP = 6.1;            // seconds for one round
   const STAGGER = 0.45;        // one drop after the other
@@ -58,7 +57,7 @@
   }
 
   function make() {
-    const mk = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
+    const mk = window.ZDOM.svg;
     const root = mk('svg', { class: 'melt', viewBox: '0 0 80 80', 'aria-hidden': 'true' });
     const g = mk('g', { fill: 'currentColor' });
     const necks = [0, 1, 2].map(() => mk('path', { d: 'M0 0' }));

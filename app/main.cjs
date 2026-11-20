@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, protocol, screen, session, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, protocol, screen, session, shell, Tray } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -9,6 +9,8 @@ const path = require('node:path');
 require('./crash-guard.cjs').install();
 // Taskbar grouping and notifications on Windows follow the installer's app id.
 if (process.platform === 'win32') app.setAppUserModelId('app.zenith.desktop');
+// HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY reach Zenith's own requests too (proxy.cjs); with none set nothing changes.
+require('./proxy.cjs').apply(app);
 
 // zenith:// serves a workspace file to a chat message (images in an answer, a picture a
 // manager made). It reads files only, and only from the workspace or the home folder.
@@ -81,6 +83,7 @@ function harden(contents) {
 const APP_ICON = path.join(__dirname, 'icon.png');
 
 function createWindow(readyBeforeLoad) {
+  if (tray && !tray.isDestroyed()) { tray.destroy(); tray = null; }
   win = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -120,7 +123,7 @@ function createWindow(readyBeforeLoad) {
   win.on('closed', () => {
     win = null;
     for (const w of [...noteWins.values()]) if (!w.isDestroyed()) w.close();
-    try { if (_chat) _chat.cancelAll(); } catch (e) {}
+    try { if (_chat) _chat.cancelAll({ keepAutomation: backgroundWanted() }); } catch (e) {}
     try {
       const vp = require.resolve('./vision.cjs');
       if (require.cache[vp]) require(vp).dispose();
@@ -129,6 +132,7 @@ function createWindow(readyBeforeLoad) {
     // lock, so that the next start of Zenith ends at once and never shows up. With no window to look at the app is over.
     setTimeout(() => {
       if (win && !win.isDestroyed()) return;                                   // the user started it again meanwhile
+      if (backgroundWanted()) return;                                          // automations are switched on: the program stays, with its icon
       if (!BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isVisible())) app.quit();
     }, 3000);
   });
@@ -174,7 +178,7 @@ const senderWin = (e) => BrowserWindow.fromWebContents(e.sender);
 
 // To the app's own windows that actually listen: page_check hidden windows are excluded, and note/settings
 // windows only receive channels they subscribe to instead of cloning main-window payloads like designs/swarm.
-const SETTINGS_CHANNELS = new Set(['plugins:changed', 'providers:changed', 'clis:changed', 'subagents:changed', 'decision:changed', 'instructions:changed']);
+const SETTINGS_CHANNELS = new Set(['plugins:changed', 'providers:changed', 'clis:changed', 'subagents:changed', 'decision:changed', 'instructions:changed', 'automations:changed']);
 function broadcast(channel, payload) {
   const targets = channel === 'brain:changed'
     ? [win, settingsWin, ...noteWins.values()]
@@ -186,6 +190,82 @@ function broadcast(channel, payload) {
     try { w.webContents.send(channel, payload); } catch (e) {}
   }
 }
+
+/* ---------- automations (app/automations.cjs): prompts that run on a schedule; the program stays in the background for them ---------- */
+const automations = require('./automations.cjs');
+let tray = null;
+// The window is closed but a task is switched on and the setting allows it: the program keeps running, with an icon in the notification area to open it or quit it.
+const backgroundWanted = () => !quitting && automations.getSettings().background && automations.activeCount() > 0;
+function openWindow() {
+  if (tray && !tray.isDestroyed()) { tray.destroy(); tray = null; }
+  if (!win || win.isDestroyed()) { if (app.isReady()) createWindow(); return; }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+function refreshTray() {
+  if (!tray || tray.isDestroyed()) return;
+  // nothing left to stay for (the last task was switched off or removed while only the icon was there)
+  if (!win && !backgroundWanted()) { app.quit(); return; }
+  const n = automations.activeCount();
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open Zenith', click: openWindow },
+    { label: n + (n === 1 ? ' automation on' : ' automations on'), enabled: false },
+    { type: 'separator' },
+    { label: 'Quit Zenith', click: () => { quitting = true; app.quit(); } },
+  ]));
+}
+function enterBackground() {
+  if (!tray || tray.isDestroyed()) {
+    tray = new Tray(nativeImage.createFromPath(APP_ICON).resize({ width: 16, height: 16 }));
+    tray.setToolTip('Zenith');
+    tray.on('click', openWindow);
+  }
+  refreshTray();
+  if (!automations.getSettings().told && Notification.isSupported()) {
+    try { new Notification({ title: 'Zenith keeps running', body: 'It runs your automations while the window is closed. Open it or quit it from the icon in the notification area.' }).show(); } catch (e) { /* no notifications here */ }
+    automations.setSettings({ told: true });
+  }
+}
+// Starting with Windows (hidden: only the icon) is for a program that has tasks to run; an unpackaged copy would register Electron itself, so it does not.
+function applyLogin() {
+  if (!app.isPackaged) return;
+  const s = automations.getSettings();
+  try { app.setLoginItemSettings({ openAtLogin: s.login && automations.activeCount() > 0, args: s.login ? ['--hidden'] : [] }); } catch (e) { /* the setting is not available */ }
+}
+function setupAutomations() {
+  automations.configure({
+    file: path.join(app.getPath('userData'), 'automations.json'),
+    run: (job) => getChat().runHeadless(job),
+    // the answer goes to History as a chat of its own, named by what was asked
+    saveChat: ({ task, text, at }) => {
+      const id = 'auto-' + task.id + '-' + at.toString(36);
+      const r = require('./history.cjs').save({ id, session: id, model: task.model, messages: [{ role: 'user', content: task.prompt }, { role: 'assistant', content: text }], presented: [], changed: [] });
+      return r && r.ok ? id : '';
+    },
+    notify: (task, last) => {
+      if (!Notification.isSupported()) return;
+      const n = new Notification({ title: 'Zenith · ' + task.name, body: last.ok ? last.summary : 'The run did not finish: ' + last.summary });
+      n.on('click', openWindow);
+      n.show();
+    },
+    changed: (list) => { broadcast('automations:changed', list); refreshTray(); applyLogin(); },
+  });
+  automations.start();
+  applyLogin();
+}
+ipcMain.handle('automations:list', (e) => (brainSender(e) ? automations.list() : []));
+ipcMain.handle('automations:create', (e, spec) => (brainSender(e) ? automations.create({ text: str(spec && spec.text, 4200), model: spec && spec.model, effort: str(spec && spec.effort, 20), folder: wsPath() || '' }) : denied));
+ipcMain.handle('automations:toggle', (e, id, on) => (brainSender(e) ? automations.setEnabled(str(id, 40), on === true) : denied));
+ipcMain.handle('automations:remove', (e, id) => (brainSender(e) ? automations.remove(str(id, 40)) : denied));
+ipcMain.handle('automations:run', (e, id) => (brainSender(e) ? automations.runNow(str(id, 40)) : denied));
+ipcMain.handle('automations:settings', (e) => (brainSender(e) ? automations.getSettings() : {}));
+ipcMain.handle('automations:setSettings', (e, patch) => {
+  if (!brainSender(e)) return denied;
+  const s = automations.setSettings({ background: patch && patch.background, login: patch && patch.login });
+  applyLogin();
+  return s;
+});
 
 const pluginSender = (e) => [win, settingsWin].some((w) => w && !w.isDestroyed() && w.webContents === e.sender);
 ipcMain.handle('plugins:list', (e) => pluginSender(e) ? pluginState() : []);
@@ -666,11 +746,14 @@ ipcMain.on('chat:cancel', (_e, id) => { if (_chat) _chat.cancel(id); });
 // A message written while the turn works: true when the lead will read it, false when there is no turn any more.
 ipcMain.handle('chat:note', (_e, req) => Boolean(_chat && req && _chat.note(String(req.id || ''), req.text, req.note)));
 ipcMain.handle('chat:compact', (_e, req) => getChat().compact(req));
+ipcMain.handle('chat:stats', () => require('./swarm.cjs').usage());
 ipcMain.on('chat:approve', (_e, key, ok) => { if (_chat) _chat.approve(String(key || ''), ok === true); });
 ipcMain.on('access:set', (_e, mode) => getChat().setAccess(mode));
 let pluginsDisposed = false, pluginsDisposing = false, quitting = false;
 app.on('before-quit', (event) => {
   quitting = true;
+  automations.stop();
+  if (tray && !tray.isDestroyed()) { tray.destroy(); tray = null; }
   if (_chat) _chat.cancelAll();
   if (_updater) _updater.stop();
   if (pluginsDisposed) return;
@@ -678,14 +761,19 @@ app.on('before-quit', (event) => {
   if (pluginsDisposing) return;
   pluginsDisposing = true;
   let timeout;
-  Promise.race([plugins.dispose(), new Promise((resolve) => { timeout = setTimeout(resolve, 5000); })])
+  // The SessionEnd hooks of plugins get up to three seconds, then the plugins are stopped; the whole is not allowed more than five.
+  Promise.race([(_chat ? _chat.sessionEnd('other', 3000) : Promise.resolve()).then(() => plugins.dispose()), new Promise((resolve) => { timeout = setTimeout(resolve, 5000); })])
     .catch(() => {})
     .finally(() => { clearTimeout(timeout); pluginsDisposed = true; app.quit(); });
 });
 
 // The swarm (real subagents): snapshots for the tree and graph.
 ipcMain.handle('swarm:list', () => getSwarm().list());
-ipcMain.handle('swarm:reset', () => { getSwarm().reset(); return true; });
+ipcMain.handle('swarm:reset', () => {
+  if (_chat) _chat.sessionEnd('clear', 3000);          // (the hooks of the conversation that ends run on; nothing waits for them)
+  getSwarm().reset();
+  return true;
+});
 
 // The user's standing instructions (Settings > General): kept here and read by every agent (instructions.cjs).
 let _instructions = null;
@@ -712,6 +800,7 @@ const broadcastHistory = () => {
 };
 ipcMain.handle('history:list', () => getHistory().list());
 ipcMain.handle('history:get', (_e, id) => getHistory().get(id));
+ipcMain.handle('history:search', (_e, query) => getHistory().search(typeof query === 'string' ? query.slice(0, 200) : ''));
 ipcMain.handle('history:save', (_e, c) => {
   const r = getHistory().save(c);
   if (r.ok) broadcastHistory();
@@ -843,10 +932,7 @@ if (!single) {
 } else {
   app.on('second-instance', () => {
     // A copy that has lost its window (it is on its way out) opens a new one: starting Zenith always shows Zenith.
-    if (!win || win.isDestroyed()) { if (app.isReady()) createWindow(); return; }
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
+    openWindow();
   });
   app.whenReady().then(() => {
     // A file:// resource can stay in the HTTP cache across launches: after an update the
@@ -876,7 +962,9 @@ if (!single) {
         return new Response('Not found', { status: 404 });
       }
     });
-    createWindow(cacheCleared);
+    setupAutomations();
+    // Started with Windows for the automations: no window, only the icon, until the user opens it.
+    if (process.argv.includes('--hidden') && backgroundWanted()) enterBackground(); else createWindow(cacheCleared);
     // Plugins and their MCP servers start after the window opens, not before it: a server that is slow to start must not
     // keep the user from seeing Zenith. The window hears about them through plugins:changed, and a turn waits for them
     // (plugins.ready()) before it lists its tools.
@@ -884,6 +972,8 @@ if (!single) {
       if (quitting) return;
       plugins.init({
         getRoot: wsPath,
+        // The browser of the user, for the sign-in an MCP server asks for (the address is the server's authorization endpoint: https, or this computer).
+        openExternal: (url) => (/^https?:\/\//.test(String(url)) ? shell.openExternal(String(url)) : Promise.reject(new Error('Not an address a browser can open.'))),
         callTool: (...args) => getSwarm().call(...args),
         // Provider ids a plugin's model route may not take, and what to do when the plugins' models change.
         reservedRoutes: () => [...getProviders().catalog().map((p) => p.id), 'claude-code', 'codex', 'agy'],
@@ -903,5 +993,5 @@ if (!single) {
       }).catch((error) => dialog.showErrorBox('Plugins could not start', error.message || String(error)));
     });
   });
-  app.on('window-all-closed', () => app.quit());
+  app.on('window-all-closed', () => { if (backgroundWanted()) enterBackground(); else app.quit(); });
 }

@@ -9,6 +9,7 @@
 //   model is placed, Zenith sorts all models into levels itself.
 
 const { app } = require('electron');
+const { writeJson } = require('./fsutil.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const providers = require('./providers.cjs');
@@ -107,10 +108,7 @@ function prefs() {
 function setPrefs(p) {
   const c = clean(p);
   const f = prefsFile();
-  fs.mkdirSync(path.dirname(f), { recursive: true });
-  const tmp = f + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(c, null, 2));
-  fs.renameSync(tmp, f);
+  writeJson(f, c);
   prefsPath = f;
   prefsCache = c;
   cache = null; cacheOf = null; modelsCache = null; modelsCacheOf = null;          // levels changed; the model lists themselves did not

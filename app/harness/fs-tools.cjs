@@ -11,6 +11,9 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const agentsMd = require('../agents-md.cjs');
+const changes = require('../changes.cjs');
+const patch = require('./patch.cjs');
 
 const SKIP = new Set(['.git', 'node_modules', '.hg', '.svn', '__pycache__', '.DS_Store']);
 const WIN = process.platform === 'win32';
@@ -47,6 +50,9 @@ const defs = [
     new_string: S.str('Replacement text.'),
     replace_all: S.bool('Replace all matches.'),
   }, ['path', 'old_string', 'new_string']),
+  def('apply_patch', 'Change several files at once. "*** Begin Patch", then "*** Add File: p" (lines start with +), "*** Update File: p" (optional "*** Move to: p"; hunks after "@@" or "@@ line to find": " " context, "-" removed, "+" added) or "*** Delete File: p", then "*** End Patch". Context must match; if any part fails nothing changes.', {
+    patch: S.str('The whole patch.'),
+  }, ['patch']),
   def('list', 'List folder tree (folders first; default depth 2).', {
     path: P, depth: S.int('Depth (1-4).', { minimum: 1, maximum: 4 }),
   }),
@@ -175,12 +181,25 @@ async function walkFiles(dir, matches, visit, skipped) {
   return true;
 }
 
-function createFsTools({ getRoot, extraReadRoots, approveOutside } = {}) {
+// beforeWrite(abs), when given, is awaited just before a tool writes a file: it is how the turn's changes card knows what the file held.
+function createFsTools({ getRoot, extraReadRoots, approveOutside, beforeWrite } = {}) {
   const extraFn = typeof extraReadRoots === 'function' ? extraReadRoots : () => [];
+  const aboutToWrite = async (abs) => { if (typeof beforeWrite === 'function') { try { await beforeWrite(abs); } catch (e) { /* a note about a change never stops the change */ } } };
   const states = new Map();
   const reCache = new Map();
   const grants = { read: [], write: [] };           // what the user let through outside the workspace: { abs, tree }
   const forgetGrants = () => { grants.read = []; grants.write = []; };
+  // The notes of a folder (AGENTS.md, ZENITH.md) come with the first file an agent reads or changes in it, once (agents-md.cjs).
+  const notesSeen = new Map();                       // agent -> folders whose notes it has been given
+  let notesRoot = '';
+  function folderNotes(agentId, abs) {
+    const root = getRoot();
+    if (!root) return '';
+    if (notesRoot !== root) { notesSeen.clear(); notesRoot = root; }
+    let seen = notesSeen.get(agentId);
+    if (!seen) notesSeen.set(agentId, seen = new Set());
+    return agentsMd.nestedNotes(root, abs, seen);
+  }
 
   function stateFor(agentId) {
     if (!states.has(agentId)) states.set(agentId, new Map());
@@ -269,7 +288,7 @@ function createFsTools({ getRoot, extraReadRoots, approveOutside } = {}) {
       out.push(String(i).padStart(6) + '\t' + (line.length > MAX_LINE ? line.slice(0, MAX_LINE) + '…' : line));
     }
     if (end < total) out.push(`[lines ${offset}-${end} of ${total}; read more with offset]`);
-    return out.join('\n');
+    return out.join('\n') + folderNotes(agentId, r.abs);
   }
 
   async function writeTool(agentId, a) {
@@ -284,16 +303,17 @@ function createFsTools({ getRoot, extraReadRoots, approveOutside } = {}) {
       const stale = readStateError(agentId, r.abs, st);
       if (stale) return stale;
     }
+    await aboutToWrite(r.abs);
     await fs.promises.mkdir(path.dirname(r.abs), { recursive: true });
     if (a.append === true && st) {
       await fs.promises.appendFile(r.abs, a.content, 'utf8');
       await remember(agentId, r.abs);
       const total = lineCount(await fs.promises.readFile(r.abs, 'utf8'));
-      return `Appended ${lineCount(a.content)} lines to ${rel} (now ${total} lines)`;
+      return `Appended ${lineCount(a.content)} lines to ${rel} (now ${total} lines)` + folderNotes(agentId, r.abs);
     }
     await fs.promises.writeFile(r.abs, a.content, 'utf8');
     await remember(agentId, r.abs);
-    return `${st ? 'Overwrote' : 'Created'} ${rel} (${lineCount(a.content)} lines)`;
+    return `${st ? 'Overwrote' : 'Created'} ${rel} (${lineCount(a.content)} lines)` + folderNotes(agentId, r.abs);
   }
 
   async function editTool(agentId, a) {
@@ -323,9 +343,90 @@ function createFsTools({ getRoot, extraReadRoots, approveOutside } = {}) {
     }
     const idx = text.indexOf(oldS);
     const out = a.replace_all ? text.split(oldS).join(newS) : text.slice(0, idx) + newS + text.slice(idx + oldS.length);
+    await aboutToWrite(r.abs);
     await fs.promises.writeFile(r.abs, out, 'utf8');
     await remember(agentId, r.abs);
-    return `Edited ${rel} (${a.replace_all ? count : 1} replacement(s))\n` + snippet(out, idx, newS);
+    return `Edited ${rel} (${a.replace_all ? count : 1} replacement(s))\n` + snippet(out, idx, newS) + folderNotes(agentId, r.abs);
+  }
+
+  // apply_patch (patch.cjs): every file's new text is worked out first, nothing is written unless all of it fits.
+  async function patchTool(agentId, a) {
+    if (typeof a.patch !== 'string' || !a.patch.trim()) return { error: 'patch is required.' };
+    const parsed = patch.parse(a.patch);
+    if (parsed.error) return { error: parsed.error + ' Nothing was changed.' };
+    const none = (why) => ({ error: why + ' Nothing was changed.' });
+    const plan = [];
+    const touched = new Set();
+    const claim = (abs, rel) => {
+      if (touched.has(norm(abs))) return none('The patch changes ' + rel + ' twice; put all of it under one header.');
+      touched.add(norm(abs));
+      return null;
+    };
+    for (const op of parsed.ops) {
+      const r = await locate(agentId, op.path, false, 'write', op.type === 'delete' ? 'delete' : 'patch');
+      if (r.error) return none(r.error);
+      const rel = short(r.abs, r.rootAbs);
+      const twice = claim(r.abs, rel);
+      if (twice) return twice;
+      const st = await fs.promises.stat(r.abs).catch(() => null);
+      if (op.type === 'add') {
+        if (st) return none('Add File: ' + rel + ' already exists; use Update File.');
+        plan.push({ kind: 'add', abs: r.abs, rel, before: null, after: op.lines.length ? op.lines.join('\n') + '\n' : '' });
+        continue;
+      }
+      if (!st) return none('No such file: ' + rel + '.');
+      if (!st.isFile()) return none('Not a file: ' + rel + '.');
+      if (st.size > MAX_READ) return none(rel + ' is too large (over 10 MB).');
+      const buf = await fs.promises.readFile(r.abs);
+      if (isBinary(buf)) return none(rel + ' looks like a binary file, not text.');
+      const before = buf.toString('utf8');
+      if (op.type === 'delete') { plan.push({ kind: 'delete', abs: r.abs, rel, before }); continue; }
+      let after = before;
+      if (op.hunks.length) {
+        const res = patch.applyHunks(before, op.hunks, 'Update File: ' + rel);
+        if (res.error) return none(res.error);
+        after = res.text;
+      }
+      let to = null;
+      if (op.moveTo) {
+        const t = await locate(agentId, op.moveTo, false, 'write', 'patch');
+        if (t.error) return none(t.error);
+        const trel = short(t.abs, t.rootAbs);
+        const dup = claim(t.abs, trel);
+        if (dup) return dup;
+        if (await fs.promises.stat(t.abs).catch(() => null)) return none('Move to: ' + trel + ' already exists.');
+        to = { abs: t.abs, rel: trel };
+      }
+      plan.push({ kind: 'update', abs: r.abs, rel, to, before, after });
+    }
+    const lines = [];
+    let notes = '';
+    const done = [];
+    try {
+      for (const p of plan) {
+        const target = p.to ? p.to.abs : p.abs;
+        await aboutToWrite(p.abs);
+        if (p.to) await aboutToWrite(p.to.abs);
+        if (p.kind === 'delete') {
+          await fs.promises.rm(p.abs);
+          stateFor(agentId).delete(norm(p.abs));
+        } else {
+          await fs.promises.mkdir(path.dirname(target), { recursive: true });
+          await fs.promises.writeFile(target, p.after, 'utf8');
+          if (p.to) { await fs.promises.rm(p.abs); stateFor(agentId).delete(norm(p.abs)); }
+          await remember(agentId, target);
+          notes += folderNotes(agentId, target);
+        }
+        done.push(p.rel);
+        const { add, del } = p.kind === 'update' ? changes.countOps(changes.diffOps(changes.linesOf(p.before), changes.linesOf(p.after))) : { add: 0, del: 0 };
+        lines.push(p.kind === 'add' ? 'Added ' + p.rel + ' (' + lineCount(p.after) + ' lines)'
+          : p.kind === 'delete' ? 'Deleted ' + p.rel + ' (' + lineCount(p.before) + ' lines)'
+          : (p.to ? 'Moved ' + p.rel + ' to ' + p.to.rel : 'Updated ' + p.rel) + ' (+' + add + ' −' + del + ')');
+      }
+    } catch (e) {
+      return { error: 'The patch was applied only in part (' + done.length + ' of ' + plan.length + ' files: ' + (done.join(', ') || 'none') + '): ' + e.message };
+    }
+    return 'Applied the patch to ' + plan.length + (plan.length === 1 ? ' file' : ' files') + ':\n' + lines.join('\n') + notes;
   }
 
   async function listTool(agentId, a) {
@@ -446,7 +547,7 @@ function createFsTools({ getRoot, extraReadRoots, approveOutside } = {}) {
     return out.join('\n');
   }
 
-  const impl = { read: readTool, write: writeTool, edit: editTool, list: listTool, glob: globTool, grep: grepTool };
+  const impl = { read: readTool, write: writeTool, edit: editTool, apply_patch: patchTool, list: listTool, glob: globTool, grep: grepTool };
 
   async function call(agentId, name, args) {
     const fn = impl[name];
@@ -458,7 +559,7 @@ function createFsTools({ getRoot, extraReadRoots, approveOutside } = {}) {
     }
   }
 
-  return { defs, call, forget: (agentId) => { states.delete(agentId); }, forgetGrants };
+  return { defs, call, forget: (agentId) => { states.delete(agentId); notesSeen.delete(agentId); }, forgetGrants };
 }
 
 module.exports = { createFsTools };

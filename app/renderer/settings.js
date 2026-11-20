@@ -19,6 +19,10 @@ const store = {
 const DEFAULTS = {
   'zenith-theme': () => getComputedStyle(root).colorScheme.includes('light') ? 'light' : 'dark',
   'zenith-access': () => 'turbo',
+  'zenith-retries': () => '3',
+  'zenith-retry-wait': () => 'normal',
+  'zenith-au-background': () => 'on',
+  'zenith-au-login': () => 'off',
 };
 const segs = [...document.querySelectorAll('.seg')].map(el => ({
   el, key: el.dataset.key, glow: el.querySelector('.seg-glow'), opts: [...el.querySelectorAll('button')],
@@ -40,6 +44,7 @@ function segPick(s, v, focus) {
   store.set(s.key, v);
   if (s.key === 'zenith-theme') applyTheme();
   if (s.key === 'zenith-access' && shell && shell.access) shell.access.set(v);
+  if (s.key.startsWith('zenith-au-') && shell && shell.automations) shell.automations.setSettings({ background: store.get('zenith-au-background') !== 'off', login: store.get('zenith-au-login') === 'on' }).catch(() => {});
   segPaint(s);
   if (focus) s.opts.find(o => o.dataset.v === v).focus();
 }
@@ -594,6 +599,60 @@ addEventListener('focus', mgLoad);          // back from the folder: show what w
 if (shell && shell.plugins) shell.plugins.onChange(mgLoad);
 document.getElementById('mgOpen').addEventListener('click', () => { if (shell && shell.library) shell.library.open().catch(() => {}); });
 
+/* ---------- automations: the tasks that /schedule made, and whether the program stays when the window is closed ---------- */
+const Automations = (() => {
+  const listEl = document.getElementById('auList');
+  const byId = new Map();
+  const make = window.ZDOM.el;
+  const when = (ms) => (ms ? new Date(ms).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : '');
+  function paint(rows) {
+    byId.clear();
+    listEl.textContent = '';
+    if (!rows.length) { listEl.appendChild(make('div', 'au-empty', '/schedule every 2h …')); return; }
+    for (const t of rows) {
+      byId.set(t.id, t);
+      const row = make('div', 'au-row');
+      row.dataset.id = t.id;
+      if (!t.enabled) row.dataset.off = '';
+      const main = make('div', 'au-main');
+      main.appendChild(make('span', 'au-name', t.name));
+      main.appendChild(make('span', 'au-sub', [t.when, t.changes ? 'may change files' : 'read-only', t.model].join(' · ')));
+      const bad = Boolean(t.lastRun && !t.lastRun.ok);
+      const last = t.running ? 'Running…' : t.queued ? 'Waiting' : t.lastRun ? (bad ? 'Failed · ' : '') + when(t.lastRun.at) + ' · ' + t.lastRun.summary : t.enabled ? 'Next ' + when(t.next) : 'Off';
+      main.appendChild(make('span', 'au-last' + (bad && !t.running ? ' bad' : ''), last));
+      row.appendChild(main);
+      for (const [act, label] of [['run', 'Run now'], ['toggle', t.enabled ? 'Switch off' : 'Switch on'], ['remove', 'Remove']]) {
+        const b = make('button', 'au-btn', label);
+        b.type = 'button'; b.dataset.act = act;
+        row.appendChild(b);
+      }
+      listEl.appendChild(row);
+    }
+  }
+  listEl.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-act]');
+    const row = b && b.closest('.au-row');
+    if (!b || !row || !shell || !shell.automations) return;
+    const t = byId.get(row.dataset.id);
+    if (!t) return;
+    if (b.dataset.act === 'run') shell.automations.run(t.id).catch(() => {});
+    else if (b.dataset.act === 'toggle') shell.automations.toggle(t.id, !t.enabled).catch(() => {});
+    else shell.automations.remove(t.id).catch(() => {});
+  });
+  function settings(s) {
+    if (!s) return;
+    store.set('zenith-au-background', s.background === false ? 'off' : 'on');
+    store.set('zenith-au-login', s.login ? 'on' : 'off');
+    segs.filter((x) => x.key.startsWith('zenith-au-')).forEach((x) => segPaint(x, true));
+  }
+  if (shell && shell.automations) {
+    shell.automations.list().then(paint).catch(() => {});
+    shell.automations.settings().then(settings).catch(() => {});
+    shell.automations.onChange(paint);
+  }
+  return { settings };
+})();
+
 /* ---------- version ---------- */
 const verEl = document.getElementById('appVersion');
 if (shell && shell.app) shell.app.version().then(v => { verEl.textContent = String(v).replace(/-(\w+)$/, '$1'); }).catch(() => {});
@@ -619,6 +678,7 @@ function show(name, focus) {
     if (on && focus) b.focus();
   });
   panels.forEach(p => p.toggleAttribute('data-on', p.dataset.panel === name));
+  segs.forEach(s => { if (s.el.closest('.tab-panel').dataset.panel === name) segPaint(s, true); });      // (a switch in a panel that was hidden has no width until it is shown)
   placeGlow(false);
 }
 function close() {

@@ -49,6 +49,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const engine = require('./engine.cjs');
 const harness = require('./harness/index.cjs');
+const { targets: patchFiles } = require('./harness/patch.cjs');
+const hooks = require('./hooks.cjs');
 const catalog = require('./catalog.cjs');
 const decision = require('./decision.cjs');
 const library = require('./harness/library.cjs');
@@ -76,6 +78,11 @@ const SETTLE_MS = Number(process.env.ZENITH_SETTLE_MS) || 2500;   // see waitFor
 const LEAD_LINES = 60, LEAD_CHARS = 4000;   // a new file this large is building, and building is not the lead's job
 // Tools whose result is evidence that something was tried: a shell command, a page opened or audited.
 const CHECK_TOOLS = new Set(['shell', 'page_check', 'page_audit']);
+// Tools that only look: nothing is written, started, waited for or marked, so a round made of them runs together (engine.cjs runCalls).
+const LOOKING = new Set(['read', 'list', 'glob', 'grep', 'web_search', 'image_search', 'brain_search', 'brain_read', 'brain_list', 'brain_tasks', 'brain_talks',
+  'board_read', 'skill_get', 'design_get', 'subagent_status']);
+// A download into the workspace (web_fetch with save_as) writes; a MCP server's own tool list and its resources only read.
+const looksOnly = (name, args) => LOOKING.has(name) || (name === 'web_fetch' && !(args && args.save_as)) || /^mcp_.+_(?:tools|resources)$/.test(name);
 
 const agents = new Map();       // id -> agent
 const team = { plan: '', goal: '', success: [], structure: '', structureBy: '', version: 0, shared: [], board: [], posts: 0, barren: 0 };
@@ -199,7 +206,9 @@ function snapshot() {
 
 let emitT = 0;
 let lastSettleAt = 0;            // when an agent last finished (waitForSettled lets a burst collect)
-const usage = { main: { in: 0, out: 0, requests: 0 } };   // tokens, estimated per request
+const stepLog = [];              // the requests of this chat, newest last (usage per request, see noteUsage)
+const STEP_LOG = 400;
+const usage = { main: { in: 0, out: 0, requests: 0, exact: 0, cached: 0, exactIn: 0 } };   // tokens: what the provider reports when it does, else estimated per request
 const decisionCalls = { main: 0 };                        // decision_ask calls, by the lead and the helpers
 function changed() {
   for (const w of [...waiters]) w();
@@ -233,23 +242,101 @@ function dependentsOf(id) {
 function noteUsage(who, u) {
   const t = who === 'main' ? usage.main : agents.get(who);
   if (!t || !u) return;
+  // One line a request, for /stats steps: who asked, what it read, what its cache served, what it wrote, how long the provider took.
+  stepLog.push({ who: who === 'main' ? 'Lead' : t.name || who, in: Number(u.in) || 0, out: Number(u.out) || 0, cached: u.exact ? Number(u.cached) || 0 : null, ms: Number(u.ms) > 0 ? Math.round(u.ms) : null, exact: Boolean(u.exact) });
+  if (stepLog.length > STEP_LOG) stepLog.splice(0, stepLog.length - STEP_LOG);
   t.in = (t.in || 0) + (Number(u.in) || 0);
   t.out = (t.out || 0) + (Number(u.out) || 0);
   t.requests = (t.requests || 0) + 1;
+  // What the provider itself reported (exact) and how much of the prompt its cache served; the rest of the figures are estimates.
+  if (u.exact) { t.exact = (t.exact || 0) + 1; t.cached = (t.cached || 0) + (Number(u.cached) || 0); t.exactIn = (t.exactIn || 0) + (Number(u.in) || 0); }
 }
 const tokensOf = (a) => (a.in || 0) + (a.out || 0);
+// What one agent (or the lead) has used: tokens, requests, how many requests the provider counted itself, and its cache's share of those.
+const usageLine = (t) => ({ in: t.in || 0, out: t.out || 0, tokens: tokensOf(t), requests: t.requests || 0, exact: t.exact || 0, cached: t.cached || 0, cachedPct: t.exactIn ? Math.round(100 * (t.cached || 0) / t.exactIn) : null });
 function usageOf() {
   const all = [...agents.values()];
   const inTok = usage.main.in + all.reduce((n, a) => n + (a.in || 0), 0);
   const outTok = usage.main.out + all.reduce((n, a) => n + (a.out || 0), 0);
+  const exactIn = (usage.main.exactIn || 0) + all.reduce((n, a) => n + (a.exactIn || 0), 0);
+  const cached = (usage.main.cached || 0) + all.reduce((n, a) => n + (a.cached || 0), 0);
   return {
     in: inTok, out: outTok, tokens: inTok + outTok, requests: usage.main.requests + all.reduce((n, a) => n + (a.requests || 0), 0),
-    lead: { in: usage.main.in, out: usage.main.out, tokens: usage.main.in + usage.main.out },
-    agents: all.map((a) => ({ id: a.id, name: a.name, tokens: tokensOf(a), requests: a.requests || 0, decisions: a.decisions || 0 })),
+    exact: (usage.main.exact || 0) + all.reduce((n, a) => n + (a.exact || 0), 0), cached, cachedPct: exactIn ? Math.round(100 * cached / exactIn) : null,
+    lead: { in: usage.main.in, out: usage.main.out, tokens: usage.main.in + usage.main.out, ...usageLine(usage.main) },
+    agents: all.map((a) => ({ id: a.id, name: a.name, ...usageLine(a), decisions: a.decisions || 0 })),
+    steps: stepLog.slice(-40),
     decisions: { main: decisionCalls.main, agents: all.reduce((n, a) => n + (a.decisions || 0), 0), total: decisionCalls.main + all.reduce((n, a) => n + (a.decisions || 0), 0) },
   };
 }
 const mins = (ms) => Math.max(0, Math.round(ms / 60000));
+// The agents themselves, as plain data with their histories, for team-save.cjs: what lets a restart bring them back. An agent that was at work is saved as stopped (it
+// does not run on): it can be sent back with a message and takes up its part from its own history. A history over 250 KB is kept as its briefing and its last report.
+const AGENT_KEYS = ['id', 'uid', 'role', 'parent', 'name', 'task', 'preset', 'presetTitle', 'presetBody', 'delegate', 'architect', 'reopen', 'tests', 'coach', 'skills', 'passSkills', 'after', 'minutes', 'want', 'files', 'owns', 'done', 'decision',
+  'needs', 'model', 'effort', 'level', 'report', 'error', 'createdAt', 'runAt', 'endedAt', 'wSeq', 'blocked', 'published', 'cli', 'in', 'out', 'requests', 'checks', 'calls'];
+const AGENT_HISTORY_MAX = 250000;
+function exportAgents() {
+  return [...agents.values()].map((a) => {
+    const rec = {};
+    for (const k of AGENT_KEYS) if (a[k] !== undefined) rec[k] = a[k];
+    if (isPending(a)) { rec.status = 'stopped'; rec.error = a.error || 'The program was closed while it was working.'; } else rec.status = a.status;
+    let size = 0;
+    try { size = JSON.stringify(a.messages).length; } catch (e) { size = Infinity; }
+    rec.messages = size <= AGENT_HISTORY_MAX ? a.messages : [a.messages[0], { role: 'assistant', content: a.report || '(no report)' }].filter(Boolean);
+    return rec;
+  });
+}
+// The blueprint, the structure, the shared files and the board of the team: plain data, saved with the agents.
+const TEAM_KEYS = { plan: 'string', goal: 'string', success: 'array', structure: 'string', structureBy: 'string', version: 'number', shared: 'array', board: 'array', posts: 'number' };
+const exportTeam = () => Object.fromEntries(Object.keys(TEAM_KEYS).map((k) => [k, team[k]]));
+// Says when the agents or the team changed in a way worth writing down again (team-save.cjs does not serialise the histories for nothing).
+const teamSignature = () => team.version + '/' + team.board.length + '/' + team.plan.length + '/' + team.shared.length + '/' + harness.jobs().filter((j) => j.status === 'running').length + '#' +
+  [...agents.values()].map((a) => a.id + ':' + a.status + ':' + a.messages.length + ':' + (a.report || '').length + ':' + (a.files || []).length).join('|');
+// Brings the agents back as stopped or finished, with their histories, when the swarm is empty, and the blueprint and board of the team with them. Returns how many agents.
+function restoreAgents(list, saved) {
+  if (agents.size || !Array.isArray(list)) return 0;
+  const records = list.filter((r) => r && typeof r === 'object' && /^m\d+(\.w\d+)*$/.test(String(r.id)) && typeof r.name === 'string' && typeof r.task === 'string' && typeof r.role === 'string')
+    .sort((x, y) => x.id.length - y.id.length || (x.id < y.id ? -1 : 1));       // a manager before its workers
+  let n = 0;
+  for (const r of records) {
+    try {
+      if (r.parent !== 'main' && !agents.has(r.parent)) continue;
+      const a = { ...blankAgent(), ...r };
+      a.status = ['done', 'failed', 'blocked', 'stopped'].includes(r.status) ? r.status : 'stopped';
+      a.messages = Array.isArray(r.messages) ? r.messages.filter((m) => m && typeof m === 'object' && typeof m.role === 'string') : [];
+      a.cli = r.cli && typeof r.cli === 'object' ? r.cli : {};
+      for (const k of ['needs', 'files', 'owns', 'skills', 'passSkills', 'after']) a[k] = Array.isArray(r[k]) ? r[k] : [];
+      a.inbox = []; a.abort = null; a.activity = ''; a.reported = true;          // the lead is told by the account of the team, not by their reports again
+      agents.set(a.id, a);
+      const m = /^m(\d+)/.exec(a.id);
+      if (m) mSeq = Math.max(mSeq, Number(m[1]));
+      n++;
+    } catch (e) { /* a record that does not fit is left out */ }
+  }
+  if (n && saved && typeof saved === 'object' && !team.version && !team.plan) {
+    for (const [k, type] of Object.entries(TEAM_KEYS)) {
+      const v = saved[k];
+      if (type === 'array' ? Array.isArray(v) : typeof v === type) team[k] = v;
+    }
+  }
+  if (n) { todoRev++; changed(); }
+  return n;
+}
+
+// The team as it stands, in words: what a restart would lose (team-save.cjs). '' when the lead has no team.
+function teamSnapshot() {
+  const list = childrenOf('main');
+  if (!list.length) return '';
+  const head = mainRequest ? 'The job was: ' + oneLine(mainRequest, 300) + '\n' : '';
+  // Commands and servers that were running are not brought back (running a command again after a restart is not something the user asked for): the lead is told which, to decide.
+  const running = harness.jobs().filter((j) => j.status === 'running').slice(0, 8);
+  const tail = running.length ? '\nCommands that were running when the program closed (none is running now; start one again only if the work needs it): ' + running.map((j) => j.id + ' `' + oneLine(j.command, 100) + '`' + (j.agentId === 'main' ? '' : ' (by ' + j.agentId + ')')).join('; ') : '';
+  return head + list.map((a) => {
+    const state = isPending(a) ? 'was working' : a.status;
+    const said = isPending(a) ? a.task : a.status === 'failed' ? a.error : a.report;
+    return '- ' + a.id + ' ' + label(a) + (a.presetTitle ? ', ' + a.presetTitle : '') + ' (' + state + (a.files.length ? '; ' + a.files.slice(0, 8).join(', ') : '') + '): ' + oneLine(said || '(nothing yet)', 280);
+  }).join('\n') + tail;
+}
 // What the lead is told when it is woken: not a transcript, the state of the job in five lines.
 function progressNote() {
   const all = [...agents.values()];
@@ -568,10 +655,36 @@ function noteFromUser(text, read) {
   mail('main', 'Message from the user, written while you were working:\n' + body + '\n\nAct on it now: change what you are doing if it asks for that, and answer it in your next reply.' + pass, false, read || (() => {}));
   return true;
 }
-// The user's notes the lead has not been given yet are taken back (the turn ended or was stopped); returns how many.
+// A note for one agent of the team instead of the lead: "@Look make it teal". The word after the @ is an id (m2, m2.w1) or a job name; a name of
+// several words is written as it is ("@Slides A use the dark theme"). An agent at work reads it at its next step, one that has not started when
+// it starts, one that is done picks its work up again with it (as with subagent_message). The lead is told it was sent, so that it does not
+// work against it. Returns { id, name } or null when the text names no agent of the team (it is then a note for the lead).
+function noteToAgent(text, read) {
+  const raw = String(text || '').trim();
+  if (!raw.startsWith('@')) return null;
+  const mine = [...agents.values()].filter((a) => isDescendant(a, 'main'));
+  if (!mine.length) return null;
+  let a = null, body = '';
+  for (let words = 4; words >= 1 && !a; words--) {
+    const m = new RegExp('^@\\s*((?:\\S+\\s+){' + (words - 1) + '}\\S+)\\s+([\\s\\S]+)$').exec(raw);
+    if (!m) continue;
+    a = findIn(mine, m[1]);
+    if (a) body = m[2].trim().slice(0, MAIL_MAX - 700);
+  }
+  if (!a || !body) return null;
+  runlog.log('message', { from: 'user', to: a.id, chars: body.length, resumed: !isPending(a) || undefined });
+  mail(a.id, 'Message from the user, written while you were working:\n' + body + '\n\nIt is addressed to you. Act on it now, and say in your report what you did with it.', false, read || (() => {}));
+  mail('main', 'The user sent a note to ' + whoIs(a.id) + ' (it is not for you): ' + oneLine(body, 400) + '. Do not work against it.', true);
+  step('main', 'Note to ' + label(a));
+  if (!isPending(a)) resume(a);
+  return { id: a.id, name: a.name };
+}
+// The user's notes that were not read yet are taken back (the turn ended or was stopped), from the lead's mail and from every agent's; returns how many.
 function dropNotes() {
   let n = 0;
-  for (let i = mainInbox.length - 1; i >= 0; i--) if (mainInbox[i].user) { mainInbox.splice(i, 1); n++; }
+  for (const box of [mainInbox, ...[...agents.values()].map((a) => a.inbox)]) {
+    for (let i = box.length - 1; i >= 0; i--) if (box[i].user) { box.splice(i, 1); n++; }
+  }
   return n;
 }
 
@@ -935,7 +1048,10 @@ async function start(a) {
   if (a.status !== 'working') return;        // stopped meanwhile
   if (!a.model) { finish(a, 'failed', 'No model is available.'); return; }
   if (harness.brainOn()) tasks.begin(a.id);       // its lines in the lists turn to "being worked on" before the brief reads them
-  a.messages = [{ role: 'user', content: briefFor(a) }];
+  a.messages = a.inherit && a.inherit.length
+    ? [...a.inherit, { role: 'user', content: 'You are a fork of ' + (a.parent === 'main' ? 'the lead' : label(agents.get(a.parent) || a)) + ': everything above is its conversation and the work it did up to the moment it started you. It goes on with its own part meanwhile and receives your report. Do only what is asked here.\n\n' + briefFor(a) }]
+    : [{ role: 'user', content: briefFor(a) }];
+  a.inherit = null;                                    // the history is in messages now
   step('main', 'Started ' + label(a) + (a.presetTitle ? ' · ' + a.presetTitle : '') + ' · ' + (a.model.name || a.model.id) + ' · ' + a.effort);
   runlog.log('agent.start', { id: a.id, name: a.name, by: a.parent, preset: a.preset || undefined, model: a.model.provider + '/' + a.model.id, effort: a.effort, level: a.level, files: a.files, skills: a.skills, needs: a.needs.length ? a.needs : undefined, blueprint: team.version, swapped: swapped || undefined });
   announce();
@@ -1021,7 +1137,7 @@ async function run(a) {
   a.calls = 0; a.runAt = Date.now(); a.timeNoted = false;
   changed();
   for (;;) {
-    const fresh = a.inbox.splice(0).map((m) => m.text);
+    const fresh = take(a.id);
     for (const c of fresh) a.messages.push({ role: 'user', content: c });
     a.abort = new AbortController();
     let text, history = null;
@@ -1036,9 +1152,9 @@ async function run(a) {
         onUsage: (u) => noteUsage(a.id, u),
         onText: () => setActivity(a, 'writing'),
         onThink: () => setActivity(a, 'thinking'),
-        inbox: () => { const m = a.inbox.splice(0).map((x) => x.text); for (const c of m) a.messages.push({ role: 'user', content: c }); return m; },
-        callTool: (name, args, signal) => call(a.id, name, args, signal),
-        onRetry: () => setActivity(a, 'retrying'),
+        inbox: () => { const m = take(a.id); for (const c of m) a.messages.push({ role: 'user', content: c }); return m; },
+        callTool: (name, args, signal, ctx) => call(a.id, name, args, signal, ctx), parallel: looksOnly,
+        onRetry: () => setActivity(a, 'retrying'), onSumUp: () => setActivity(a, 'summing up'),
         onHistory: (h) => { history = h; },
       });
     } catch (e) {
@@ -1072,6 +1188,18 @@ async function run(a) {
       mail(a.id, 'Still running after ' + Math.round(WAIT_MAX / 60) + ' minutes: ' + open.map((x) => x.id + ' ' + label(x) + ' (' + (x.activity || x.status) + ')').join(', ') +
         '. Check on them, steer them, or finish without them and say so in your report.');
     }
+    // Plugin hooks on SubagentStop: one that is not satisfied sends the agent back to work, twice at most (and is told on the second run that it already did).
+    if (!urgent(a.inbox) && (a.hookStops || 0) < 2 && hooks.has('SubagentStop')) {
+      const verdict = await hooks.subagentStop(a, a.report, (a.hookStops || 0) > 0, { root: harness.root(), signal: a.abort && a.abort.signal, session: 'zenith-' + a.id });
+      if (a.status !== 'working') return;
+      if (verdict.block) { a.hookStops = (a.hookStops || 0) + 1; mail(a.id, require('./harness/prompts.cjs').hookStop(verdict.block)); }
+    }
+    // ... and TeammateIdle: the same moment, for the plugins that think of the team as teammates (an agent that is about to go idle)
+    if (!urgent(a.inbox) && (a.idleStops || 0) < 2 && hooks.has('TeammateIdle')) {
+      const verdict = await hooks.teammateIdle(a, { root: harness.root(), signal: a.abort && a.abort.signal, session: 'zenith-' + a.id });
+      if (a.status !== 'working') return;
+      if (verdict.block) { a.idleStops = (a.idleStops || 0) + 1; mail(a.id, require('./harness/prompts.cjs').hookStop(verdict.block)); }
+    }
     if (!urgent(a.inbox)) { const note = openItemsNote(a) || unansweredNote(a); if (note) mail(a.id, note); }
     if (urgent(a.inbox)) { setActivity(a, 'thinking'); continue; }
     a.inbox.length = 0;                             // notes that came after the last step; catchUp() covers them on a resume
@@ -1088,7 +1216,7 @@ function resume(a) {
   }
   const news = catchUp(a);
   if (news) a.inbox.unshift({ text: news, fyi: true });
-  a.error = ''; a.nags = 0; a.talkNags = 0;
+  a.error = ''; a.nags = 0; a.talkNags = 0; a.hookStops = 0; a.idleStops = 0;
   todoRev++; invalidateChecks(a);
   if (harness.brainOn()) { try { tasks.resumed(a.id); } catch (e) { /* a record only */ } }
   run(a);
@@ -1188,16 +1316,33 @@ async function draft(caller, args, taken) {
   };
 }
 
+// What belongs to an agent's running rather than to its briefing: a new agent starts with these, and so does one that is brought back after a restart.
+const blankAgent = () => ({
+  status: 'queued', activity: '', messages: [], inbox: [], report: '', error: '',
+  createdAt: Date.now(), runAt: 0, endedAt: 0, abort: null, wSeq: 0, nags: 0, talkNags: 0, reported: false, blocked: false, published: false,
+  calls: 0, looks: 0, timeNoted: false, failovers: 0, reopens: 0, waitingFor: '', cli: {}, seen: new Set(), stale: new Set(), known: new Set(), awaiting: new Set(), reopenedBy: '', bpSeen: 0, boardSeen: 0,
+  in: 0, out: 0, requests: 0, checks: 0, _checks: -1, _todoCache: null, _promptCache: null, sigs: new Map(), loops: 0, priority: 0,
+  inherit: null,                                       // a fork: the conversation of its parent, which its own starts from
+});
+
+// The conversation of an agent as a fork gets it: without the system prompt (the fork has its own), without the round in which the fork was asked for (its calls have no results
+// yet, and a call without a result is not a valid history), and as a copy, because the parent goes on writing to its own.
+function inheritable(msgs) {
+  let list = (Array.isArray(msgs) ? msgs : []).filter((m) => m && typeof m === 'object' && m.role !== 'system');
+  for (let i = list.length - 1; i >= 0; i--) {
+    const m = list[i];
+    if (m.role !== 'assistant' || !Array.isArray(m.tool_calls) || !m.tool_calls.length) continue;
+    const answered = new Set(list.slice(i + 1).filter((x) => x.role === 'tool').map((x) => x.tool_call_id));
+    if (!m.tool_calls.every((c) => answered.has(c.id))) list = list.slice(0, i);
+    break;
+  }
+  try { return JSON.parse(JSON.stringify(list)); } catch (e) { return []; }
+}
+
 function create(spec, needs) {
   const parent = spec.parent === 'main' ? null : agents.get(spec.parent);
   const id = parent ? parent.id + '.w' + (parent.wSeq = (parent.wSeq || 0) + 1) : 'm' + (++mSeq);
-  const a = {
-    id, uid: crypto.randomUUID(), ...spec, needs, model: null, effort: spec.want.effort, level: spec.want.level,
-    status: 'queued', activity: '', messages: [], inbox: [], report: '', error: '',
-    createdAt: Date.now(), runAt: 0, endedAt: 0, abort: null, wSeq: 0, nags: 0, talkNags: 0, reported: false, blocked: false, published: false,
-    calls: 0, looks: 0, timeNoted: false, failovers: 0, reopens: 0, waitingFor: '', cli: {}, seen: new Set(), stale: new Set(), known: new Set(), awaiting: new Set(), reopenedBy: '', bpSeen: 0, boardSeen: 0,
-    in: 0, out: 0, requests: 0, checks: 0, _checks: -1, _todoCache: null, _promptCache: null, sigs: new Map(), loops: 0, priority: 0,
-  };
+  const a = { ...blankAgent(), id, uid: crypto.randomUUID(), ...spec, needs, model: null, effort: spec.want.effort, level: spec.want.level };
   agents.set(id, a);
   if (parent) invalidateChecks(parent);
   return a;
@@ -1313,7 +1458,7 @@ function laneNote(caller) {
 }
 
 const TOOLS = {
-  async spawn(caller, args) {
+  async spawn(caller, args, signal, ctx, inherit) {
     if (agents.size >= MAX_AGENTS) return { error: 'The team is full (' + MAX_AGENTS + ' agents in this chat). Reuse a finished one with subagent_message.' };
     if (pendingChildren(caller).length >= MAX_PENDING) return { error: 'You already have ' + MAX_PENDING + ' at work or queued. Wait for some to finish first.' };
     const d = await draft(caller, args, null);
@@ -1328,7 +1473,8 @@ const TOOLS = {
     const alone = !pendingChildren(caller).length;       // nothing of this caller's is running next to the new one
     p.singles = alone ? p.singles + 1 : 0;
     const a = create(d.spec, needs);
-    runlog.log('agent.create', { id: a.id, name: a.name, by: caller, preset: a.preset || undefined, needs: needs.length ? needs : undefined });
+    if (inherit) a.inherit = inherit;
+    runlog.log('agent.create', { id: a.id, name: a.name, by: caller, preset: a.preset || undefined, needs: needs.length ? needs : undefined, fork: inherit ? inherit.length : undefined });
     // Brain mode: the manager's list gets the worker's line (or hands it the items it named), so the list is true from the start.
     let listed = null;
     if (harness.brainOn()) {
@@ -1345,6 +1491,14 @@ const TOOLS = {
     else if (alone && p.singles >= 2) out.note = 'Nothing else of yours was running when this one started, so it runs beside nothing. If other pieces can start without its result, start them now in this step (one spawn per piece; needs: [...] for one that has to wait for another).';
     if (d.spec.beside && d.rawNeeds.length) out.note = (out.note ? out.note + ' ' : '') + besideText([d.spec.name]);
     return out;
+  },
+
+  // A fork: an agent that starts from the conversation of the one that asks (everything said and done so far), then does the task it is given. It has its own role and tools like any
+  // other, and a model that does not keep its conversation here (a CLI holds its own) cannot hand one on.
+  async fork(caller, args, signal, ctx) {
+    const history = inheritable(ctx && typeof ctx.history === 'function' ? ctx.history() : null);
+    if (!history.length) return { error: 'Nothing to hand on: this model keeps its conversation in its own program, or it has none yet. Start the agent with subagent_spawn and a full task instead.' };
+    return TOOLS.spawn(caller, args, signal, ctx, history);
   },
 
   message(caller, args) {
@@ -1888,8 +2042,48 @@ function argsSig(v, budget = 500) {
   return (out + '}').slice(0, budget);
 }
 
+// The steps a call ticks off as completed that were not before: todo_write with items now "completed", brain_task "done" with the ids it names.
+function stepsCompletedBy(caller, name, args) {
+  if (name === 'todo_write' && Array.isArray(args.todos)) {
+    const before = new Set(harness.todosOf(caller).filter((t) => t.status === 'completed').map((t) => String(t.content).trim()));
+    return args.todos.filter((t) => t && t.status === 'completed' && typeof t.content === 'string' && t.content.trim() && !before.has(t.content.trim()))
+      .slice(0, 20).map((t, i) => ({ id: 'todo-' + (i + 1), subject: t.content.trim().slice(0, 200), detail: '' }));
+  }
+  if (name === 'brain_task' && args.action === 'done') {
+    const result = typeof args.result === 'string' ? args.result : '';
+    return lines(args.ids).slice(0, 20).map((id) => ({ id, subject: id + (result ? ': ' + oneLine(result, 120) : ''), detail: result }));
+  }
+  return [];
+}
+
+// What a call writes, if anything: the file tools (a patch may touch several files), and a download into the workspace.
+const writesOf = (name, args) => (name === 'write' || name === 'edit' ? [{ path: args.path }] : name === 'web_fetch' ? [{ path: args.save_as }] : name === 'apply_patch' ? patchFiles(args.patch) : [])
+  .filter((w) => typeof w.path === 'string' && w.path);
+// The first write of a call that something holds back (a file of a teammate, a shared file, a lead writing what a worker should): its answer, or null.
+async function heldWrite(caller, name, args, writes) {
+  for (const w of writes) {
+    // One agent doing the whole job owns every file: no teammate holds it, and building is its job.
+    const held = mainOpts.solo ? null : (sharedCheck(caller, w.path) || ownershipCheck(caller, w.path)
+      || (caller === 'main' && (name === 'write' || w.content !== undefined) ? await leadWriteCheck(name === 'write' ? args : { path: w.path, content: w.content }) : null));
+    if (held) return held;
+  }
+  return null;
+}
+
+// The question of a plugin hook that is a prompt or an agent (hooks.cjs): the model of the lead answers, with the read-only tools when it is an agent. No turn, no model: no answer.
+hooks.setAsk(async (text, { tools, signal }) => {
+  if (!mainModel) return '';
+  const P = require('./harness/prompts.cjs');
+  const defs = tools ? harness.defsFor('main', { plan: true }) : null;
+  const names = new Set((defs || []).map((d) => d.name));
+  return engine.turn({
+    model: mainModel, sys: tools ? P.HOOK_AGENT : P.HOOK_PROMPT, messages: [{ role: 'user', content: text }], caller: 'hook', session: 'hook-' + Date.now().toString(36), signal, tools: defs, priority: 900,
+    callTool: (toolName, toolArgs, sig) => (names.has(toolName) ? harness.call('hook', toolName, toolArgs, sig) : { error: 'The tool ' + toolName + ' is not available here.' }),
+  });
+});
+
 // Every tool call of every agent lands here: the team tools run in the swarm, the rest in the harness.
-async function call(caller, name, args, signal) {
+async function call(caller, name, args, signal, ctx) {
   // A model that looks at a picture for another one (vision.cjs describe) may use view_image and nothing else.
   if (isDescriber(caller)) return name === 'view_image' ? harness.call(caller, name, args, signal) : { error: 'The tool ' + name + ' is not available here.' };
   const role = roleOf(caller);
@@ -1904,34 +2098,63 @@ async function call(caller, name, args, signal) {
   if (a && ++a.calls > HARD_CALLS) return { error: 'Step budget exhausted. Stop calling tools and write your final report now (done, remaining, changed files).' };
   if (!signal) signal = caller === 'main' ? mainSignal : a && a.abort && a.abort.signal;
   let result;
+  const hookNotes = [];                      // what plugin hooks told the agent about this call
   const began = Date.now();
   const m = /^subagent_(\w+)$/.exec(name);
   if (m) {
     const fn = Object.prototype.hasOwnProperty.call(TOOLS, m[1]) ? TOOLS[m[1]] : null;
     if (!fn) return { error: 'Unknown subagent tool.' };
-    try { result = await fn(caller, args, signal); } catch (e) { result = { error: (e && e.message) || 'The tool failed.' }; }
+    try { result = await fn(caller, args, signal, ctx || {}); } catch (e) { result = { error: (e && e.message) || 'The tool failed.' }; }
   } else if (Object.prototype.hasOwnProperty.call(TEAM_TOOLS, name)) {
     try { result = await TEAM_TOOLS[name](caller, args, signal); } catch (e) { result = { error: (e && e.message) || 'The tool failed.' }; }
   } else {
-    // What this call writes, if anything: the file tools, and a download into the workspace.
-    const target = name === 'write' || name === 'edit' ? args.path : name === 'web_fetch' && typeof args.save_as === 'string' ? args.save_as : null;
-    if (target) {
-      // One agent doing the whole job owns every file: no teammate holds it, and building is its job.
-      const held = mainOpts.solo ? null : (sharedCheck(caller, target) || ownershipCheck(caller, target) || (caller === 'main' && name === 'write' ? await leadWriteCheck(args) : null));
-      if (held) return held;
+    let writes = writesOf(name, args);
+    // Who holds what: a refused write is the answer to the call. (Again for a call that a hook rewrote.)
+    let held = await heldWrite(caller, name, args, writes);
+    if (held) return held;
+    // Commands that plugins run before a tool (and after it, below): one may refuse the call, with a reason that the agent reads, or change it.
+    const hooked = hooks.any();
+    if (hooked) {
+      const before = await hooks.pre(caller, name, args, { root: harness.root(), signal, session: 'zenith-' + caller });
+      if (before.deny) return { error: 'A plugin hook stopped this call: ' + before.deny };
+      if (before.context) hookNotes.push('Note from a plugin hook: ' + before.context);
+      if (before.args) {
+        args = before.args;
+        writes = writesOf(name, args);
+        held = await heldWrite(caller, name, args, writes);
+        if (held) return held;
+      }
+      // A step that is ticked off as completed: the hooks may refuse it, and then the list stays as it was.
+      if (hooks.has('TaskCompleted')) {
+        for (const t of stepsCompletedBy(caller, name, args)) {
+          const verdict = await hooks.taskCompleted(a || { id: 'main', name: 'the lead' }, t, { root: harness.root(), signal, session: 'zenith-' + caller });
+          if (verdict.block) return { error: 'A plugin hook does not accept "' + t.subject + '" as completed yet: ' + verdict.block.replace(/[s.!?]+$/, '') + '. Do what it asks, then tick it off again.' };
+          if (verdict.context) hookNotes.push('Note from a plugin hook: ' + verdict.context);
+        }
+      }
     }
     const what = harness.describe(name, args);
     if (what) { if (caller === 'main') step('main', what); else setActivity(a, what); }
     result = await harness.call(caller, name, args, signal);
     const ok = !(result && typeof result === 'object' && result.error);
+    if (!ok && hooked) {
+      const failed = await hooks.failure(caller, name, args, result.error, { root: harness.root(), signal, session: 'zenith-' + caller });
+      if (failed.context) hookNotes.push('Note from a plugin hook: ' + failed.context);
+    }
+    if (ok && hooked) {
+      const after = await hooks.post(caller, name, args, result, { root: harness.root(), signal, session: 'zenith-' + caller });
+      if (after.output !== undefined) result = after.output;         // a hook replaced what the MCP server returned
+      if (after.feedback) hookNotes.push('A plugin hook has this to say about what you just did: ' + after.feedback);
+      if (after.context) hookNotes.push('Note from a plugin hook: ' + after.context);
+    }
     if (ok && name === 'read') noteRead(caller, args.path);
-    if (ok && target) noteWrite(caller, target);
+    if (ok) for (const w of writes) noteWrite(caller, w.path);
     if (ok && name === 'skill_save') skillRev++;
     if (ok && (name === 'todo_write' || name === 'brain_task' || name === 'brain_task_plan')) todoRev++;
   }
   // One line per tool call in the run log: who spent how long on what.
   runlog.log('tool', { by: caller, name, ms: Date.now() - began, path: typeof args.path === 'string' ? shown(args.path).slice(0, 200) : undefined, failed: result && typeof result === 'object' && result.error ? oneLine(result.error, 160) : undefined });
-  const extra = [];
+  const extra = [...hookNotes];
   const ok = !(result && typeof result === 'object' && result.error);
   if (ok && a && CHECK_TOOLS.has(name)) { a.checks++; invalidateChecks(a); }
   // Repeating the identical call is the commonest way an agent burns its minutes: the same file, the
@@ -1965,9 +2188,15 @@ function stateNote() {
 
 module.exports = {
   call,
+  parallel: looksOnly,
   loadOf,
   toolsOf,
   stateNote,
+  teamSnapshot,
+  exportAgents,
+  exportTeam,
+  restoreAgents,
+  teamSignature,
   begin(model, sink, opts, signal, request) {
     mainModel = model; mainSink = sink || null; mainOpts = opts || {}; mainSignal = signal || null;
     mainRequest = typeof request === 'string' ? request.trim().slice(0, 8000) : '';
@@ -1986,6 +2215,7 @@ module.exports = {
   hasMail: () => urgent(mainInbox),
   takeInbox: () => take('main'),
   noteFromUser,
+  noteToAgent,
   dropNotes,
   hasNote: () => mainInbox.some((m) => m.user),
   progressNote,
@@ -2009,7 +2239,8 @@ module.exports = {
     clearTimeout(announceT); announceT = 0;
     todoRev++; toolsCache.clear();
     lead.held = false;
-    usage.main.in = 0; usage.main.out = 0; usage.main.requests = 0;
+    stepLog.length = 0;
+    usage.main.in = 0; usage.main.out = 0; usage.main.requests = 0; usage.main.exact = 0; usage.main.cached = 0; usage.main.exactIn = 0;
     decisionCalls.main = 0;
     lastSettleAt = 0;
     sched.reset();

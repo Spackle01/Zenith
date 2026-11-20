@@ -2,7 +2,8 @@
 
 // Zenith's harness: the working environment every agent gets. Each group of tools is its own module with
 // the same shape ({ defs, call }), so a new group plugs in here without touching the others.
-//   files     read, write, edit, list, glob, grep        (fs-tools; the workspace, and any path the user asks for: Ask access asks first; read before overwrite/edit)
+//   files     read, write, edit, apply_patch, list, glob, grep   (fs-tools; the workspace, and any path the user asks for: Ask access asks first; read before overwrite/edit;
+//                                                         apply_patch changes several files in one call, patch.cjs)
 //   shell     shell, job_output, job_kill                (shell-tools; PowerShell/bash, in the workspace or another folder; long runs become jobs)
 //   view      page_check, page_audit                     (view-tools; opens a page like the user will and reports what happens;
 //                                                         the audit measures every view for visual defects in one call)
@@ -22,6 +23,8 @@ const { app } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const agentsMd = require('../agents-md.cjs');
+const changes = require('../changes.cjs');
 const { createFsTools } = require('./fs-tools.cjs');
 const { createShellTools } = require('./shell-tools.cjs');
 const { createViewTools } = require('./view-tools.cjs');
@@ -54,7 +57,7 @@ const askUser = async (agent, info) => {
   if (!state.approver) return false;
   try { return Boolean(await state.approver({ agent, ...info })); } catch (e) { return false; }
 };
-const files = createFsTools({ getRoot: () => state.root, extraReadRoots: () => [spillDir()], approveOutside: askUser });
+const files = createFsTools({ getRoot: () => state.root, extraReadRoots: () => [spillDir()], approveOutside: askUser, beforeWrite: changes.beforeWrite });
 const shell = createShellTools({ getRoot: () => state.root, spillDir, approve: askUser });
 
 const view = createViewTools({ getRoot: () => state.root, spillDir });
@@ -149,6 +152,7 @@ function describe(name, args) {
     case 'read': return 'Read ' + rel(a.path);
     case 'write': return 'Wrote ' + rel(a.path);
     case 'edit': return 'Edited ' + rel(a.path);
+    case 'apply_patch': { const n = (String(a.patch || '').match(/^\*\*\* (?:Add|Update|Delete) File: /gm) || []).length; return 'Patched ' + (n === 1 ? '1 file' : (n || 'some') + ' files'); }
     case 'list': return 'Listed ' + rel(a.path || '.');
     case 'glob': return 'Searched files ' + cut(a.pattern, 40);
     case 'grep': return 'Searched for ' + cut(a.pattern, 40);
@@ -305,17 +309,9 @@ function environment() {
   return lines.join('\n');
 }
 
-// Project notes the user keeps in the workspace (AGENTS.md or ZENITH.md), read fresh for each turn.
-function projectNotes() {
-  if (!state.root) return '';
-  for (const n of ['ZENITH.md', 'AGENTS.md']) {
-    try {
-      const t = fs.readFileSync(path.join(state.root, n), 'utf8').trim();
-      if (t) return 'Project notes (' + n + ' in the workspace):\n' + t.slice(0, 12000);
-    } catch (e) {}
-  }
-  return '';
-}
+// The notes the user keeps for agents (AGENTS.md or ZENITH.md): global, then the workspace's, read fresh for each turn. The ones in
+// folders below the workspace come with the first file an agent touches there (fs-tools.cjs, agents-md.cjs).
+const projectNotes = () => agentsMd.projectNotes(state.root);
 
 module.exports = {
   defsFor, call, describe, environment, projectNotes,
