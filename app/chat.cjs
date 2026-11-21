@@ -57,13 +57,23 @@ const BRAIN_CHECKPOINT_WORK = 4;   // tool calls in a turn before "wrote nothing
 function systemPrompt(opts, team) {
   // The user's standing instructions come first: they are read before anything else.
   const parts = [P.standing(userInstructions.get())].filter(Boolean);
-  const mine = opts.brain && !opts.plan ? P.brainTodo : (s) => s;
-  if (!opts.plan) parts.push(opts.solo ? mine(P.SOLO.replace(/\{\{model\}\}/g, opts.soloModel || 'the selected')) : [P.TEAM, libraryText(opts.brain), team].filter(Boolean).join('\n\n'));
-  parts.push(P.BASE, mine(P.WORK));
-  if (opts.brain) parts.push(harness.brainPrompt({ full: Boolean(opts.solo), role: 'main', solo: opts.solo && !opts.plan }));
-  if (!opts.plan && decision.available()) parts.push(P.DECISION);
-  if (!opts.plan) parts.push(P.PLUGINS);
-  if (opts.plan) parts.push(opts.report ? P.REPORT_RUN : P.PLAN);
+  if (opts.plan) {
+    parts.push(opts.report ? P.REPORT_RUN : P.PLAN, 'Read project instructions and the relevant files before drawing conclusions. Use skill_get to discover and read relevant skills. Check important assumptions against what you can inspect.');
+  } else {
+    if (opts.solo) {
+      parts.push(P.SOLO.replace(/\{\{model\}\}/g, () => opts.soloModel || 'the selected'));
+      const skills = library.skillList(null, { brain: false });
+      if (skills) parts.push('Skills available through skill_get (id: when to use it). Read the relevant ones rather than loading the whole library:\n' + skills);
+    } else {
+      parts.push(P.TEAM, libraryText(opts.brain));
+      if (team) parts.push(team);
+    }
+    parts.push(opts.brain ? P.brainTodo(P.WORK) : P.WORK, P.PLUGINS);
+    if (opts.decision) parts.push(P.DECISION);
+    if (opts.grant) parts.push(P.DECISION_GRANT);
+  }
+  parts.push(P.BASE);
+  if (opts.brain) parts.push(harness.brainPrompt({ full: opts.solo && !opts.plan, role: 'main', solo: opts.solo, plan: opts.plan }));
   if (opts.goal) parts.push(P.GOAL);
   parts.push(harness.environment());
   const notes = harness.projectNotes();
@@ -215,7 +225,10 @@ function denyAll() {
 function onHarnessEvent(ev) {
   const job = mainJob;
   if (!job) return;
-  if (ev.type === 'todo' && ev.agent === 'main') job.emit('todo', null, { todos: ev.todos });
+  if (ev.type === 'todo' && ev.agent === 'main') {
+    job.todos = ev.todos;
+    job.emit('todo', null, { todos: ev.todos });
+  }
   else if (ev.type === 'present' && Array.isArray(ev.files) && ev.files.length) job.emit('present', null, { files: ev.files });
   else if (ev.type === 'goal') job.goalState = { status: ev.status, summary: ev.summary };
 }
@@ -233,6 +246,7 @@ function send(contents, req) {
   }
   const job = {
     abort: new AbortController(), cancelled: false, goalState: null,
+    solo: req && req.work === 'agent', todos: [],
     notes: new Map(),      // note id -> whether the lead has been given it (notes the user wrote while it worked, see note())
     emit: (type, text, extra) => { if (!finished && !contents.isDestroyed()) contents.send('chat:event', { id, type, text, ...(extra || {}) }); },
   };
@@ -244,7 +258,7 @@ function send(contents, req) {
     job.emit(type, msg);
     if (job.changes) { changes.end(job.changes); job.changes = null; }
     clearInterval(job.saver);
-    if (job.session) rememberTeam(job.session);
+    if (job.session && !job.solo) rememberTeam(job.session);
     finished = true; jobs.delete(id); swarm.end();
     if (mainJob === job) mainJob = null;
     // No turn is left to answer a command that waits for Allow: its prompt goes away with the window's turn.
@@ -262,12 +276,20 @@ function send(contents, req) {
   setImmediate(() => (async () => {
     if (!model || !messages.length || messages[messages.length - 1].role !== 'user') return job.fail('Nothing to send.');
     await plugins.ready();        // the plugins' tools and instructions are part of the turn; they start while the window opens
-    harness.setRoot(rootOf());
+    if (job.cancelled) return job.end();
+    const goal = req.goal && typeof req.goal.objective === 'string' && req.goal.objective.trim()
+      ? { objective: req.goal.objective.trim().slice(0, 4000), max: Math.min(GOAL_MAX, Math.max(1, Number(req.goal.max) || GOAL_ROUNDS)) }
+      : null;
     // Brain mode travels with the message: it decides the tools and instructions of this turn. A turn that
     // works (not one that only plans) always has a brain to work in: Zenith makes, colours and seeds it itself.
-    const planning = (req.mode === 'plan' || req.mode === 'report') && !(req.goal && typeof req.goal.objective === 'string' && req.goal.objective.trim());
+    const planning = (req.mode === 'plan' || req.mode === 'report') && !goal;
+    job.plan = planning;
+    const solo = job.solo;
+    if (solo && !planning && !req.automation && swarm.runningChildren('main').length) swarm.stopAll('Agent mode was selected');
+    const root = rootOf();
+    harness.setRoot(root);
     // What the turn changes in the workspace is listed under its answer (changes.cjs); a plan only reads.
-    if (!planning && rootOf()) job.changes = changes.begin(rootOf());
+    if (!planning && root) job.changes = changes.begin(root);
     if (req.brain === true && !planning) {
       try {
         const ready = brainStart.ensure();
@@ -277,12 +299,8 @@ function send(contents, req) {
     harness.setBrain(req.brain === true);
     if (req.access === 'ask' || req.access === 'turbo') setAccess(req.access);
     if (req.retries !== undefined) engine.setRetry(req.retries, req.retryWait);        // Settings > General: how often a provider error is tried again
-    const goal = req.goal && typeof req.goal.objective === 'string' && req.goal.objective.trim()
-      ? { objective: req.goal.objective.trim().slice(0, 4000), max: Math.min(GOAL_MAX, Math.max(1, Number(req.goal.max) || GOAL_ROUNDS)) }
-      : null;
-    const solo = req.work === 'agent';
     const wantsDecision = decision.available();
-    const opts = { plan: (req.mode === 'plan' || req.mode === 'report') && !goal, report: req.mode === 'report', goal: Boolean(goal), solo, soloModel: model.name || model.id, decision: wantsDecision, grant: wantsDecision && !solo, brain: req.brain === true };
+    const opts = { plan: planning, report: req.mode === 'report', goal: Boolean(goal), solo, soloModel: model.name || model.id, decision: wantsDecision && !planning, grant: wantsDecision && !solo && !planning, brain: req.brain === true };
     const session = typeof req.session === 'string' && /^[\w-]{1,64}$/.test(req.session) ? req.session : id;
     job.session = session;
     if (!solo) { job.saver = setInterval(() => rememberTeam(session), 5000); job.saver.unref(); }
@@ -290,8 +308,14 @@ function send(contents, req) {
     const team = opts.plan || solo ? '' : catalog.rosterText(await catalog.roster(), model, swarm.loadOf);
     const effort = await effortsFor(model, EFFORT_OF[req.effort] || 'high');
     if (job.cancelled) return job.end();
+    const latest = messages[messages.length - 1].content;
+    const files = attachments.resolve(root, messages[messages.length - 1].attachments);
+    const attached = attachments.note(files);
+    // Prompt hooks use the model and scoped tools of this turn, including on the first message.
+    swarm.begin(model, (text) => job.emit('step', text), opts, job.abort.signal, goal ? goal.objective : latest + attached);
+    mainJob = job;
     const sys = systemPrompt(opts, team);
-    const defs = harness.defsFor('main', opts);
+    const defs = swarm.toolsOf('main');
     // Plugin hooks on the message (UserPromptSubmit): one may refuse it, or add to what the lead is told with it.
     // (the conversation as a file for the hooks that read it: what was said before, and for Stop the answer of this turn as well)
     const said = (answer) => [...messages.filter((m) => typeof m.content === 'string').map((m) => ({ role: m.role, text: m.content })), ...(answer ? [{ role: 'assistant', text: answer }] : [])];
@@ -306,11 +330,6 @@ function send(contents, req) {
       if (gate.block) return job.fail('A plugin hook refused this message: ' + gate.block);
       hookContext = gate.context;
     }
-    mainJob = job;
-    const latest = messages[messages.length - 1].content;
-    const files = attachments.resolve(rootOf(), messages[messages.length - 1].attachments);
-    const attached = attachments.note(files);          // what came with the message, named for every agent that reads the request
-    swarm.begin(model, (text) => job.emit('step', text), opts, job.abort.signal, goal ? goal.objective : latest + attached);
 
     // What is new for the main agent in this turn; everything before it comes from its memory when it has one.
     const { mem, continued } = recall(session, model, messages);
@@ -321,10 +340,13 @@ function send(contents, req) {
     const interrupted = continued ? mem.broken : '';
     const gap = continued && (Boolean(interrupted) || !remembered);
     mem.broken = '';
-    const state = (!continued || gap) && !solo ? swarm.stateNote() : '';
+    const mode = JSON.stringify([root, solo, opts.plan, opts.report, opts.brain, opts.goal, opts.decision]);
+    const modeChanged = continued && mode !== mem.mode;
+    mem.mode = mode;
+    const state = (!continued || gap || modeChanged) && !solo && !opts.plan ? swarm.stateNote() : '';
     if (state) input += '\n\n' + state;
     // A conversation whose program was closed since its team worked: the lead hears how the team stood (once).
-    if ((!continued || gap) && !solo && !state) {
+    if ((!continued || gap || modeChanged) && !solo && !opts.plan && !state) {
       const saved = teamSave.take(session);
       if (saved.text) input += '\n\n' + (swarm.restoreAgents(saved.agents, saved.team) ? P.teamBack(saved.text) : P.teamLost(saved.text));
     }
@@ -334,23 +356,24 @@ function send(contents, req) {
       if (began.context) input += '\n\nFrom a plugin hook, at the start of the conversation:\n' + began.context;
     }
     if (gap) {
-      const meanwhile = solo ? '' : swarm.reportsMessage(swarm.childrenOf('main'));
-      input += '\n\n' + P.resumed(interrupted, remembered) + (meanwhile ? '\n\n' + meanwhile : '');
+      const meanwhile = solo || opts.plan ? '' : swarm.reportsMessage(swarm.childrenOf('main'));
+      input += '\n\n' + P.resumed(interrupted, remembered, solo || opts.plan) + (meanwhile ? '\n\n' + meanwhile : '');
     }
     if (goal) {
       input += '\n\n' + P.goalRound(goal.objective, 1, goal.max);
       job.emit('goal', null, { state: 'active', round: 1, max: goal.max });
     }
-    const root = rootOf();
     const userContent = await messageWithPictures(job, model, files, input, latest);
     if (job.cancelled) return job.end();
     let msgs = [...(continued && mem.history ? mem.history : messages.slice(0, -1).map((m) => asModelMessage(m, root))), { role: 'user', content: userContent }];
-    let resumeInput = continued ? input : '';
+    // Windows CLI shims and some resumed clients keep the initial prompt. Send the current instructions once when their mode changes.
+    let resumeInput = !continued ? '' : modeChanged && mem.cli.ref
+      ? 'Zenith changed the work configuration. These instructions apply from this turn onward:\n\n' + sys + '\n\nLatest user message:\n' + input
+      : input;
     mem.last = hash(latest);
     let out = '';
     try {
       for (let round = 1; ; round++) {
-        let roundText = '';
         for (let k = 0; ; k++) {
           let fresh = true, hist = null;
           const text = await engine.turn({
@@ -364,12 +387,17 @@ function send(contents, req) {
             inbox: () => swarm.takeInbox(),
             onHistory: (h) => { hist = h; },
           });
-          if (text) { out += (out ? '\n\n' : '') + text; roundText += (roundText ? '\n\n' : '') + text; }
-          msgs = hist || [...msgs, { role: 'assistant', content: text || '(waiting for subagents)' }];
+          if (text) out += (out ? '\n\n' : '') + text;
+          msgs = hist || [...msgs, { role: 'assistant', content: text || '(no answer yet)' }];
           remember(mem, hist);
           // One agent works alone: its engine turn already ran the whole tool loop. A note the user wrote at the end of it is still
           // to be answered, so the turn goes on once with it.
-          if (solo && !swarm.hasNote()) break;
+          if (solo || opts.plan) {
+            if (job.cancelled || job.goalState || !swarm.hasNote() || k >= AUTO_CONTINUE) break;
+            resumeInput = swarm.takeInbox().join('\n\n');
+            msgs = [...msgs, { role: 'user', content: resumeInput }];
+            continue;
+          }
           // Subagents still running: wait for them (or for a message from one) and continue with what came in.
           const pending = swarm.runningChildren('main');
           if (!(pending.length || swarm.hasMail()) || k >= AUTO_CONTINUE || job.goalState) break;
@@ -414,16 +442,20 @@ function send(contents, req) {
         if (hist) { msgs = hist; remember(mem, hist); }
         if (show && text) out += (out ? '\n\n' : '') + text;
       };
+      if (solo && !opts.plan && !opts.brain && !goal && !job.cancelled) {
+        const left = job.todos.filter((t) => t.status !== 'completed');
+        if (left.length) await followUp(P.todoOpen(left), 'Reviewing open checklist items', true);
+      }
       // Brain mode: a turn that did real work and wrote nothing down gets one more step to keep what it learned.
       if (opts.brain && !opts.plan && !job.cancelled) {
         const stats = harness.brainStats();
         const nudges = [];
         if (stats.work >= BRAIN_CHECKPOINT_WORK && stats.wrote === 0) nudges.push(P.BRAIN_CHECKPOINT);
         // The job's list in the brain must not end the turn with open items nobody is working on.
-        const left = swarm.runningChildren('main').length ? [] : brainTasks.openFor('main');
+        const left = !solo && swarm.runningChildren('main').length ? [] : brainTasks.openFor('main');
         if (left.length) nudges.push(P.brainOpen(left));
         // Questions the team put to the lead in a thread are answered there, not left for good.
-        const asked = swarm.runningChildren('main').length ? [] : swarm.leadQuestions();
+        const asked = solo || swarm.runningChildren('main').length ? [] : swarm.leadQuestions();
         if (asked.length) nudges.push(P.talkOpen(asked));
         if (nudges.length) {
           await followUp(nudges.join('\n\n'), nudges.length > 1 || left.length ? 'Closing the task list' : asked.length && !stats.work ? 'Answering the team' : 'Writing to the brain', false);
@@ -514,7 +546,8 @@ function note(id, text, noteId) {
   const body = typeof text === 'string' ? text : '';
   const read = () => { job.notes.set(nid, true); job.emit('note', null, { note: nid, read: true }); };
   // "@Look make it teal" is for that agent of the team; anything else (or a name that is not on the team) is for the lead.
-  const ok = Boolean(swarm.noteToAgent(body, read)) || swarm.noteFromUser(body, read);
+  const independent = job.solo || job.plan;
+  const ok = (!independent && Boolean(swarm.noteToAgent(body, read))) || swarm.noteFromUser(body, read, independent);
   if (!ok) job.notes.delete(nid);
   return ok;
 }

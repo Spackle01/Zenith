@@ -143,3 +143,65 @@ test('empty and plain text stay harmless', () => {
   assert.equal(out(''), '<div class="md"></div>');
   assert.match(out('just words'), /just words/);
 });
+
+// What a model does to its own reply must still read as Markdown (a reply drawn as raw `##` and `**` is the failure).
+test('a reply that is wholly one markdown fence is shown as the document, not as its source', () => {
+  const html = out('```markdown\n# Mindmap\n## Branch\n- **leaf** one\n```');
+  assert.match(html, /<h1 class="md-h md-h1">Mindmap<\/h1>/);
+  assert.match(html, /<h2 class="md-h md-h2">Branch<\/h2>/);
+  assert.match(html, /<b>leaf<\/b> one/);
+  assert.ok(!html.includes('md-code'));
+  // while it streams the fence is not closed yet, and the same holds
+  assert.match(out('```md\n# Mindmap\n## Branch\n- **leaf**'), /<h2 class="md-h md-h2">Branch<\/h2>/);
+  assert.equal(out('```markdown'), '<div class="md"></div>');
+  // a longer outer fence keeps a code block inside it a code block
+  assert.match(out('````markdown\n## Inside\n```js\nlet x = 1;\n```\n````'), /<h2 class="md-h md-h2">Inside<\/h2>[\s\S]*md-code/);
+});
+
+test('a markdown fence inside a longer reply stays a code box, and a note keeps its own fences', () => {
+  const longer = out('Here is the file:\n\n```markdown\n# T\n**b**\n```\n\nDone.');
+  assert.match(longer, /data-lang="markdown"/);
+  assert.ok(!longer.includes('<h1'));
+  assert.match(out('```markdown\n# T\n```\n\nDone.'), /data-lang="markdown"/);
+  const note = md.render('```markdown\n# T\n```', { obsidian: true, wiki: true });
+  assert.match(note, /data-lang="markdown"/);
+  assert.ok(!note.includes('<h1'));
+});
+
+test('a reply written with a literal backslash-n becomes lines; one in a sentence stays', () => {
+  const html = out('Line one\\n\\n## Title\\n\\n**bold** text\\n- a\\n- b');
+  assert.match(html, /<h2 class="md-h md-h2">Title<\/h2>/);
+  assert.match(html, /<li class="md-li">b<\/li>/);
+  assert.ok(!html.includes('\\n'));
+  assert.match(out('Type \\n for a new line.'), /Type \\n for a new line\./);
+  // a text that has real lines is never rewritten
+  assert.match(out('Type \\n and \\n again\nsecond line'), /\\n and \\n again/);
+});
+
+test('a heading indented up to three spaces is a heading; a reply indented as one block is dedented', () => {
+  assert.match(out('   ## Title\n\ntext'), /<h2 class="md-h md-h2">Title<\/h2>/);
+  const block = out('  ## Title\n  **bold** and more\n\n  - one\n  - two');
+  assert.match(block, /<h2 class="md-h md-h2">Title<\/h2>/);
+  assert.match(block, /<b>bold<\/b> and more/);
+  assert.match(block, /<li class="md-li">two<\/li>/);
+  // a mark that is not a heading stays text
+  assert.ok(!out('    ## code-ish\n\ntext').includes('<h2'));
+});
+
+test('bold may hold a star or italic and may wrap onto the next line', () => {
+  assert.match(out('Price: **5 * 3 = 15** done'), /<b>5 \* 3 = 15<\/b>/);
+  assert.match(out('This is **very *important* indeed** really.'), /<b>very <i>important<\/i> indeed<\/b>/);
+  assert.match(out('This is **very\nimportant** really.'), /<b>very<br>important<\/b>/);
+  assert.equal((out('**a** and **b**').match(/<b>/g) || []).length, 2);
+  // two paragraphs never share one bold
+  assert.ok(!/<b>[^<]*<\/p>/.test(out('**open\n\nclose**')));
+});
+
+test('a <br> in a table cell is a line break; other tags stay text', () => {
+  const html = out('| a | b |\n|---|---|\n| x<br>y | z<br/>w |\n');
+  assert.match(html, /<td data-label="a">x<br>y<\/td>/);
+  assert.match(html, /<td data-label="b">z<br>w<\/td>/);
+  const other = out('<details><summary>More</summary></details>');
+  assert.ok(!other.includes('<details'));
+  assert.match(other, /&lt;details&gt;/);
+});

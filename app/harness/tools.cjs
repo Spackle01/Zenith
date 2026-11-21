@@ -176,7 +176,7 @@ function managerProps(required, brief) {
 
 const TEAM_START = () => ({
   name: 'start',
-  description: 'Start the job team in one first-step call: plan and all managers. Zenith runs unblocked managers now and triggers dependent ones with prerequisite results. Managers do not see your chat; each receives its task, plan, team, board and user request.',
+  description: 'Start the job team in one first-step call: plan and all managers. Only for real work with files to build and check; an answer that fits in your reply (a mind map, a table, an explanation) is written in the reply, with no team. Zenith runs unblocked managers now and triggers dependent ones with prerequisite results. Managers do not see your chat; each receives its task, plan, team, board and user request.',
   params: S.obj({
     goal: GOAL,
     success_when: SUCCESS_WHEN,

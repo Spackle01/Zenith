@@ -94,7 +94,7 @@ let mainOpts = {};              // { plan, goal } for the main agent's tool set
 let mainSignal = null;
 let mainRequest = '';           // the user's message that started this turn, passed on word for word
 const mainInbox = [];           // [{ text, fyi }] for the lead
-const lead = { held: false };
+const lead = { held: false, sigs: new Map() };
 // Per caller (the lead is 'main'): how many spawns in a row began with nothing else running, the free items it was last told about,
 // and the one-lane state it was last told about (see laneNote).
 const pace = new Map();         // caller -> { singles, key, told, laneKey, lanes }
@@ -154,9 +154,9 @@ function toolsEntry(caller) {
   const coach = Boolean(isMain ? mainOpts.coach : a && a.coach);
   const dec = Boolean(isMain ? mainOpts.decision : a && a.decision);
   // decision_ask is handed out, not global: the lead and managers decide who gets one (decision_grant).
-  const grant = decision.available() && (role === 'main' || (role === 'manager' && Boolean(a && a.delegate)));
   const plan = Boolean(isMain && mainOpts.plan);
   const solo = Boolean(isMain && mainOpts.solo);
+  const grant = !solo && !plan && decision.available() && (isMain || (role === 'manager' && Boolean(a && a.delegate)));
   const goal = Boolean(isMain && mainOpts.goal);
   const brainOn = Boolean(harness.brainOn());
   const talk = Boolean(talkOn());
@@ -405,7 +405,7 @@ tasks.setHook((ev) => {
 userInstructions.onChange((text) => {
   const note = P.standingChanged(text);
   for (const a of agents.values()) if (isWorking(a)) mail(a.id, note, true);
-  if (mainSink) mail('main', note, true);
+  if (mainSink) mail('main', note, true, null, true);
 });
 /* ---------- the team talks in the brain: the plan as a note, threads, what the user writes by hand ---------- */
 // Brain mode: the blueprint is also a note (Plan/), and every question, answer, proposal, objection and decision between
@@ -630,17 +630,21 @@ function listsFor(made) {
 const boxOf = (who) => (who === 'main' ? mainInbox : (agents.get(who) || {}).inbox || null);
 const urgent = (box) => Boolean(box && box.some((m) => !m.fyi));
 // read: a function that runs when the mail is handed over (the user's notes use it to show "read").
-function mail(who, text, fyi, read) {
+function mail(who, text, fyi, read, allModes) {
   const box = boxOf(who);
   if (!box) return;
-  box.push({ text: String(text).slice(0, MAIL_MAX), fyi: Boolean(fyi), ...(read ? { read, user: true } : {}) });
+  box.push({ text: String(text).slice(0, MAIL_MAX), fyi: Boolean(fyi), allModes, ...(read ? { read, user: true } : {}) });
   if (box.length > 80) { let i = box.findIndex((m) => m.fyi); if (i < 0) i = box.findIndex((m) => !m.user); box.splice(i >= 0 ? i : 0, 1); }
   changed();
 }
 const take = (who) => {
   const box = boxOf(who);
   if (!box) return [];
-  const got = box.splice(0);
+  const got = box.splice(0).filter((m) => {
+    if (who !== 'main' || !(mainOpts.solo || mainOpts.plan) || m.user || m.allModes) return true;
+    box.push(m);    // Keep team mail for the next team turn.
+    return false;
+  });
   for (const m of got) if (m.read) { try { m.read(); } catch (e) { /* a hook of the window must not lose the mail */ } }
   return got.map((m) => m.text);
 };
@@ -648,10 +652,10 @@ const take = (who) => {
 // A message the user wrote while the lead works (chat.note). It is urgent mail like a manager's: a lead that waits for its team
 // is woken by it, a lead on an API model reads it before its next round, a lead on a CLI reads it with its next tool result.
 // read() runs when the lead is given it.
-function noteFromUser(text, read) {
+function noteFromUser(text, read, solo = mainOpts.solo || mainOpts.plan) {
   const body = String(text || '').trim().slice(0, MAIL_MAX - 700);
   if (!body) return false;
-  const pass = mainOpts.solo ? '' : ' If it changes what the team builds, tell the managers with subagent_message.';
+  const pass = solo ? '' : ' If it changes what the team builds, tell the managers with subagent_message.';
   mail('main', 'Message from the user, written while you were working:\n' + body + '\n\nAct on it now: change what you are doing if it asks for that, and answer it in your next reply.' + pass, false, read || (() => {}));
   return true;
 }
@@ -660,6 +664,7 @@ function noteFromUser(text, read) {
 // it starts, one that is done picks its work up again with it (as with subagent_message). The lead is told it was sent, so that it does not
 // work against it. Returns { id, name } or null when the text names no agent of the team (it is then a note for the lead).
 function noteToAgent(text, read) {
+  if (mainOpts.solo || mainOpts.plan) return null;
   const raw = String(text || '').trim();
   if (!raw.startsWith('@')) return null;
   const mine = [...agents.values()].filter((a) => isDescendant(a, 'main'));
@@ -2070,15 +2075,13 @@ async function heldWrite(caller, name, args, writes) {
   return null;
 }
 
-// The question of a plugin hook that is a prompt or an agent (hooks.cjs): the model of the lead answers, with the read-only tools when it is an agent. No turn, no model: no answer.
+// Plugin agent hooks get the same read-only tools through the API and the CLI bridge.
+const hookTools = () => harness.defsFor('main', { plan: true }).filter((def) => def.name !== 'todo_write');
 hooks.setAsk(async (text, { tools, signal }) => {
   if (!mainModel) return '';
-  const P = require('./harness/prompts.cjs');
-  const defs = tools ? harness.defsFor('main', { plan: true }) : null;
-  const names = new Set((defs || []).map((d) => d.name));
   return engine.turn({
-    model: mainModel, sys: tools ? P.HOOK_AGENT : P.HOOK_PROMPT, messages: [{ role: 'user', content: text }], caller: 'hook', session: 'hook-' + Date.now().toString(36), signal, tools: defs, priority: 900,
-    callTool: (toolName, toolArgs, sig) => (names.has(toolName) ? harness.call('hook', toolName, toolArgs, sig) : { error: 'The tool ' + toolName + ' is not available here.' }),
+    model: mainModel, sys: tools ? P.HOOK_AGENT : P.HOOK_PROMPT, messages: [{ role: 'user', content: text }], caller: 'hook', session: 'hook-' + Date.now().toString(36), signal, tools: tools ? hookTools() : null, priority: 900,
+    callTool: (toolName, toolArgs, sig) => (tools ? call('hook', toolName, toolArgs, sig) : { error: 'No tools are available for this hook.' }),
   });
 });
 
@@ -2086,6 +2089,9 @@ hooks.setAsk(async (text, { tools, signal }) => {
 async function call(caller, name, args, signal, ctx) {
   // A model that looks at a picture for another one (vision.cjs describe) may use view_image and nothing else.
   if (isDescriber(caller)) return name === 'view_image' ? harness.call(caller, name, args, signal) : { error: 'The tool ' + name + ' is not available here.' };
+  if (caller === 'hook') return hookTools().some((def) => def.name === name)
+    ? harness.call(caller, name, args, signal || mainSignal)
+    : { error: 'The tool ' + name + ' is not available here.' };
   const role = roleOf(caller);
   if (!role) return { error: 'Unknown agent.' };
   name = String(name || '');
@@ -2127,7 +2133,7 @@ async function call(caller, name, args, signal, ctx) {
       // A step that is ticked off as completed: the hooks may refuse it, and then the list stays as it was.
       if (hooks.has('TaskCompleted')) {
         for (const t of stepsCompletedBy(caller, name, args)) {
-          const verdict = await hooks.taskCompleted(a || { id: 'main', name: 'the lead' }, t, { root: harness.root(), signal, session: 'zenith-' + caller });
+          const verdict = await hooks.taskCompleted(a || { id: 'main', name: mainOpts.solo ? 'the agent' : 'the lead' }, t, { root: harness.root(), signal, session: 'zenith-' + caller });
           if (verdict.block) return { error: 'A plugin hook does not accept "' + t.subject + '" as completed yet: ' + verdict.block.replace(/[s.!?]+$/, '') + '. Do what it asks, then tick it off again.' };
           if (verdict.context) hookNotes.push('Note from a plugin hook: ' + verdict.context);
         }
@@ -2159,20 +2165,21 @@ async function call(caller, name, args, signal, ctx) {
   if (ok && a && CHECK_TOOLS.has(name)) { a.checks++; invalidateChecks(a); }
   // Repeating the identical call is the commonest way an agent burns its minutes: the same file, the
   // same command, the same answer. Zenith says it plainly instead of watching it for ten more steps.
-  if (a) {
+  const sigs = a ? a.sigs : caller === 'main' && mainOpts.solo && !mainOpts.plan && name !== 'job_output' ? lead.sigs : null;
+  if (sigs) {
     const sig = name + ' ' + argsSig(args);
-    const n = (a.sigs.get(sig) || 0) + 1;
-    a.sigs.set(sig, n);
-    if (a.sigs.size > 40) a.sigs.delete(a.sigs.keys().next().value);
+    const n = (sigs.get(sig) || 0) + 1;
+    sigs.set(sig, n);
+    if (sigs.size > 40) sigs.delete(sigs.keys().next().value);
     if (n === 3 || n === 5) {
-      a.loops++;
-      extra.push('Note from Zenith: ' + (n === 3 ? 'third' : 'fifth') + ' time you have made exactly this call (' + name + '). Results will not change; try another approach or finish and report what failed.');
+      if (a) a.loops++;
+      extra.push('Note from Zenith: ' + (n === 3 ? 'third' : 'fifth') + ' time you have made exactly this call (' + name + '). If the result is unchanged, try a different diagnostic or approach before repeating it.');
     }
   }
   return withNotes(caller, a, name, result, extra);
 }
 
-engine.setTools((caller) => (roleOf(caller) ? toolsOf(caller) : isDescriber(caller) ? [imageTool] : []), call);
+engine.setTools((caller) => (roleOf(caller) ? toolsOf(caller) : caller === 'hook' ? hookTools() : isDescriber(caller) ? [imageTool] : []), call);
 
 // For the lead at the start of a turn that does not remember the earlier ones.
 function stateNote() {
@@ -2201,6 +2208,7 @@ module.exports = {
     mainModel = model; mainSink = sink || null; mainOpts = opts || {}; mainSignal = signal || null;
     mainRequest = typeof request === 'string' ? request.trim().slice(0, 8000) : '';
     lead.held = false;
+    lead.sigs.clear();
     runlog.log('turn.begin', { model: model ? model.provider + '/' + model.id : '', request: oneLine(mainRequest, 300) });
   },
   end() { mainSink = null; mainSignal = null; runlog.log('turn.end', { agents: agents.size, at_work: [...agents.values()].filter(isPending).length }); },
@@ -2222,7 +2230,7 @@ module.exports = {
   usage: usageOf,
   noteUsage,
   scheduler: sched.stats,
-  stopAll() { for (const a of agents.values()) if (a.parent === 'main') stopAgent(a, 'stopped by the user'); },
+  stopAll(reason = 'stopped by the user') { for (const a of agents.values()) if (a.parent === 'main') stopAgent(a, reason); },
   reset() {
     module.exports.stopAll();
     for (const id of agents.keys()) harness.forget(id);
@@ -2239,6 +2247,7 @@ module.exports = {
     clearTimeout(announceT); announceT = 0;
     todoRev++; toolsCache.clear();
     lead.held = false;
+    lead.sigs.clear();
     stepLog.length = 0;
     usage.main.in = 0; usage.main.out = 0; usage.main.requests = 0; usage.main.exact = 0; usage.main.cached = 0; usage.main.exactIn = 0;
     decisionCalls.main = 0;

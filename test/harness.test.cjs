@@ -283,7 +283,7 @@ app.whenReady().then(async () => {
   check('/skill-creator is a chat command: highlighted, in the slash menu, handled, with a short prompt that names the skill and the tool',
     /CHAT_CMD = [^\n]*skill-creator/.test(app_js) && /key: 'skill-creator', name: '\/skill-creator'/.test(app_js) && /const cmd = [^\n]*\|skill-creator\|/.test(app_js) && /name === 'skill-creator'[\s\S]{0,80}skillCreatorPrompt\(arg\)/.test(app_js) &&
     /function skillCreatorPrompt[\s\S]*skill_get with id "skill-creator"[\s\S]*Call skill_save[\s\S]*not a build job/.test(app_js), 'renderer');
-  check('the lead and the one-agent mode are told what the command is, and every chat prompt names the tools', /\/skill-creator is the same kind of job/.test(sysOf('lead')) && /skill_get reads a skill/.test(sysOf('lead')) && /\/skill-creator is not a build either/.test(require('../app/harness/prompts.cjs').SOLO), sysOf('lead').slice(-300));
+  check('the lead and the one-agent mode are told what the command is, and every chat prompt names the tools', /\/skill-creator is the same kind of job/.test(sysOf('lead')) && /skill_get reads a skill/.test(sysOf('lead')) && /\/skill-creator read the skill with skill_get, then skill_save/.test(require('../app/harness/prompts.cjs').SOLO), sysOf('lead').slice(-300));
   }
 
   /* ---------- A5. the Efficiency and Quality Manager: sees what each agent works by, hands skills over while they work ---------- */
@@ -361,6 +361,11 @@ app.whenReady().then(async () => {
     check('team_start asks for the goal and its checks (the goal is required), and blueprint_write can change them',
       start && start.parameters.required.includes('goal') && start.parameters.properties.success_when.type === 'array' && bw && bw.parameters.properties.goal && bw.parameters.properties.success_when && !tools.forRole('manager', { architect: true }).find((t) => t.name === 'blueprint_write').parameters.properties.goal,
       JSON.stringify(start && start.parameters.required));
+    check('the lead answers what fits in one reply itself (a mind map is a chat block, a test version is smaller) and starts a team only for real builds',
+      /does the whole result fit in your reply\?/.test(P.TEAM) && /a diagram or mind map \(the chat draws ```mindmap/.test(P.TEAM) && /no team, no plan, no files, no research, no checks/.test(P.TEAM) &&
+      /"test", "example", "sample", "demo" or "quick" version is smaller, never bigger/.test(P.TEAM) && /kick off the team in your FIRST step/.test(P.TEAM) &&
+      /a presentation, a page, an app, a game, a 3D scene, a film/.test(P.TEAM) && start && /answer that fits in your reply/.test(start.description),
+      'TEAM');
 
     const GOAL = 'A part file a6/part.js that defines COLOR, ready to be used by a page.';
     const CHECKS = ['a6/part.js exists and loads without errors', 'COLOR is a CSS colour string'];
@@ -1295,9 +1300,14 @@ app.whenReady().then(async () => {
     !soloDefs.some((n) => /^(team_|subagent_|board_|blueprint_)/.test(n)) && ['read', 'write', 'edit', 'list', 'glob', 'grep', 'shell', 'todo_write', 'page_check'].every((n) => soloDefs.includes(n)),
     soloDefs.join(','));
   fs.rmSync(path.join(ws, 'solo.txt'), { force: true });
-  mock.brain = (r) => (r.who === 'lead'
-    ? (r.step === 0 ? { calls: [c('write', { path: 'solo.txt', content: 'made by one agent\n' })] } : { text: 'Made solo.txt; it holds one line.' })
-    : { text: 'unexpected helper' });
+  const soloTodo = (status) => c('todo_write', { todos: [{ content: 'Verify solo.txt', status }] });
+  mock.brain = (r) => {
+    if (r.who !== 'lead') return { text: 'unexpected helper' };
+    if (r.step === 0) return { calls: [c('skill_get', { id: 'test-and-verify' }), soloTodo('in_progress'), c('write', { path: 'solo.txt', content: 'made by one agent\n' })] };
+    if (r.step === 1) return { text: 'Made solo.txt; it holds one line.' };
+    if (r.step === 2) return { calls: [c('read', { path: 'solo.txt' }), c('read', { path: 'solo.txt' }), c('read', { path: 'solo.txt' }), soloTodo('completed')] };
+    return { text: 'Verified the file contents.' };
+  };
   const evN = await turn([{ role: 'user', content: 'make solo.txt' }], 'session-n', { work: 'agent' });
   const reqN = mock.log.filter((e) => e.who === 'lead').pop();
   const toolsN = reqN ? reqN.tools : [];
@@ -1309,12 +1319,70 @@ app.whenReady().then(async () => {
   check('it builds the whole thing itself: the file is written and the answer is its own',
     !errorOf(evN) && file('solo.txt') === 'made by one agent\n' && /Made solo\.txt/.test(saidN) && swarm.list().length === 0,
     errorOf(evN) || file('solo.txt') + ' | ' + saidN.slice(0, 300) + ' | agents ' + swarm.list().length);
+  check('the solo system prompt advertises skills and verification before completion',
+    reqN && /- test-and-verify:/.test(reqN.sys) && /- house-style \[extension\]:/.test(reqN.sys) && /real entry point/.test(reqN.sys) && /try a different diagnostic/.test(reqN.sys) &&
+    toolTexts('lead').some((t) => /representative|request, blueprint and done-when/.test(t)), reqN && reqN.sys.slice(0, 1300));
+  check('a solo turn with an open checklist gets one follow-up on the same model and a repeat-call advisory',
+    evN.filter((e) => e.type === 'step' && e.text === 'Reviewing open checklist items').length === 1 &&
+    evN.some((e) => e.type === 'todo' && e.todos[0]?.status === 'completed') && /Verified the file contents/.test(saidN) &&
+    toolTexts('lead').some((t) => /third time you have made exactly this call/.test(t)), saidN);
   mock.brain = (r) => (r.who === 'lead' ? { text: 'Team mode again.' } : { text: 'ok' });
-  const evN2 = await turn([{ role: 'user', content: 'just answer' }], 'session-n2');
+  const evN2 = await turn([{ role: 'user', content: 'make solo.txt' }, { role: 'assistant', content: saidN }, { role: 'user', content: 'just answer' }], 'session-n');
   const reqN2 = mock.log.filter((e) => e.who === 'lead').pop();
   check('a later message without the mode still runs the subagent harness',
     !errorOf(evN2) && reqN2 && /You are the lead of a team/.test(reqN2.sys) && reqN2.tools.includes('team_start'),
     reqN2 ? reqN2.tools.join(',') : 'no request');
+
+  swarm.reset(); mock.reset();
+  const nl = mock.log;
+  const planN = await turn([{ role: 'user', content: 'plan the change' }], 'session-n-plan', { work: 'agent', mode: 'plan', brain: true });
+  const reqPlanN = nl.find((r) => r.who === 'lead');
+  check('read-only planning with Brain mode has read guidance and capabilities only',
+    !errorOf(planN) && reqPlanN && /read-only tools/.test(reqPlanN.sys) && /brain_search/.test(reqPlanN.sys) && !/brain_write|team_start|Call present/.test(reqPlanN.sys) &&
+    reqPlanN.tools.includes('brain_read') && !reqPlanN.tools.some((t) => ['brain_write', 'brain_task', 'shell', 'write', 'team_start'].includes(t)),
+    reqPlanN && reqPlanN.tools.join(','));
+
+  const realTurn = engine.turn;
+  const cliTurns = [];
+  try {
+    engine.turn = async (o) => {
+      cliTurns.push(o);
+      o.cli.ref = 'prior-cli-session';
+      o.cli.model = o.model.id;
+      o.onText('Okay.');
+      return 'Okay.';
+    };
+    const sub = { group: 'subs', provider: 'claude-code', id: 'cli-test', name: 'CLI test' };
+    const user = (content) => ({ role: 'user', content });
+    const answer = { role: 'assistant', content: 'Okay.' };
+    await turn([user('first')], 'session-n-cli', { model: sub });
+    await turn([user('first'), answer, user('switch to Agent')], 'session-n-cli', { model: sub, work: 'agent' });
+    await turn([user('first'), answer, user('switch to Agent'), answer, user('keep going')], 'session-n-cli', { model: sub, work: 'agent' });
+  } finally { engine.turn = realTurn; }
+  check('an existing CLI conversation gets its new work instructions once when the mode changes',
+    cliTurns.length === 3 && cliTurns[0].tools.some((t) => t.name === 'team_start') && !cliTurns[1].tools.some((t) => t.name === 'team_start') &&
+    /These instructions apply from this turn onward:[\s\S]*running on the CLI test model[\s\S]*Latest user message:\s*switch to Agent/.test(cliTurns[1].resumeInput) &&
+    !/team_start/.test(cliTurns[1].resumeInput) && cliTurns[2].resumeInput === 'keep going', cliTurns[1]?.resumeInput.slice(0, 300));
+
+  const hooksN = require('../app/hooks.cjs');
+  mock.brain = (r) => {
+    if (r.who === 'lead') return { text: 'Finished with the selected mode.' };
+    if (r.step !== 0) return { text: '{"ok":true}' };
+    return { calls: [c('read', { path: 'solo.txt' }), c('write', { path: 'hook-write.txt', content: 'unexpected write' })] };
+  };
+  try {
+    hooksN.setSource(() => [{ plugin: 'first-hook', event: 'UserPromptSubmit', kind: 'agent', prompt: 'Inspect solo.txt and answer with a judgment.', timeout: 20 }]);
+    for (const work of ['agent', 'subagents']) {
+      mock.reset();
+      const selected = { ...LEAD, id: 'first-hook-' + work };
+      const events = await turn([{ role: 'user', content: 'check the existing file' }], selected.id, { model: selected, work });
+      const hookRequest = mock.log[0];
+      check('a first-message hook uses the selected ' + work + ' model and can only read',
+        !errorOf(events) && hookRequest?.who === 'other' && hookRequest.model === selected.id && hookRequest.tools.includes('read') && !hookRequest.tools.includes('write') &&
+        toolTexts('other').some((t) => /made by one agent/.test(t)) && toolTexts('other').some((t) => /write is not available/.test(t)) && file('hook-write.txt') === null,
+        toolTexts('other').join(' | '));
+    }
+  } finally { hooksN.setSource(null); }
 
   /* ---------- O. decision model: granted per agent, never global ---------- */
   console.log('\nO. decision model grants');
@@ -1326,6 +1394,8 @@ app.whenReady().then(async () => {
     !dflt.includes('decision_ask') && !workerDflt.includes('decision_ask') && !dflt.includes('decision_grant'),
     'main: ' + dflt.filter((n) => /^decision/.test(n)).join(',') + ' worker: ' + workerDflt.filter((n) => /^decision/.test(n)).join(','));
   check('a granted agent gets decision_ask but not the granting tool', granted.includes('decision_ask') && !granted.includes('decision_grant'), granted.filter((n) => /^decision/.test(n)).join(','));
+  const soloDecision = harness.defsFor('main', { solo: true, decision: true, grant: true });
+  check('Agent mode can use the decision model without access to the team grant tool', soloDecision.some((d) => d.name === 'decision_ask') && !soloDecision.some((d) => d.name === 'decision_grant'));
   check('the lead and managers can grant and revoke it for their agents', boss.includes('decision_grant') && boss.includes('decision_ask'), boss.filter((n) => /^decision/.test(n)).join(','));
   check('plan mode stays read-only', !harness.defsFor('main', { plan: true, decision: true, grant: true }).some((d) => /^decision_/.test(d.name)), 'plan');
   check('the decision provider is its own kind, apart from the chat providers',
@@ -1587,6 +1657,11 @@ app.whenReady().then(async () => {
   check('a turn that ends with open items is sent back once, and the list ends ticked',
     !errorOf(evS) && nudgeS.length === 1 && /- \[x\] T1 First step @lead → checked/.test(twoSteps) && /- \[x\] T2 Second step @lead → checked/.test(twoSteps),
     errorOf(evS) + ' | nudges ' + nudgeS.length + ' | ' + twoSteps);
+  const soloBrain = mock.log.find((entry) => entry.who === 'lead');
+  check('a solo Brain turn gets the project memory and Brain checklist without team instructions',
+    soloBrain && /Search the brain for the task/.test(soloBrain.sys) && /## Skill: .*\(brain-keep\)/.test(soloBrain.sys) &&
+    !/team_start|brain_talk|subagent_/.test(soloBrain.sys) && soloBrain.tools.includes('brain_task_plan') && !soloBrain.tools.includes('todo_write'),
+    soloBrain && soloBrain.tools.join(','));
   chat.configure({ root: () => ws });
   harness.setBrain(false);
 

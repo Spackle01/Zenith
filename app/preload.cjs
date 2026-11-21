@@ -219,6 +219,16 @@ contextBridge.exposeInMainWorld('zenith', {
     open: (p) => ipcRenderer.invoke('fs:open', p),
     reveal: (p) => ipcRenderer.invoke('fs:reveal', p),
   },
+  // The window that draws a Markdown file (mdview.html): its file, a redraw when the file changes, and the system's own editor.
+  mdview: {
+    get: () => ipcRenderer.invoke('mdview:get'),
+    external: () => ipcRenderer.invoke('mdview:external'),
+    onChange: (fn) => {
+      const listener = (_e, doc) => fn(doc);
+      ipcRenderer.on('mdview:changed', listener);
+      return () => ipcRenderer.removeListener('mdview:changed', listener);
+    },
+  },
   library: {
     list: () => ipcRenderer.invoke('library:list'),
     open: () => ipcRenderer.invoke('library:open'),

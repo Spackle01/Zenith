@@ -84,7 +84,7 @@ const GROUP = {
 // (the lead's), one for each manager; workers claim, tick and extend their manager's.
 const TASKS = {
   name: 'brain_tasks',
-  description: 'Read team brain todo lists (Tasks/): states, owners, unblocked items and results. Check at start, between tasks and before reporting.',
+  description: 'Read Brain todo lists (Tasks/): states, owners, unblocked items and results. Check at start, between tasks and before reporting.',
   parameters: S.obj({
     file: S.str('Task file name, e.g. Deck look; omit for yours and job\'s.'),
     show: S.str('open (default), mine, or all.', { enum: ['open', 'mine', 'all'] }),
@@ -93,7 +93,7 @@ const TASKS = {
 
 const TASK_PLAN = {
   name: 'brain_task_plan',
-  description: 'Create a linked todo list (Tasks/<name>.md) for an area, phase or solo job (team_start already creates job and manager lists).',
+  description: 'Create a linked todo list (Tasks/<name>.md) for a job, area or phase.',
   parameters: S.obj({
     name: S.str('Short list/file name.'),
     goal: S.str('One-line completion goal.'),

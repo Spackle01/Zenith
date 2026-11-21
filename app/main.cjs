@@ -647,7 +647,81 @@ ipcMain.handle('brain:groups:save', (e, id, list) => brainSender(e) ? brain.save
 ipcMain.handle('fs:open', async (_e, p) => {
   const target = allowedPath(p);
   if (!target) return { ok: false, error: 'Not allowed.' };
+  // A Markdown file opens drawn, in a window of its own: the system's app for .md is often a plain text editor, which shows the marks.
+  if (MD_FILE.test(target)) { const drawn = openMarkdownWindow(target); if (drawn.ok) return drawn; }
   const error = await shell.openPath(target);
+  return error ? { ok: false, error } : { ok: true };
+});
+
+/* ---------- Markdown files the chat hands over ----------
+   A card or a chip for a .md file (what an agent wrote) opens in mdview.html: the file drawn the way the chat draws a reply,
+   read only, and redrawn when the file changes. Shift-click still shows it in its folder. */
+const MD_FILE = /\.(md|markdown)$/i;
+const MD_MAX = 4 * 1024 * 1024;
+const mdWins = new Map();            // absolute path (lower case) -> its window
+const mdCtx = new Map();             // a window's webContents id -> { path, watcher, timer }
+function readMarkdown(abs) {
+  try {
+    const st = fs.statSync(abs);
+    if (!st.isFile()) return { ok: false, error: 'This is not a file.' };
+    if (st.size > MD_MAX) return { ok: false, error: 'This file is too large to draw.' };
+    return { ok: true, path: abs, name: path.basename(abs), dir: path.dirname(abs), text: fs.readFileSync(abs, 'utf8') };
+  } catch (e) {
+    return { ok: false, error: e && e.code === 'ENOENT' ? 'This file is gone.' : 'This file could not be read.' };
+  }
+}
+function openMarkdownWindow(abs) {
+  const first = readMarkdown(abs);
+  if (!first.ok) return first;
+  const key = abs.toLowerCase();
+  const have = mdWins.get(key);
+  if (have && !have.isDestroyed()) {
+    if (have.isMinimized()) have.restore();
+    have.show();
+    have.focus();
+    return { ok: true };
+  }
+  // opens on the screen the pointer is on, each further window a little lower and to the right
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  const width = Math.min(760, area.width - 80), height = Math.min(780, area.height - 80), n = mdWins.size % 6;
+  const w = new BrowserWindow({
+    width, height, x: area.x + Math.round((area.width - width) / 2) + n * 28, y: area.y + Math.round((area.height - height) / 2) + n * 28,
+    minWidth: 380, minHeight: 280, frame: false, show: false, backgroundColor: bgNow(), title: first.name, icon: APP_ICON, webPreferences: WEB_PREFS,
+  });
+  const id = w.webContents.id;
+  const ctx = { path: abs, watcher: null, timer: 0 };
+  mdWins.set(key, w);
+  mdCtx.set(id, ctx);
+  // the folder is watched, not the file: a program that saves by writing a new file and renaming it would lose a watch on the file
+  const base = path.basename(abs).toLowerCase();
+  try {
+    ctx.watcher = fs.watch(path.dirname(abs), { persistent: false }, (_ev, name) => {
+      if (name && String(name).toLowerCase() !== base) return;
+      clearTimeout(ctx.timer);
+      ctx.timer = setTimeout(() => { if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('mdview:changed', readMarkdown(abs)); }, 150);
+    });
+    ctx.watcher.on('error', () => {});
+  } catch (e) { /* the window still shows what was read */ }
+  harden(w.webContents);
+  w.once('ready-to-show', () => w.show());
+  const push = () => { if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('window:state', { maximized: w.isMaximized() }); };
+  w.on('maximize', push);
+  w.on('unmaximize', push);
+  w.webContents.on('did-finish-load', push);
+  w.on('closed', () => {
+    clearTimeout(ctx.timer);
+    try { if (ctx.watcher) ctx.watcher.close(); } catch (e) { /* already closed */ }
+    mdWins.delete(key);
+    mdCtx.delete(id);
+  });
+  w.loadFile(path.join(__dirname, 'renderer', 'mdview.html'));
+  return { ok: true };
+}
+ipcMain.handle('mdview:get', (e) => { const c = mdCtx.get(e.sender.id); return c ? readMarkdown(c.path) : { ok: false, error: 'No file.' }; });
+ipcMain.handle('mdview:external', async (e) => {
+  const c = mdCtx.get(e.sender.id);
+  if (!c) return { ok: false };
+  const error = await shell.openPath(c.path);
   return error ? { ok: false, error } : { ok: true };
 });
 ipcMain.handle('fs:reveal', (_e, p) => {
@@ -926,7 +1000,7 @@ ipcMain.on('theme:set', (_e, theme) => {
   if (theme !== 'dark' && theme !== 'light') return;
   themeNow = theme;
   if (win) win.setBackgroundColor(BG[theme]);
-  for (const w of noteWins.values()) if (!w.isDestroyed()) w.setBackgroundColor(BG[theme]);
+  for (const w of [...noteWins.values(), ...mdWins.values()]) if (!w.isDestroyed()) w.setBackgroundColor(BG[theme]);
 });
 
 const single = app.requestSingleInstanceLock();

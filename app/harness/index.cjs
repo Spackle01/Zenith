@@ -127,7 +127,7 @@ function defsFor(role, opts = {}) {
   list = list.concat(shell.defs, view.defs, images.defs, web.defs, plugins.defs(), state.brain ? [] : [TODO]);
   if (state.brain) list = list.concat(brainTools.defsFor(true));
   if (opts.decision) list = list.concat(decisionTools.defs);
-  if (opts.grant) list = list.concat(decisionTools.grant);
+  if (opts.grant && !opts.solo) list = list.concat(decisionTools.grant);
   list = list.concat(PRESENT);
   if (role === 'main') list = list.concat(pluginTools.defs);
   // Everyone who builds can read a design and copy it into the workspace; only a manager (or the lead) makes a new

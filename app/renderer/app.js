@@ -6,8 +6,10 @@ try { const t = localStorage.getItem('zenith-theme'); if (t === 'light' || t ===
 let wakeUntil = 0, kick = null;
 function wake(ms = 300) { const t = performance.now() + ms; if (t > wakeUntil) wakeUntil = t; if (kick) kick(); }
 const INK = { ink: '#f4f4f4', mute: '#707070', fg2: '#a6a6a6', fg3: '#707070', pane: '#101010' };
+let lightTheme = false;
 function readTheme() {
   const cs = getComputedStyle(root);
+  lightTheme = cs.colorScheme.includes('light');
   const pane = cs.getPropertyValue('--pane').trim();
   if (/^#[0-9a-f]{6}$/i.test(pane)) INK.pane = pane;
   INK.ink = cs.getPropertyValue('--ink').trim() || INK.ink;
@@ -217,6 +219,7 @@ function tick() {
 const stage = document.getElementById('stage');
 const cv = document.getElementById('cv');
 const ctx = cv.getContext('2d');
+const agentOrb = window.AgentOrb(document.getElementById('agentOrb'), () => wake());
 let W = 0, H = 0, DPR = 1, CX = 0, CY = 0;
 const chatPanel = document.querySelector('.chat');
 function resize() {
@@ -396,15 +399,19 @@ function retractAt(n, [t0, t1]) {
   return v < 0.5 ? 4 * v * v * v : 1 - Math.pow(-2 * v + 2, 3) / 2;
 }
 
-function draw(dt) {
-  let moving = false;   // true while a node, a highlight or the camera has not arrived yet: the next frame is wanted
+function glideCamera(dt) {
   const ck = 1 - Math.exp(-dt * 14);
   cam.x += (camT.x - cam.x) * ck; cam.y += (camT.y - cam.y) * ck; cam.k += (camT.k - cam.k) * ck;
-  if (Math.abs(camT.x - cam.x) > 0.05 || Math.abs(camT.y - cam.y) > 0.05 || Math.abs(camT.k - cam.k) > 0.0004) moving = true;
+  return Math.abs(camT.x - cam.x) > 0.05 || Math.abs(camT.y - cam.y) > 0.05 || Math.abs(camT.k - cam.k) > 0.0004;
+}
+
+function draw(dt, opacity) {
+  let moving = glideCamera(dt);
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, cv.width, cv.height);
   ctx.setTransform(DPR * cam.k, 0, 0, DPR * cam.k, DPR * (CX + cam.x), DPR * (CY + cam.y));
+  ctx.globalAlpha = opacity;
 
   const focus = hover || (drag && drag.n) || null;
   const lit = focus ? neighbours(focus) : null;
@@ -489,35 +496,79 @@ function draw(dt) {
     ctx.fillStyle = rgba(n === focus || isSel ? INK.fg2 : INK.fg3, a);
     ctx.fillText(text, x, y);
   }
+  ctx.globalAlpha = 1;
   return moving;
 }
 
-let lastDraw = 0, stageMoving = true, wasBrain = false, nap = 0;
+let lastDraw = 0, stageMoving = true, stageView = '', nap = 0;
+let orbProgress = 0;
+const ORB_TRANSITION_SECONDS = 0.55;
 // While nothing moves the loop sleeps on a timer (a frame a second is still painted); wake() cuts the nap short.
 kick = () => { if (nap) { clearTimeout(nap); nap = 0; requestAnimationFrame(frame); } };
 document.addEventListener('zenith-wake', () => wake(1000));
+function nextFrame(delay) {
+  if (delay) nap = setTimeout(() => { nap = 0; requestAnimationFrame(frame); }, delay);
+  else requestAnimationFrame(frame);
+}
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
-  if (!paused) update(dt);
   const brain = Boolean(window.BrainGraph && window.BrainGraph.active());
-  // every frame while the user drags, a fade or the camera is on the way, or something asked for one; half the frames
-  // while the simulation only drifts (agents at work); one a second otherwise. The Brain graph at rest: ten a second.
-  const brainCalm = brain && window.BrainGraph.calm() && now >= wakeUntil;
-  const full = brain !== wasBrain || (brain ? !brainCalm : (drag || pan || stageMoving || now < wakeUntil));
-  if (full || now - lastDraw >= (brain ? 100 : SIM.alpha > 0.004 ? 30 : 1000)) {
-    lastDraw = now; wasBrain = brain;
-    if (brain) { window.BrainGraph.frame(ctx, { cv, W, H, DPR, CX, CY, dt }); stageMoving = true; }
-    else stageMoving = draw(dt);
-    if (GLB) GLB.render();
+  const solo = !brain && (current ? current.work : WorkMode.get()) === 'agent';
+  const view = brain ? 'brain' : solo ? 'agent' : 'swarm';
+  const changed = view !== stageView;
+  const target = Number(solo), previous = orbProgress;
+  // Keep the same progress on reversal so a quick second switch starts from the visible shape.
+  if (!stageView || brain || stageView === 'brain' || !agentOrb.moving()) orbProgress = target;
+  else if (!changed) orbProgress = clamp(orbProgress + (solo ? 1 : -1) * dt / ORB_TRANSITION_SECONDS, 0, 1);
+  const expansion = orbProgress ** 2 * (3 - 2 * orbProgress);
+  const transitioning = orbProgress !== target || orbProgress !== previous;
+  const onlyOrb = solo && orbProgress === 1;
+  if (changed) {
+    stageView = view;
+    stage.toggleAttribute('data-agent', solo);
   }
-  const rest = brain ? brainCalm : !drag && !pan && !stageMoving && now >= wakeUntil && SIM.alpha <= 0.004 && !S.workers.length && !S.managers.length;
-  if (rest) nap = setTimeout(() => { nap = 0; requestAnimationFrame(frame); }, brain ? 100 : 1000);
-  else requestAnimationFrame(frame);
+  if (changed || orbProgress !== previous) stage.style.setProperty('--orb-mix', (expansion * 100).toFixed(2) + '%');
+  stage.toggleAttribute('data-orb-only', onlyOrb);
+  const showOrb = solo || orbProgress > 0;
+  agentOrb.setVisible(showOrb);
+  if (!paused && (!solo || SIM.alpha > 0.004 || S.managers.length || S.workers.length)) update(dt);
+
+  if (onlyOrb) stageMoving = glideCamera(dt);
+  else {
+    // The force graph stays live during the handoff and the Brain view has its own animation.
+    const brainCalm = brain && window.BrainGraph.calm() && now >= wakeUntil;
+    const full = changed || transitioning || (brain ? !brainCalm : (drag || pan || stageMoving || now < wakeUntil));
+    if (full || now - lastDraw >= (brain ? 100 : SIM.alpha > 0.004 ? 30 : 1000)) {
+      lastDraw = now;
+      if (brain) { window.BrainGraph.frame(ctx, { cv, W, H, DPR, CX, CY, dt }); stageMoving = true; }
+      else stageMoving = draw(dt, 1 - smooth(0.015, 0.29, expansion));
+      if (GLB) GLB.render();
+    }
+    if (!showOrb) {
+      const rest = brain ? brainCalm : !drag && !pan && !stageMoving && now >= wakeUntil && SIM.alpha <= 0.004 && !S.workers.length && !S.managers.length;
+      nextFrame(rest ? (brain ? 100 : 1000) : 0);
+      return;
+    }
+  }
+
+  const active = Boolean(current && !current.finished);
+  const size = clamp(Math.min(CX * 2 / 440, H / 510), 0.42, 1.18);
+  agentOrb.frame(now, {
+    x: CX + cam.x + S.main.x * cam.k, y: CY + cam.y + S.main.y * cam.k,
+    scale: size * clamp(Math.sqrt(cam.k), 0.55, 1.55), dpr: DPR,
+    label: runOf(S.main).model || S.main.name, light: lightTheme, active,
+    dragging: Boolean(drag), expansion, dotRadius: S.main.r * cam.k,
+  });
+  const moving = agentOrb.moving();
+  const interacting = transitioning || drag || pan || stageMoving || now < wakeUntil;
+  nextFrame(interacting || (active && moving) ? 0 : moving ? 38 : 1000);
 }
 
 /* ---------- picking, drag, pan, zoom ---------- */
 let drag = null, pan = null;
 function hit(px, py) {
+  if (orbProgress > 0 && agentOrb.hit(px, py)) return S.main;
+  if (stageView === 'agent' && orbProgress === 1) return null;
   const p = toWorld(px, py);
   let best = null, bd = Infinity;
   for (const n of allNodes()) {
@@ -910,7 +961,7 @@ const designTag = (d) => (d.group === 'template' ? 'Slide template' : d.group ==
 
 // What a picked design puts in front of the lead. A system or a template travels as its short brief (tokens, idea, do and
 // don't) and a pointer: design_use copies the whole DESIGN.md into the workspace, where every builder reads it.
-function designPrompt(d, rest) {
+function designPrompt(d, rest, solo) {
   const kind = d.group === 'template' ? 'slide template' : d.group === 'system' ? 'design system' : 'custom design';
   const lines = [
     'Design: ' + d.name + ' (' + kind + (designTag(d) && d.group === 'system' ? ', ' + designTag(d) : '') + ')',
@@ -939,14 +990,18 @@ function designPrompt(d, rest) {
       d.source ? 'Reference: ' + d.source : '',
     );
   }
-  lines.push('', d.group === 'custom'
-    ? 'Give this to the team: put the palette and the rules that matter into the plan, and into the task of every manager that builds or designs.'
-    : 'Give this to the team: the plan names the design, and the task of every manager that builds or designs says to follow design/' + d.id + '/DESIGN.md (read it with the file tools) before it styles anything.');
+  if (solo) {
+    lines.push(d.group === 'custom' ? 'Use the guide above while building; verify the result against it.' : 'Read design/' + d.id + '/DESIGN.md before styling and check the result against the guide.');
+  } else {
+    lines.push(d.group === 'custom'
+      ? 'Give this to the team: put the palette and the rules that matter into the plan, and into the task of every manager that builds or designs.'
+      : 'Give this to the team: the plan names the design, and the task of every manager that builds or designs says to follow design/' + d.id + '/DESIGN.md (read it with the file tools) before it styles anything.');
+  }
   const want = rest || 'Apply it to what we build in this chat; if nothing has been asked yet, say in one line what you will make and in which form.';
   return lines.filter((x) => x !== undefined && x !== null && x !== '').join('\n') + '\n\n' + want;
 }
 
-function designCreatorPrompt(idea) {
+function designCreatorPrompt(idea, solo) {
   return [
     'Create a new design for Zenith and save it, so it appears in the Design pane under Custom designs and can be picked with /design <name>.',
     idea ? 'The idea for it: ' + idea : 'Invent the direction yourself: specific and usable, not a generic dark dashboard.',
@@ -957,7 +1012,7 @@ function designCreatorPrompt(idea) {
     '3. Write a self-contained sample page (html with its own CSS, inline SVG only) that shows the look in one screen: a hero, a card or a whole screen. It is rendered at 1200×630 and becomes the design\'s preview, so make it the best representation of the style. No external scripts or fonts from the network.',
     '4. Call design_save with name, description, style, colors, fonts, guide and that html. If it returns an error, fix what it names and call it again.',
     '5. Answer in one line: the name the user can pick now, and what it looks like.',
-    'This is not a build job: do it in this turn yourself, or hand it to a single design manager. Do not start a team of builders for it.',
+    solo ? 'Create and save the design yourself in this turn.' : 'This is not a build job: do it in this turn yourself, or hand it to a single design manager. Do not start a team of builders for it.',
     'Saving again under an existing name replaces that design. The name should be short and clearly different from the built-in ones.',
   ].join('\n');
 }
@@ -1894,6 +1949,7 @@ function chatFinish(c) {
     else { history.push({ role: 'assistant', content: '[The user stopped this turn before any answer came.]' }); saveChat(); }
   }
   current = null;
+  wake();
   PB.setBusy(false);
   settleNotes(c);
   scroll();
@@ -2247,6 +2303,7 @@ const WorkMode = (() => {
     mode = next;
     try { localStorage.setItem(KEY, mode); } catch (e) {}
     paint();
+    wake();
     chatEvent('mgr', '<b>Work mode</b> · ' + LABEL[mode]);
   }
   btn.addEventListener('click', () => show(!open));
@@ -2450,7 +2507,7 @@ async function handleSend(text, meta) {
     ask('Use the plugin tools to work on the installed plugin "' + id + '". ' + (request || 'Look at what it provides and report; change nothing yet.'), meta, {}, text);
   }
   if (name === 'design-creator') {
-    ask(designCreatorPrompt(arg), meta, {}, text);
+    ask(designCreatorPrompt(arg, WorkMode.get() === 'agent'), meta, {}, text);
     return;
   }
   if (name === 'skill-creator') {
@@ -2461,7 +2518,7 @@ async function handleSend(text, meta) {
     if (!arg) { PB.setDraft('/design '); return; }
     const hit = resolveDesign(arg, await designList());
     if (!hit) { PB.setDraft('/design '); return; }
-    ask(designPrompt(hit.design, hit.rest), meta, {}, text);
+    ask(designPrompt(hit.design, hit.rest, WorkMode.get() === 'agent'), meta, {}, text);
     return;
   }
 }
@@ -2480,12 +2537,13 @@ async function ask(text, meta, extra, shown) {
   history.push(files.length ? { role: 'user', content: text, attachments: files } : { role: 'user', content: text });
   reheat(0.15);
   PB.setBusy(true);
-  const c = { id: newId(), el: null, seg: null, text: '', raf: 0, finished: false, thought: thoughtLine(), todo: null, delivered: new Set() };
+  const work = extra.work || WorkMode.get();
+  const c = { id: newId(), work, el: null, seg: null, text: '', raf: 0, finished: false, thought: thoughtLine(), todo: null, delivered: new Set() };
   current = c;
   mainRun = { model: meta.model.name || meta.model.id || '', effort: meta.effort || PB.effort() || '' };
   BM.refresh(); wake(1000);
   try {
-    await shell.chat.send({ id: c.id, model: modelOf(meta.model), messages: history.slice(), session, access: accessMode(), retries: retryChoice('zenith-retries', '3'), retryWait: retryChoice('zenith-retry-wait', 'normal'), effort: meta.effort || PB.effort(), work: WorkMode.get(), brain: BrainMode.get(), ...extra });
+    await shell.chat.send({ id: c.id, model: modelOf(meta.model), messages: history.slice(), session, access: accessMode(), retries: retryChoice('zenith-retries', '3'), retryWait: retryChoice('zenith-retry-wait', 'normal'), effort: meta.effort || PB.effort(), brain: BrainMode.get(), ...extra, work });
   } catch (e) {
     c.unsent = true;          // nothing reached the agent: the message is taken back out of the conversation
     onChatEvent({ id: c.id, type: 'error', text: 'Could not send the message.' });

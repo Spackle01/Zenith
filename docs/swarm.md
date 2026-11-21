@@ -82,6 +82,26 @@ piece depends on what was said and done so far and a brief would take pages; a p
 - No work-stealing mesh: the `needs` DAG plus the scheduler already keeps idle capacity low for the
   shapes Zenith builds (research → compose, structure → builders), and a mesh is where most swarms lose.
 
+## What is not a team job
+
+"make me a test mindmap" once turned into a giant job with subagents (the user's test: about 15 minutes for a bad-looking
+mind map the chat can draw from ten lines). The lead's instructions (`TEAM`) used to sort a request into "a question, an
+explanation, a change of a few lines" (do it yourself) and "anything to be made" (a team), and a mind map is something
+to be made. Reproduced on the real lead (DeepSeek V4.1 Flash through OpenCode Go, same prompt, no change): 2 of 6 runs
+that were given two minutes started a team of 5-6 managers with workers, the other 4 answered in about 7 seconds, and
+a fifth earlier run was still thinking after 40 seconds.
+
+The lead is now asked one question first: **does the whole result fit in your reply?** If it does (a question, an
+explanation, advice, a short text, a table, an outline, a diagram or mind map written as a ` ```mindmap `, ` ```flow ` or
+` ```bars ` block, a snippet, a few changed lines) it answers itself, now: no team, no plan, no files, no research, no
+checks; a "test", "example", "sample", "demo" or "quick" version is smaller, never bigger. Only real work with files to
+build and check, in parts that can go side by side (a presentation, a page, an app, a game, a 3D scene, a film, a long
+document, a feature across files), starts a team in the first step. The `team_start` description says the same. After
+the change 16 of 16 runs of the same prompt answered in 3-7 seconds, 12 of 12 other small requests (a flowchart, a
+comparison table, a bar chart, a German mind map) stayed in the chat, and a seahorse deck (5-6 managers) and a snake
+game (5-7 managers) still started a team (3 runs each). The test runs had the roster cut to the one model. A harness check
+in section A6 pins the wording.
+
 ## Lanes and goals
 
 Two complaints led to this: a lead that started one manager and then waited for it, or that was left with one agent at
@@ -228,26 +248,24 @@ agent is shown tokens or billing.
 ## Two ways of working: Subagents or one Agent
 
 The button next to New chat and History in the chat header switches the AI work mode. The choice is
-remembered per window and travels with each message, so a job already running keeps the mode it started
-with; the next message uses the new one.
+remembered per window and travels with each message. It takes effect on the next turn. If an earlier team is
+still working when an interactive Agent work turn starts, Zenith stops those agents before solo work begins.
 
 - **Subagents** (default) is everything described above: the lead plans, starts managers from presets, and
   coordinates them while they build side by side. It is the right shape for jobs with separable parts.
-- **Agent** is one agent doing the whole job itself, modelled on DeepSeek Harness: a solo prompt
-  (identity, look-before-you-change, `todo_write`, smallest change, verify, report), and a harness with no
-  `team_start`, `subagent_*`, `blueprint_*` or `board_*` tools. The lead's write guard does not apply, no
-  waiting loop runs after the turn, and the model picked in the prompt bar is the only model used. It is
-  the right shape for a focused change, a single file, a bug, or work where coordination would cost more
-  than it returns.
+- **Agent** gives the selected model the whole job. Its prompt covers acceptance checks, task-specific skills,
+  implementation, debugging, and a final review of the result through the normal entry point. It sees the skill
+  catalogue, including user and plug-in skills, and uses `skill_get` to read the relevant ones. The agent can use
+  workspace, shell, research, design and verification tools directly. Repeated calls get a diagnostic reminder,
+  and an unfinished `todo_write` checklist gets one follow-up in an ordinary work turn. With Brain mode on,
+  the agent works from the project's saved notes and Brain task lists.
 
-Where the mode lives: the UI button dispatches `work: "subagents" | "agent"` with `chat:send`; `chat.cjs`
-turns that into `opts.solo`; `harness.defsFor('main', opts)` drops the team tools; `swarm.cjs` skips
-ownership checks, the lead write guard and the wait loop in that mode. The solo prompt is in
-`app/chat.cjs` (`SOLO`); the team prompt next to it (`TEAM`) is untouched.
+`chat.cjs` uses `work: "subagents" | "agent"` to select the prompt and tool permissions. Agent mode leaves out
+delegation, team coordination and the lead's write guard. The same permissions apply to API models and the CLI
+tool bridge. A continuing CLI conversation gets updated instructions when its work configuration changes.
 
-Tests: `test/harness.test.cjs` section N checks that the team tools appear in subagent mode and disappear in
-one-agent mode, that the solo system prompt carries no lead instructions, that the agent writes the file
-itself, and that the next message without the mode runs the team harness again.
+`test/harness.test.cjs` section N covers solo skill discovery, file work, checklist follow-up, mode switching in an
+existing conversation, CLI resume instructions, and read-only planning with Brain mode enabled.
 
 ## Seeing who runs on what
 

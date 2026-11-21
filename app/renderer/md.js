@@ -95,8 +95,11 @@ window.ZMD = (() => {
       const bare = tail ? url.slice(0, -tail.length) : url;
       return pre + hold(link(shortUrl(bare), bare)) + tail;
     });
+    // a line break a model writes as HTML is a line break here too (the text is escaped by now, so it is the only tag let through)
+    s = s.replace(/&lt;br\s*\/?&gt;/gi, '\n');
+    // bold may hold single stars (italic inside it, a product sign) and may wrap onto the next line of its paragraph
     s = s.replace(/\*\*\*([^*\n]+)\*\*\*/g, '<b><i>$1</i></b>')
-      .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+      .replace(/\*\*((?:[^*\n]|\*(?!\*)|\n(?!\n))+?)\*\*/g, '<b>$1</b>')
       .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, '$1<i>$2</i>')
       .replace(/__([^_\n]+)__/g, '<b>$1</b>')
       .replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,;:!?]|$)/g, '$1<i>$2</i>')
@@ -520,7 +523,9 @@ window.ZMD = (() => {
   /* ---------- blocks ---------- */
   const FENCE = /^(\s*)(`{3,}|~{3,})\s*([^\s`~]*)[ \t]*(.*)$/;
   const ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(.*)$/;
-  const STARTS = (line) => FENCE.test(line) || /^#{1,6}\s/.test(line) || /^\s{0,3}>/.test(line) ||
+  // a heading may be indented by up to three spaces, the way models sometimes indent a whole reply
+  const HEADING = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
+  const STARTS = (line) => FENCE.test(line) || /^ {0,3}#{1,6}\s/.test(line) || /^\s{0,3}>/.test(line) ||
     /^\s*([-*_])(\s*\1){2,}\s*$/.test(line) || ITEM.test(line);
   const fenceClose = (line, mark) => {
     const m = String(line).match(/^\s*([`~]+)\s*$/);
@@ -698,7 +703,7 @@ window.ZMD = (() => {
       const line = lines[i];
       if (!line.trim()) { i++; continue; }
       if (FENCE.test(line)) { const r = fenceBlock(lines, i); out.push(r.html); i = r.next; continue; }
-      const h = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
+      const h = HEADING.exec(line);
       if (h) {
         const n = h[1].length;
         out.push('<h' + n + ' class="md-h md-h' + n + '">' + inline(h[2]) + '</h' + n + '>');
@@ -762,7 +767,7 @@ window.ZMD = (() => {
         i = add('fence', i, Math.min(j + 1, lines.length));
         continue;
       }
-      const h = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
+      const h = HEADING.exec(line);
       if (h) { i = add('heading', i, i + 1, { level: h[1].length }); continue; }
       if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { i = add('hr', i, i + 1); continue; }
       if (o && /^\s*%%/.test(line)) {
@@ -792,8 +797,34 @@ window.ZMD = (() => {
     return out;
   }
 
+  // What a model sometimes does to its own reply, undone before the text is read as Markdown: the whole reply fenced as
+  // ```markdown (the file it was asked for, shown as source), written with literal \n instead of line breaks, or indented
+  // as one block. Only a reply that is wholly one of these changes; a ```markdown fence inside a longer reply stays a code box.
+  function tidy(text) {
+    let t = text.replace(/^[﻿​]+/gm, '');
+    if (t.indexOf('\n') < 0 && (t.match(/\\n/g) || []).length > 1) t = t.replace(/\\r\\n|\\n/g, '\n').replace(/\\t/g, '  ');
+    let lines = t.split('\n');
+    let a = 0;
+    while (a < lines.length && !lines[a].trim()) a++;
+    const open = a < lines.length ? /^\s*(`{3,}|~{3,})[ \t]*(?:markdown|md)[ \t]*$/i.exec(lines[a]) : null;
+    if (open) {
+      let z = lines.length - 1;
+      while (z > a && !lines[z].trim()) z--;
+      let c = a + 1;
+      while (c < lines.length && !fenceClose(lines[c], open[1])) c++;
+      if (c === lines.length) lines = lines.slice(a + 1);                    // not closed (yet): the rest of the reply is the file
+      else if (c === z) lines = lines.slice(a + 1, c);                        // closed by the last line: the fence is the whole reply
+    }
+    let indent = Infinity;
+    for (const l of lines) if (l.trim()) indent = Math.min(indent, /^[ \t]*/.exec(l)[0].length);
+    if (indent > 0 && indent < Infinity) lines = lines.map((l) => l.slice(Math.min(indent, /^[ \t]*/.exec(l)[0].length)));
+    return lines.join('\n');
+  }
+
   function render(src, opts) {
-    const text = String(src == null ? '' : src).replace(/\r\n?/g, '\n');
+    const plain = String(src == null ? '' : src).replace(/\r\n?/g, '\n');
+    // a note keeps its text as written (a ```markdown fence in a note is a code box); only a chat reply is tidied
+    const text = opts && (opts.obsidian || opts.wiki) ? plain : tidy(plain);
     const before = wiki, beforeObs = obs;
     wiki = Boolean(opts && opts.wiki);
     obs = Boolean(opts && opts.obsidian);

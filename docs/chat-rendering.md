@@ -21,7 +21,26 @@ untrusted model output.
 
 Raw HTML never becomes markup: the text is escaped before anything else runs, and a
 link keeps only `http:`, `https:` and `mailto:` (a local path becomes a file chip,
-anything else stays text).
+anything else stays text). The one tag let through is `<br>` (a line break in a table
+cell), written by the renderer itself.
+
+## When a model mangles its own reply
+
+A reply drawn as raw `##` and `**` was seen with DeepSeek, so `ZMD.render` (chat only; a note
+keeps its text as written) undoes what a model does to its own answer before reading it:
+
+| The reply is… | It is drawn as |
+|---|---|
+| wholly one ```` ```markdown ```` (or `md`) fence, closed or still streaming | the document inside it, not its source |
+| one line of text with literal `\n` between the lines | lines (needs two or more and no real line break) |
+| indented as one block | dedented first |
+| a heading with up to three spaces before the `#`s | a heading |
+| `**bold with *italic* or a * inside**`, or bold that wraps onto the next line | bold |
+| `<br>` in a table cell | a line break |
+
+A ```` ```markdown ```` fence inside a longer reply stays a code box with Copy: it is a file shown on
+purpose. Still shown as written: setext headings (`Title` over `=====`), `##Title` without a space, HTML such
+as `<details>`, a heading inside a list item. `test/markdown.test.cjs` pins each row.
 
 ## Diagrams
 
@@ -71,6 +90,15 @@ The tool quotes paths against the workspace and reports what it could not hand o
 a model that names a file it never wrote gets told, instead of promising a card that
 does not exist.
 
+**A Markdown file opens drawn.** A card, a chip or a row of the changes card for a `.md` or `.markdown`
+file does not go to the system's app for that extension (often a plain text editor, which shows the `##`
+and `**` marks): `fs:open` in `main.cjs` opens `renderer/mdview.html`, a window in the look of the note
+window with the file drawn the way the chat draws a reply (pictures and links relative to the file's
+own folder, diagrams included). It is read only, redraws when the file changes (the folder is watched, so
+a save by rename is seen too), opens once per file, and has a button that opens the file in the system's editor.
+Over 4 MB, or a file that cannot be read, falls back to the system. Shift-click still shows the file in
+its folder.
+
 ## What a turn changed
 
 A turn that changed files ends with a card of them (rows, counts, diffs on a click): docs/changes.md.
@@ -104,7 +132,9 @@ A turn that changed files ends with a card of them (rows, counts, diffs on a cli
   the present cards all go through it.
 - `app/main.cjs` — `zenith://local/?p=<path>` serves a workspace file to the window
   (images), and `fs:open` / `fs:reveal` open a file for a chip or a card. Both are
-  limited to the workspace and the home folder.
+  limited to the workspace and the home folder. A `.md` file goes to the preview window
+  (`openMarkdownWindow`, `mdview:get`, `mdview:external`; page `renderer/mdview.html`,
+  `mdview.js`, `mdview.css`; preload `mdview`).
 - `app/renderer/styles.css` — the `md-*`, `dlv-*`, `chg-*`, `quote` and `secret` rules.
 
 ## Tests

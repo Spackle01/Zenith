@@ -454,9 +454,13 @@
 }
 
 /* stage */
-.stage { grid-column: 2 / 4; grid-row: 1; position: relative; min-width: 0; min-height: 0; overflow: hidden; background: var(--pane); border-top-left-radius: 14px; }
+.stage { grid-column: 2 / 4; grid-row: 1; position: relative; min-width: 0; min-height: 0; overflow: hidden; background: color-mix(in srgb, var(--pane), light-dark(var(--pane), #000) var(--orb-mix, 0%)); border-top-left-radius: 14px; }
 .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .stage.gl #cv { opacity: 0; }
+.stage[data-orb-only] #glv { visibility: hidden; }
+.stage[data-orb-only] #cv { opacity: 0; }
+.agent-orb { position: absolute; top: 0; left: 0; width: 504px; height: 504px; pointer-events: none; transform-origin: 0 0; }
+.agent-orb-label { position: absolute; top: calc(50% + 224px); left: 88px; right: 88px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; color: var(--fg-2); font: 500 12px/1.4 var(--f-sans); }
 
 
 /* chat */

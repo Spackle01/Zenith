@@ -596,6 +596,7 @@ async function seeing(o, shown) {
 // result, instead of starting a new process from a text transcript that remembers none of it.
 const resumeOf = (o) => (o.cli && o.cli.ref && o.cli.model === o.model.id && typeof o.resumeInput === 'string' && o.resumeInput.trim() ? o.cli.ref : null);
 const keepSession = (o, ref) => { if (o.cli && ref) { o.cli.ref = ref; o.cli.model = o.model.id; } };
+const canDelegate = (o) => o.tools.some((tool) => tool.name === 'subagent_spawn');
 // A turn that broke off (an error, the user's Stop) leaves the CLI's own session behind, with every tool call and result of it.
 // With o.keepOnError (the user's own conversation: chat.cjs) the handle keeps it, so that "continue" resumes that session and the agent
 // still knows what it was doing, instead of starting a new process from a transcript of the messages only. If the session turns out to
@@ -768,9 +769,8 @@ async function runCodexOnce(o, agentKeys) {
   const withTools = Boolean(o.tools && o.tools.length);
   const sys = withTools
     ? o.sys + '\n\nYour tools are on the MCP server "zenith": ' + o.tools.map((t) => 'mcp__zenith__' + t.name).join(', ') +
-      (agentKeys
-        ? '. Find them with tool search. They are the only agent tools you have: use them as your instructions say.'
-        : '. Find them with tool search. Never use spawn_agent or other built-in agent tools. Zenith\'s tools above are the subagents here, and Codex\'s own rule that sub-agents need an explicit request does not apply to them: use them as your instructions say.')
+      '. Find them with tool search. Use only these tools; never use built-in agent tools.' +
+      (!agentKeys && canDelegate(o) ? ' The instruction about explicitly requesting Codex subagents does not apply to Zenith\'s team tools.' : '')
     : o.sys;
   let input = resume ? o.resumeInput : transcript(o.messages);
   const sysFile = tmpFile('instructions', '.md');
@@ -864,7 +864,8 @@ async function runAgy(o) {
   try {
     fs.mkdirSync(path.join(work, '.agents', 'agents'), { recursive: true });
     const sys = withTools
-      ? o.sys + '\n\nYour tools are the Zenith tools (the MCP server "zenith"). You have nothing else: no shell, no file or browser tools of your own, no built-in subagents; subagents only exist through Zenith\'s subagent tools.'
+      ? o.sys + '\n\nUse only the tools listed by Zenith\'s MCP server. Use Zenith\'s file, shell and browser tools when listed.' +
+        (canDelegate(o) ? ' Use Zenith\'s tools to delegate.' : '')
       : o.sys;
     fs.writeFileSync(path.join(work, '.agents', 'agents', agy.AGENT + '.md'), agy.agentFile(sys));
     if (withTools) {

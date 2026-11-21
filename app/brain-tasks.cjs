@@ -453,7 +453,7 @@ function read(agent, args) {
     if (!refs.length) {
       const open = unfinished(b, 6);
       return 'You have no task file yet.' + (open.length ? ' Unfinished lists from earlier: ' + open.map((o) => o.name + ' (' + o.open + ' open)').join(', ') + '. Read one with brain_tasks and file.' : '') +
-        (agent === 'main' ? ' team_start makes the job’s list and one per manager; for a job you do alone, make it with brain_task_plan.' : ' Ask your manager, or look for a file with brain_tasks and file.');
+        (agent === 'main' ? ' To make a list for work you will do yourself, use brain_task_plan.' : ' Ask your manager, or look for a file with brain_tasks and file.');
     }
   }
   const out = [];
@@ -492,21 +492,21 @@ function unfinished(b, limit) {
 }
 
 // For the system prompt of every agent: where the job's lists stand, and what earlier jobs left open.
-function digest() {
+function digest({ solo = false } = {}) {
   const b = brainName();
   if (!b) return '';
   const lines = [];
   const refs = [];
   if (state.master) refs.push(state.master);
-  for (const [id, ref] of state.byAgent) if (/^m\d+$/.test(id) && !refs.some((r) => keyOf(r) === keyOf(ref))) refs.push(ref);
+  if (!solo) for (const [id, ref] of state.byAgent) if (/^m\d+$/.test(id) && !refs.some((r) => keyOf(r) === keyOf(ref))) refs.push(ref);
   const parts = [];
   for (const ref of refs.slice(0, 8)) {
     const doc = load(ref);
     if (doc) parts.push('[[' + nameOf(ref.path) + ']] ' + progress(doc.items).replace(' done', ''));
   }
-  if (parts.length) lines.push('Task lists of this job (the team’s todo, in the brain): ' + parts.join(' · ') + '.');
+  if (parts.length) lines.push('Task lists of this job: ' + parts.join(' · ') + '.');
   const old = unfinished(b, 3);
-  if (old.length) lines.push('Earlier task lists with open items: ' + old.map((o) => '[[' + o.name + ']] (' + o.open + ' open)').join(', ') + ' — continue one instead of starting it again.');
+  if (old.length) lines.push('Earlier task lists with open items: ' + old.map((o) => '[[' + o.name + ']] (' + o.open + ' open)').join(', ') + '. Reuse a list if it matches the current request.');
   return lines.join('\n');
 }
 
@@ -590,7 +590,7 @@ function act(agent, args) {
     if (!ref) return { error: 'No task file “' + oneLine(a.file, 60) + '”. Task files: ' + (list.map((n) => nameOf(n.path)).join(', ') || 'none') + '.' };
   } else {
     ref = fileOf(agent);
-    if (!ref) return { error: 'You have no task file. ' + (agent === 'main' ? 'Make one with brain_task_plan, or start a team (team_start makes the lists).' : 'Name one with file (brain_tasks lists them).') };
+    if (!ref) return { error: 'You have no task file. ' + (agent === 'main' ? 'Make one with brain_task_plan.' : 'Name one with file (brain_tasks lists them).') };
   }
   const doc = load(ref);
   if (!doc) return { error: 'That task file could not be read.' };
