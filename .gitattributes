@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Built from rust/crates/zenith-ui-wasm by scripts/build-wasm-ui.cjs: not hand-written
+# JavaScript, so GitHub's language bar and diffs leave it out.
+app/renderer/dom.js linguist-generated=true
