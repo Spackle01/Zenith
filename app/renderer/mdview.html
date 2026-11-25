@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: zenith: https:; font-src 'self'; connect-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: zenith: https:; font-src 'self'; connect-src 'self'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Markdown</title>
 <link rel="stylesheet" href="base.css">
@@ -10,8 +10,7 @@
 <link rel="stylesheet" href="mdview.css">
 </head>
 <body class="mv-page">
-<div id="mvRoot"></div>
-<script src="dom.js"></script>
+<script src="dom.js" data-page="mdview"></script>
 <script src="md.js"></script>
 <script src="mdview.js"></script>
 </body>

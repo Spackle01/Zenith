@@ -80,7 +80,7 @@ app.whenReady().then(async () => {
   const a1 = anth.seen[0] || {}, a2 = anth.seen[1] || {};
   check('the request goes to /v1/messages with the Anthropic headers and a stream body',
     Boolean(anth.seen[0]) && a1.url === '/v1/messages' && a1.headers['x-api-key'] === 'test-key' &&
-    a1.headers['anthropic-version'] === '2023-06-01' && a1.body.stream === true && a1.body.system === 'You are Zen.',
+    a1.headers['anthropic-version'] === '2023-06-01' && a1.body.stream === true && Array.isArray(a1.body.system) && a1.body.system[0].text === 'You are Zen.' && a1.body.system[0].cache_control && a1.body.system[0].cache_control.type === 'ephemeral',
     JSON.stringify({ url: a1.url, headers: a1.headers, body: a1.body && Object.keys(a1.body) }));
   check('the tools travel as input_schema', a1.body && a1.body.tools && a1.body.tools[0].name === 'read' &&
     a1.body.tools[0].input_schema.type === 'object', JSON.stringify(a1.body && a1.body.tools));

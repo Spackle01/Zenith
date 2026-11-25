@@ -16,6 +16,8 @@ app.setPath('userData', path.join(tmp, 'userData'));
 fs.mkdirSync(path.join(tmp, 'agents-home'), { recursive: true });
 fs.writeFileSync(path.join(tmp, 'agents-home', 'AGENTS.md'), 'GLOBAL-RULE: answer briefly.\n');
 process.env.ZENITH_AGENTS_HOME = path.join(tmp, 'agents-home');
+process.env.ZENITH_PLAN_CHECK = '0';
+process.env.ZENITH_GOAL_GATE = '0';         // these scripted leads write without a goal; the gate is tested in harness.test.cjs section A9
 process.env.ZENITH_IDLE_MS = '2500';
 process.env.ZENITH_RETRIES = '100,200,300';
 app.on('window-all-closed', () => {});
@@ -335,8 +337,8 @@ app.whenReady().then(async () => {
   swarm.noteUsage('main', { in: 200, out: 10 });
   const stepsH = swarm.usage().steps;
   check('one line a request for /stats steps: who, read, what its cache served, written, how long (estimates have no cache share)', stepsH.length === 2
-    && JSON.stringify(stepsH[0]) === JSON.stringify({ who: 'Lead', in: 1000, out: 50, cached: 800, ms: 2345, exact: true })
-    && JSON.stringify(stepsH[1]) === JSON.stringify({ who: 'Lead', in: 200, out: 10, cached: null, ms: null, exact: false }), JSON.stringify(stepsH));
+    && JSON.stringify(stepsH[0]) === JSON.stringify({ who: 'Lead', in: 1000, out: 50, cached: 800, ms: 2345, wait: 0, exact: true })
+    && JSON.stringify(stepsH[1]) === JSON.stringify({ who: 'Lead', in: 200, out: 10, cached: null, ms: null, wait: 0, exact: false }), JSON.stringify(stepsH));
   for (let i = 0; i < 450; i++) swarm.noteUsage('main', { in: i, out: 1 });
   check('the log keeps the newest 400 requests and hands the last 40 to the window; a new chat empties it', swarm.usage().steps.length === 40 && swarm.usage().steps[39].in === 449 && (swarm.reset(), swarm.usage().steps.length === 0));
 

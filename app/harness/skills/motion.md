@@ -1,16 +1,14 @@
 ---
 id: motion
 title: Motion
-use: Motion in pages and apps, not films: a few well-timed movements instead of everything moving
-sources: pbakaus/impeccable (Apache-2.0); vercel-labs/web-interface-guidelines; zarazhangrui/frontend-slides (MIT)
+use: Interruptible, purpose-built UI motion with tactile curves instead of reflex slop
+sources: pbakaus/impeccable (Apache-2.0); emilkowalski/skills; jakubkrehel/make-interfaces-feel-better; benjitaylor/skills stageshow
 ---
-"Dynamic" means the piece responds and has rhythm, not that everything moves.
-- One authored moment per view: the main element's entrance, or a transition that explains where things go; the rest appears quietly. Motion that answers the user (press, hover, drag, next step) is always welcome; motion that plays by itself needs a reason.
-- Durations: 100–150 ms for feedback; 150–300 ms for a change of state; 300–500 ms for a view or slide; up to 800 ms for the one focal entrance. Leaving is faster than arriving.
-- Easing: arrivals `cubic-bezier(0.16, 1, 0.3, 1)`; departures ease-in; movement across the screen ease-in-out; linear only for continuous loops. No bounce or elastic by reflex.
-- Stagger a group 60–100 ms apart, five or six steps at most.
-- Animate `transform` and `opacity` only (`filter` sparingly): never width, height, top or left, never `transition: all`. `transform-origin` sits where the movement physically starts.
-- Direction means something: forward one way, back the other; new things come from where the user acted. Input always interrupts; navigation never waits for an animation.
-- Ambient motion (drifting particles, slow parallax) stays slow, low in contrast and pausable; nothing blinks or pulses.
-- 60 frames per second: `will-change` only on what moves right now; pause loops when the view is hidden (`visibilitychange`, IntersectionObserver).
-- `@media (prefers-reduced-motion: reduce)`: a short fade instead of movement, ambient loops stopped.
+"Dynamic" means responsive physics and clear continuity, not everything floating on screen.
+- One authored focal entrance or 1–2 tactile micro-moments per screen; never bounce-animate every card in a grid.
+- Curves (Emil rule): ALWAYS use strong `ease-out` (`cubic-bezier(0.16, 1, 0.3, 1)`) for entrances, popovers, drawers, and user-triggered opens — never `ease-in` on entrance. Use `ease-in-out` for elements moving/morphing already on screen; exits run ~30% faster than entrances.
+- Interruptible physics: prefer CSS transitions and interruptible spring curves over locked keyframe sequences so rapid hovers, clicks, and cancellations feel instant.
+- Spatial continuity: anchor `transform-origin` at the trigger or edge where the element emerged; animate directional flow (forward/back) consistently.
+- Compositor-only: animate `transform`, `opacity`, and `clip-path` only (`filter` sparingly); never transition `width`, `height`, `top`, `left`, or `all`.
+- Timing bands: 100–150 ms micro-presses/hovers; 160–280 ms state changes/menus; 320–500 ms view/stage transitions; stagger sibling items 40–70 ms (cap at 5 items).
+- Scope & safety: pause ambient loops off-screen, honor `@media (prefers-reduced-motion: reduce)` with crisp opacity fades, and never put decorative pulsing dots on static labels.

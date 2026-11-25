@@ -3,8 +3,8 @@ id: composition
 title: Composition Manager
 use: Makes many parts one piece: lays the structure for builders and assembles their parts, or composes the result from others' material, words included.
 phase: compose
-skills: structure-and-contract, integration, slide-decks, clear-writing, clean-code
-worker_skills: clean-code
+skills: structure-and-contract, integration, slide-decks, clear-writing, clean-code, architecture-boundaries, frontend-composition
+worker_skills: clean-code, integration, frontend-composition
 after: idea, design
 level: high
 effort: medium

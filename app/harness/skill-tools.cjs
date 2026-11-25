@@ -14,8 +14,8 @@ const S = {
 
 const SKILL_GET = {
   name: 'skill_get',
-  description: 'List skills (one line each) or read one by id. Check the list before creating to avoid duplicates; read skill-creator first.',
-  parameters: S.obj({ id: S.str('Skill id; omit for list.') }),
+  description: 'Find a skill by words (query), list all (no arguments) or read one by id. Search before you start something that has a method; check before creating to avoid duplicates; read skill-creator first.',
+  parameters: S.obj({ id: S.str('Skill id to read in full.'), query: S.str('Words for what you need, e.g. "slide layout contrast"; returns the best matches.') }),
 };
 
 const SKILL_SAVE = {
@@ -37,14 +37,28 @@ const NAMES = new Set(DEFS.map((d) => d.name));
 
 const where = (k) => (k.plugin ? 'plugin ' + k.plugin : k.source === 'extension' ? 'yours' : 'built in');
 
-// ctx: { brain } whether the brain skills are listed too.
+// ctx: { brain, provider? } whether the brain skills are listed too, or a studio-scoped skill provider.
 async function call(name, args, ctx) {
   const a = args && typeof args === 'object' ? args : {};
+  const lib = (ctx && ctx.provider) || library;
   if (name === 'skill_get') {
     const id = String(a.id || '').trim().toLowerCase();
-    if (!id) return 'Skills (id [where]: use). Read one in full with skill_get {id}; make or change one with skill_save.\n' + library.skillList(null, { brain: Boolean(ctx && ctx.brain) });
-    const k = library.skill(id);
-    if (!k) return { error: 'No skill "' + id + '". The skills: ' + library.skills().map((x) => x.id).join(', ') + '.' };
+    const query = String(a.query || '').trim();
+    if (!id && query) {
+      const hits = lib.searchSkills(query, { brain: Boolean(ctx && ctx.brain) });
+      if (!hits.length) return 'No skill matches "' + query.slice(0, 80) + '". Try other words, or skill_get with no arguments lists them all (' + lib.skills().length + ').';
+      return 'Skills that match "' + query.slice(0, 80) + '" (best first). Read one in full with skill_get {id}.\n' + hits.map(lib.skillLine).join('\n');
+    }
+    if (!id) return 'Skills (id [where]: use). Read one in full with skill_get {id}; make or change one with skill_save.\n' + lib.skillList(null, { brain: Boolean(ctx && ctx.brain) });
+    const k = lib.skill(id);
+    if (!k) {
+      const brainOn = Boolean(ctx && ctx.brain);
+      const idHits = lib.skills().filter((x) => (!x.brain || brainOn) && (x.id.startsWith(id) || x.id.includes(id)));
+      const searchHits = lib.searchSkills(id.replace(/[-_]+/g, ' '), { brain: brainOn, limit: 3 });
+      const seen = new Set();
+      const near = [...idHits, ...searchHits].filter((x) => !seen.has(x.id) && seen.add(x.id)).slice(0, 3);
+      return { error: 'No skill "' + id + '".' + (near.length ? ' Close: ' + near.map((x) => x.id).join(', ') + '.' : ' The skills: ' + lib.skills().map((x) => x.id).join(', ') + '.') };
+    }
     return { id: k.id, title: k.title, use: k.use, where: where(k), ...(k.sources ? { sources: k.sources } : {}), body: k.body };
   }
   if (name === 'skill_save') {

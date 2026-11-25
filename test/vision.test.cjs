@@ -46,6 +46,19 @@ test('which models can see: named vision models and the big families yes, surely
   assert.equal(sees('opencode-go', 'beam-free'), 'yes');
 });
 
+test('what a vision model says when it will not look is a refusal, not a description (and a real description is not mistaken for one)', () => {
+  for (const no of ['', '   ', "I'm sorry, but I can't help with describing that image.", 'Sorry, I cannot assist with this request.', "I can't describe this picture.",
+    'I am unable to view the image you attached.', "I'm not able to see any picture here.", 'Unfortunately I cannot provide a description of this content.',
+    "This image violates my guidelines, so I won't describe it.", 'No image was attached to your message.', "I don't have the ability to view images.",
+    'I cannot assist with that request.', 'I apologize, but I am unable to comply.']) assert.equal(vision.refused(no), true, JSON.stringify(no));
+  for (const yes of ['A red circle on a white background, centred, about a third of the frame.', 'I can see a red circle on a white background.',
+    "The picture shows a sign that says \"Sorry, we're closed\" above a door.", "I don't see any text in the picture; it is a flat grey square.",
+    'Cannot-miss red banner across the top, logo at left, 3 buttons below.', 'A screenshot of an error dialog: "I\'m sorry, the file can\'t be opened" with an OK button at the bottom right.'.repeat(1)]) {
+    assert.equal(vision.refused(yes), false, yes);
+  }
+  assert.equal(vision.refused('x'.repeat(2000) + " I'm sorry"), false, 'a long text that happens to apologise is a description');
+});
+
 test('a message with pictures: parts in order, every picture named by the text before it, counted by a fixed amount', () => {
   const content = vision.compose('What is this?', [PIC, { ...PIC, name: 'b.png' }]);
   assert.deepEqual(content.map((p) => p.type), ['text', 'text', 'image_url', 'text', 'image_url']);
@@ -124,4 +137,29 @@ test('the MCP bridge hands a picture to the CLI as an image block next to the te
     srv.close();
     try { fs.unlinkSync(run); } catch (e) { /* gone */ }
   }
+});
+
+test('what the provider lists about a model beats the name, and a text-only model behind a CLI is not taken for one that sees', () => {
+  const sees = (provider, id, group) => vision.canSee({ group: group || 'api', provider, id });
+  assert.equal(sees('oc-list', 'deepseek-v4.1-flash'), 'no', 'by its name alone: text only');
+  vision.declare([{ id: 'oc-list', models: [{ id: 'deepseek-v4.1-flash', vision: true }, { id: 'plain-text', vision: false }, { id: 'unsaid' }] }]);
+  assert.equal(sees('oc-list', 'deepseek-v4.1-flash'), 'yes', 'the provider lists it with image input');
+  assert.equal(sees('oc-list', 'plain-text'), 'no');
+  assert.equal(sees('oc-list', 'unsaid'), 'maybe');
+  // what a real request showed beats what a list says
+  vision.learn({ provider: 'oc-list', id: 'deepseek-v4.1-flash' }, false);
+  assert.equal(sees('oc-list', 'deepseek-v4.1-flash'), 'no');
+  // Antigravity carries open models that read text only
+  assert.equal(sees('agy', 'gpt-oss-120b-medium', 'subs'), 'no');
+  assert.equal(sees('agy', 'gemini-4-neon', 'subs'), 'yes');
+  assert.equal(sees('claude-code', 'sonnet', 'subs'), 'yes');
+});
+
+test('a picture given in words never tells the model that it cannot see', () => {
+  const said = vision.described('sign.png', 'a blue sign with the text ZENITH 42');
+  assert.match(said, /ZENITH 42/);
+  assert.doesNotMatch(said, /cannot see|can't see|no vision|text only/i);
+  const lost = vision.undescribed('sign.png', 'no connected model could look at it');
+  assert.match(lost, /Do not guess/);
+  assert.doesNotMatch(lost, /you cannot see|you can't see/i);
 });

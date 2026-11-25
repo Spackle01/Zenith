@@ -3,8 +3,8 @@ id: tidy
 title: Cleanup Manager
 use: Beside the builders, on files nobody else builds: cleans code, writes tests and docs, sets up tooling. Not for building a part.
 phase: build
-skills: code-cleanup, clean-code, test-and-verify
-worker_skills: code-cleanup, test-and-verify
+skills: code-cleanup, clean-code, test-and-verify, safe-refactoring, docs-and-tooling
+worker_skills: code-cleanup, safe-refactoring, test-and-verify, docs-and-tooling
 level: medium
 effort: medium
 minutes: 8

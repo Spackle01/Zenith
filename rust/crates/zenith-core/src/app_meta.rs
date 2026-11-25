@@ -1,0 +1,336 @@
+//! Desktop main-process constants & path guards matching `app/main.cjs`.
+
+use regex::Regex;
+use serde_json::{Value, json};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+static UPDATER_HOSTS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:github\.com|api\.github\.com|(?:[a-z0-9-]+\.)*githubusercontent\.com)$")
+        .expect("updater hosts re")
+});
+static URL_PARTS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#\s]+)").expect("url parts re")
+});
+
+pub const EXTENSIONS_README: &str = "# Your own manager presets and skills\n\nZenith reads the files in this folder next to its built-in ones and marks them as extensions.\nA file with the id of a built-in preset or skill replaces it. A change takes effect the next time an agent starts.\n\n## A skill: skills/<id>.md\n\n    ---\n    id: house-style\n    title: House style\n    use: One line that says when this skill helps.\n    ---\n    The rules and methods, as plain Markdown. Keep it under a page.\n\n## A manager preset: presets/<id>.md\n\n    ---\n    id: sound\n    title: Sound Manager\n    use: One or two sentences: when the lead should pick this manager, and what it delivers.\n    skills: house-style, clean-code\n    worker_skills: clean-code\n    level: medium\n    effort: medium\n    minutes: 5\n    delegate: true\n    ---\n    How this manager works, written as instructions to it: what it does first,\n    what it delivers and where, what it hands to workers.\n\n## Header fields of a preset\n\n- skills: the skills the manager works by (ids, comma separated).\n- worker_skills: what its workers get when the manager names none.\n- level (low, medium, high) and effort (low, medium, high, xhigh, max): the defaults for its model.\n- minutes: how long its work should take.\n- delegate: false for a manager that works alone.\n- after: the presets it waits for when the lead gives no order, for example \"idea, design\".\n- architect: true for a manager that publishes the structure others build into.\n- tests: true for a manager that only starts on finished results.\n- reopen: true for a manager that may send finished work back to its owner.\n- phase (concept, research, design, build, compose, review): the section of Settings > Managers it is listed under. Anything else is listed under build.\n";
+
+#[must_use]
+pub fn mime_for_ext(ext: &str) -> &'static str {
+    let e = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    match e.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "pdf" => "application/pdf",
+        "json" => "application/json",
+        "txt" => "text/plain; charset=utf-8",
+        "md" => "text/markdown; charset=utf-8",
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" | "jsx" => "text/javascript; charset=utf-8",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "ttf" => "font/ttf",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        _ => "application/octet-stream",
+    }
+}
+
+fn norm_cmp_path(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    if cfg!(windows) {
+        s.to_ascii_lowercase()
+    } else {
+        s
+    }
+}
+
+fn inside(root: &Path, target: &Path) -> bool {
+    let r = norm_cmp_path(root);
+    let t = norm_cmp_path(target);
+    let r_sep = if r.ends_with('/') { r.clone() } else { format!("{r}/") };
+    t == r || t.starts_with(&r_sep)
+}
+
+#[must_use]
+pub fn allowed_path(raw: &str, workspace: Option<&Path>, home: &Path) -> Option<PathBuf> {
+    if raw.trim().is_empty() {
+        return None;
+    }
+    let candidate = Path::new(raw);
+    let abs = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(candidate)
+    };
+    let clean = std::fs::canonicalize(&abs).unwrap_or(abs);
+    if workspace.is_some_and(|w| inside(w, &clean)) || inside(home, &clean) {
+        Some(clean)
+    } else {
+        None
+    }
+}
+
+#[must_use]
+pub fn safe_studio_path(root: &Path, raw: &str) -> Option<Value> {
+    let clean = raw.trim().trim_start_matches(['/', '\\']);
+    if clean.is_empty() {
+        return None;
+    }
+    let abs = root.join(clean);
+    let abs_norm = std::fs::canonicalize(&abs).unwrap_or_else(|_| normalize_dotdot(&abs));
+    let root_norm = std::fs::canonicalize(root).unwrap_or_else(|_| normalize_dotdot(root));
+    if !inside(&root_norm, &abs_norm) {
+        return None;
+    }
+    Some(json!({
+        "abs": abs.to_string_lossy().into_owned(),
+        "rel": clean.replace('\\', "/"),
+    }))
+}
+
+fn normalize_dotdot(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+#[must_use]
+pub fn note_bounds(geo: &Value, count: usize, area: Option<&Value>) -> Value {
+    let gw = geo.get("width").and_then(Value::as_i64).unwrap_or(0);
+    let gh = geo.get("height").and_then(Value::as_i64).unwrap_or(0);
+    let w = if gw > 0 { gw } else { 760 };
+    let h = if gh > 0 { gh } else { 720 };
+    let gx = geo.get("x").and_then(Value::as_i64);
+    let gy = geo.get("y").and_then(Value::as_i64);
+    if let (Some(px), Some(py)) = (gx, gy) {
+        let off = i64::try_from(count % 6).unwrap_or(0) * 28;
+        let x = px + off;
+        let y = py + off;
+        if let Some(a) = area {
+            let ax = a.get("x").and_then(Value::as_i64).unwrap_or(0);
+            let ay = a.get("y").and_then(Value::as_i64).unwrap_or(0);
+            let aw = a.get("width").and_then(Value::as_i64).unwrap_or(1920);
+            let ah = a.get("height").and_then(Value::as_i64).unwrap_or(1080);
+            if x < ax - w + 120 || x > ax + aw - 120 || y < ay || y > ay + ah - 60 {
+                return json!({ "width": w, "height": h });
+            }
+        }
+        return json!({ "width": w, "height": h, "x": x, "y": y });
+    }
+    json!({ "width": w, "height": h })
+}
+
+#[must_use]
+pub fn check_news_image_url(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+#[must_use]
+pub fn check_update_url(raw: &str, allow_http: bool) -> Value {
+    let Some(caps) = URL_PARTS_RE.captures(raw.trim()) else {
+        return json!({ "ok": false, "error": "Not an address." });
+    };
+    let proto = caps.get(1).map_or("", |m| m.as_str()).to_ascii_lowercase();
+    let authority = caps.get(2).map_or("", |m| m.as_str());
+    let host_no_auth = authority.rsplit('@').next().unwrap_or("");
+    let hostname = if let Some(rest) = host_no_auth.strip_prefix('[') {
+        rest.split(']').next().map_or(host_no_auth, |h| h)
+    } else {
+        host_no_auth.split(':').next().unwrap_or("")
+    };
+    let ok_https = proto == "https" && UPDATER_HOSTS_RE.is_match(hostname);
+    let ok_local = allow_http
+        && proto == "http"
+        && matches!(hostname, "127.0.0.1" | "localhost" | "::1");
+    if ok_https || ok_local {
+        json!({ "ok": true })
+    } else {
+        json!({ "ok": false, "error": "Not an address updates may come from." })
+    }
+}
+
+#[must_use]
+pub fn format_updater_http_err(kind: &str, status: u16) -> String {
+    if kind == "download" {
+        return format!("The download was refused ({status}).");
+    }
+    match status {
+        403 | 429 => "GitHub is limiting requests right now.".to_string(),
+        _ => format!("GitHub answered {status}."),
+    }
+}
+
+#[must_use]
+pub fn updater_confirm_spec(current: &str, version: &str, size: u64, notes: &str) -> Value {
+    let mut detail = format!("Installed: {current}\nNew: {version}");
+    if size > 0 {
+        let mb = size * 10 / (1024 * 1024);
+        let _ = write!(detail, "\nSize: {}.{} MB", mb / 10, mb % 10);
+    }
+    let clean_notes = notes.trim();
+    if !clean_notes.is_empty() {
+        let _ = write!(detail, "\n\n{clean_notes}");
+    }
+    json!({
+        "title": "Install update",
+        "message": format!("Install Zenith {version}?"),
+        "detail": detail,
+        "buttons": ["Cancel", "Install and restart"],
+    })
+}
+
+fn expand_home_path(raw: &str, workspace: Option<&Path>, home: &Path) -> Option<PathBuf> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let expanded = if s == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\")) {
+        home.join(rest)
+    } else {
+        let cand = Path::new(s);
+        if cand.is_absolute() {
+            cand.to_path_buf()
+        } else {
+            workspace.unwrap_or(home).join(cand)
+        }
+    };
+    allowed_path(&expanded.to_string_lossy(), workspace, home)
+}
+
+#[must_use]
+pub fn news_file_op(op: &str, raw: &str, workspace: Option<&Path>, home: &Path, max_bytes: usize) -> Value {
+    let Some(abs) = expand_home_path(raw, workspace, home) else {
+        return Value::Null;
+    };
+    let Ok(meta) = std::fs::metadata(&abs) else {
+        return Value::Null;
+    };
+    if !meta.is_file() {
+        return Value::Null;
+    }
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    match op {
+        "stat" => json!(format!("{mtime_ms}|{}", meta.len())),
+        "info" => json!({
+            "path": abs.to_string_lossy().into_owned(),
+            "name": abs.file_name().and_then(|s| s.to_str()).unwrap_or(""),
+            "size": meta.len(),
+        }),
+        "read" => {
+            use std::io::{Read, Seek, SeekFrom};
+            let len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+            if len <= max_bytes {
+                return std::fs::read_to_string(&abs).map_or(Value::Null, Value::String);
+            }
+            let Ok(mut f) = std::fs::File::open(&abs) else {
+                return Value::Null;
+            };
+            let start = meta.len().saturating_sub(u64::try_from(max_bytes).unwrap_or(u64::MAX));
+            if f.seek(SeekFrom::Start(start)).is_err() {
+                return Value::Null;
+            }
+            let mut buf = vec![0u8; max_bytes];
+            let Ok(n) = f.read(&mut buf) else {
+                return Value::Null;
+            };
+            json!(String::from_utf8_lossy(&buf[..n]).into_owned())
+        }
+        _ => Value::Null,
+    }
+}
+
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = ((bytes[i + 1] as char).to_digit(16), (bytes[i + 2] as char).to_digit(16))
+            && let Ok(b) = u8::try_from(hi * 16 + lo)
+        {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[must_use]
+pub fn parse_zenith_url(url_str: &str, workspace: Option<&Path>, home: &Path) -> Value {
+    let rest = url_str.trim().strip_prefix("zenith://").unwrap_or("");
+    let (host_part, tail) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host_part.split(['?', '#']).next().unwrap_or("");
+    let path_only = tail.split(['?', '#']).next().unwrap_or("");
+    if host == "news" {
+        return json!({ "kind": "news", "id": path_only });
+    }
+    if host == "component" {
+        return json!({ "kind": "component", "id": percent_decode(path_only) });
+    }
+    if host == "preview" {
+        let rel = percent_decode(path_only).trim_start_matches('/').to_string();
+        let Some(ws) = workspace else {
+            return json!({ "kind": "denied" });
+        };
+        let Some(loc) = safe_studio_path(ws, &rel) else {
+            return json!({ "kind": "denied" });
+        };
+        let abs = loc["abs"].as_str().unwrap_or("");
+        let clean_rel = loc["rel"].as_str().unwrap_or("");
+        let ext = Path::new(abs).extension().and_then(|s| s.to_str()).unwrap_or("");
+        let is_html = ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm");
+        return json!({
+            "kind": "preview",
+            "abs": abs,
+            "rel": clean_rel,
+            "mime": mime_for_ext(ext),
+            "isHtml": is_html,
+            "injectTokens": is_html && clean_rel.to_ascii_lowercase().starts_with("components/"),
+        });
+    }
+    let q_val = url_str
+        .split_once('?')
+        .and_then(|(_, q)| q.split('#').next())
+        .into_iter()
+        .flat_map(|q| q.split('&'))
+        .find_map(|kv| kv.strip_prefix("p="))
+        .map(percent_decode)
+        .unwrap_or_default();
+    let Some(abs) = allowed_path(&q_val, workspace, home) else {
+        return json!({ "kind": "denied" });
+    };
+    let ext = abs.extension().and_then(|s| s.to_str()).unwrap_or("");
+    json!({
+        "kind": "local",
+        "abs": abs.to_string_lossy().into_owned(),
+        "mime": mime_for_ext(ext),
+    })
+}

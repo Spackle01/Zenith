@@ -3,8 +3,8 @@ id: motion-designer
 title: Motion Designer Manager
 use: A film made in code: video, animation, showreel, launch film, animated logo. Brief to MP4. Not motion inside a page (design).
 phase: build
-skills: film-in-code, web-research
-worker_skills: film-in-code
+skills: film-in-code, remotion-engineering, motion-sound-sync, web-research
+worker_skills: film-in-code, remotion-engineering, motion-sound-sync
 level: high
 effort: medium
 minutes: 30

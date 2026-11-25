@@ -3,8 +3,8 @@ id: backend
 title: Backend Manager
 use: Needs a server, an API, stored data, accounts or integrations: interface first so others can build against it, then the build.
 phase: build
-skills: api-design, backend-security, service-basics, clean-code, debugging
-worker_skills: api-design, backend-security, service-basics, clean-code
+skills: api-design, backend-security, service-basics, clean-code, debugging, database-engineering, resilience-observability
+worker_skills: api-design, backend-security, service-basics, clean-code, database-engineering
 level: high
 effort: medium
 minutes: 8

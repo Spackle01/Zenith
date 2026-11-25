@@ -1,0 +1,20 @@
+[package]
+name = "zenith-tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+globset.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+zenith-codex = { path = "../zenith-codex" }
+zenith-core = { path = "../zenith-core" }
+zenith-vcs = { path = "../zenith-vcs" }

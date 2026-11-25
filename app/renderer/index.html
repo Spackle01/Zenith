@@ -2,166 +2,28 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: zenith: https:; font-src 'self'; connect-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: zenith: https:; font-src 'self'; connect-src 'self'; frame-src 'self' zenith: blob:;">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Zenith</title>
 <link rel="stylesheet" href="base.css">
 <link rel="stylesheet" href="styles.css">
 <link rel="stylesheet" href="news.css">
+<link rel="stylesheet" href="studios/design/design-studio.css">
 </head>
 <body>
-<div class="app">
-  <header class="bar">
-    <nav class="side-nav" aria-label="Workspace">
-      <button type="button" class="side-btn" id="btnProject">
-        <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5h4.5l1.5 1.5h7v8.5h-13z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M8 7.5v4M6 9.5h4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
-        <span class="lbl"><span>New Folder</span></span>
-      </button>
-      <button type="button" class="side-btn" id="btnArtifacts">
-        <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="9" y="2" width="5" height="5" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="2" y="9" width="5" height="5" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="9" y="9" width="5" height="5" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
-        <span class="lbl"><span>Artifacts</span></span>
-      </button>
-      <button type="button" class="side-btn" id="btnPlugins" aria-pressed="false" aria-controls="pluginsPane">
-        <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 1.5v3M10.5 1.5v3M3.5 4.5h9v3a4.5 4.5 0 0 1-9 0z M8 12v2.5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <span class="lbl"><span>Plugins</span></span>
-      </button>
-      <button type="button" class="side-btn" id="btnDesign">
-        <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><g transform="rotate(45 8 8)" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><rect x="6.65" y="0.4" width="2.7" height="7" rx="1.35" fill="none"/><rect x="5.6" y="7.4" width="4.8" height="2.3" rx="0.6" fill="none"/><path d="M5.9 9.7c-.2 2.1.6 3.9 2.1 5.5 1.5-1.6 2.3-3.4 2.1-5.5z" fill="currentColor"/></g></svg>
-        <span class="lbl"><span>Design</span></span>
-      </button>
-      <button type="button" class="side-btn" id="btnBrain">
-        <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.6C7.3 2.5 5.5 2.3 4.7 3.4 3.2 3.2 2 4.5 2.3 6 1.2 6.7 1.1 8.5 2.1 9.3 1.9 10.8 3.2 12 4.7 11.8 5.4 12.9 7.2 13.1 8 12.1"/><path d="M8 3.6C8.7 2.5 10.5 2.3 11.3 3.4 12.8 3.2 14 4.5 13.7 6 14.8 6.7 14.9 8.5 13.9 9.3 14.1 10.8 12.8 12 11.3 11.8 10.6 12.9 8.8 13.1 8 12.1"/><path d="M8 3.6v8.5"/><path d="M5.9 5.4c-.9.2-1.4 1-1.2 1.9M6.1 9.3c-.8-.4-1.8-.2-2.3.5"/><path d="M10.1 5.4c.9.2 1.4 1 1.2 1.9M9.9 9.3c.8-.4 1.8-.2 2.3.5"/></g></svg>
-        <span class="lbl"><span>Brain</span></span>
-      </button>
-    </nav>
-    <div class="bar-path" id="barPath" aria-live="polite"><span class="bp-dir"><span></span></span><span class="bp-name"></span></div>
-    <span class="spacer"></span>
-    <div class="winctl">
-      <button class="wc-min" aria-label="Minimize"><svg width="14" height="14" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M2.5 6h7"/></svg></button>
-      <button class="wc-max" aria-label="Maximize"><svg width="14" height="14" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2.4" y="2.4" width="7.2" height="7.2" rx="2"/></svg></button>
-      <button class="wc-close" aria-label="Close"><svg width="14" height="14" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M3 3l6 6M9 3l-6 6"/></svg></button>
-    </div>
-  </header>
-
-  <div class="main">
-    <aside class="panel files">
-      <div class="files-body">
-        <div class="files-scroll">
-          <div class="counts" id="counts">Agents active: <b id="countN">0</b></div>
-          <nav class="bm" id="bm" aria-label="Agents"></nav>
-        </div>
-        <section class="news-pane" id="newsPane" aria-label="News">
-          <div class="news-scroll" id="newsScroll"><div class="news-grid" id="newsGrid"></div></div>
-        </section>
-        <section class="plugins-pane" id="pluginsPane" aria-label="Plugins" aria-hidden="true" inert>
-          <form class="pl-form" id="plForm" novalidate>
-            <div class="pl-field">
-              <input class="pl-input" id="plUrl" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Enter a GitHub link" aria-label="GitHub link">
-              <button class="pl-install" id="plInstall" type="submit">Install</button>
-            </div>
-          </form>
-          <div class="pl-mcp-row">
-            <button class="pl-mcp" id="plMcp" type="button">Connect MCP</button>
-            <button class="pl-mcp pl-api" id="plApi" type="button" disabled>Connect API</button>
-          </div>
-          <div class="pl-status" id="plStatus" role="status" aria-live="polite"></div>
-          <nav class="pl-choose" id="plChoose" aria-label="Plugins in this marketplace" hidden></nav>
-          <nav class="pl-list" id="plList" aria-label="Installed plugins"></nav>
-          <div class="pl-empty" id="plEmpty" hidden>No plugins or MCP servers</div>
-          <a class="pl-topic" href="https://github.com/topics/dsh-plugin" target="_blank" rel="noopener noreferrer">https://github.com/topics/dsh-plugin</a>
-        </section>
-        <section class="design-pane" id="designPane" aria-label="Designs" aria-hidden="true" inert>
-          <div class="ds-top">
-            <span class="ds-title">Designs</span>
-            <button class="ds-create" id="dsCreate" type="button" title="Make a design of your own with Zen">Create your own</button>
-          </div>
-          <nav class="ds-list" id="dsList" aria-label="Design library"></nav>
-          <div class="ds-empty" id="dsEmpty" hidden>Loading designs…</div>
-        </section>
-        <section class="brain-pane" id="brainPane" aria-label="Brain" aria-hidden="true" inert>
-          <nav class="bt" id="btTree" aria-label="Projects and brains"></nav>
-        </section>
-      </div>
-      <div class="files-foot">
-        <button type="button" class="disp-btn" id="btnAgents" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="3.1" r="1.7"/><circle cx="3.2" cy="12.2" r="1.7"/><circle cx="12.8" cy="12.2" r="1.7"/><path d="M7.1 4.5 4 10.5M8.9 4.5 12 10.5M4.9 12.2h6.2"/></svg><span>Display Agents</span></button>
-        <div class="foot-btns">
-          <button class="theme-btn upd-btn" id="btnUpdate" aria-label="Zenith is up to date" title="Zenith is up to date"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 8A5.2 5.2 0 1 1 11.6 4.3"/><path d="M11.9 1.6v2.9H9"/></svg><svg class="upd-ring" width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="13" pathLength="100"/></svg><i class="upd-dot"></i></button>
-          <button class="theme-btn" id="theme" aria-label="Toggle theme"><svg width="15" height="15" viewBox="0 0 12 12"><circle cx="6" cy="6" r="5.5" fill="none" stroke="currentColor"/><path d="M6 .5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/></svg></button>
-          <button class="theme-btn" id="btnSettings" aria-label="Settings"><svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg></button>
-        </div>
-      </div>
-    </aside>
-
-    <section class="stage" id="stage">
-      <canvas id="glv" aria-hidden="true"></canvas>
-      <canvas id="cv"></canvas>
-      <div class="agent-orb" id="agentOrb" aria-hidden="true" hidden>
-        <canvas></canvas>
-        <div class="agent-orb-label"></div>
-      </div>
-      <div class="gv" id="gv" hidden></div>
-      <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
-    </section>
-
-    <aside class="panel chat">
-      <div class="chat-actions">
-        <button type="button" class="side-btn" id="btnNewChat"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8.6v3.4a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 12V4A1.5 1.5 0 0 1 4 2.5h3.4"/><path d="M11.6 2.1a1.27 1.27 0 0 1 1.8 1.8L8.3 9l-2.3.5.5-2.3z"/></svg><span class="lbl"><span>New chat</span></span></button>
-        <button type="button" class="side-btn" id="btnHistory"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 8a5.4 5.4 0 1 0 1.6-3.8"/><path d="M2.4 2.2v2.6h2.6"/><path d="M8 5.2V8l2 1.3"/></svg><span class="lbl"><span>History</span></span></button>
-        <div class="wm" id="wm">
-          <button type="button" class="side-btn wm-btn" id="btnWorkMode" data-mode="subagents" aria-haspopup="menu" aria-expanded="false" aria-controls="wmMenu" title="AI work mode: who does the work">
-            <svg class="wm-ico wm-team" width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="3.1" r="1.7"/><circle cx="3.2" cy="12.2" r="1.7"/><circle cx="12.8" cy="12.2" r="1.7"/><path d="M7.1 4.5 4 10.5M8.9 4.5 12 10.5M4.9 12.2h6.2"/></svg>
-            <svg class="wm-ico wm-solo" width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="8" cy="8" r="4.6"/><circle cx="8" cy="8" r="1.3" fill="currentColor" stroke="none"/></svg>
-            <span class="lbl"><span id="wmName">Subagents</span></span>
-            <svg class="wm-chev" width="9" height="9" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 4.6 6 7.8l3.2-3.2"/></svg>
-          </button>
-          <div class="wm-menu" id="wmMenu" role="menu" aria-label="AI work mode" hidden>
-            <button type="button" class="wm-opt" role="menuitemradio" data-mode="subagents" aria-checked="true">
-              <span class="wm-opt-ico" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="3.1" r="1.7"/><circle cx="3.2" cy="12.2" r="1.7"/><circle cx="12.8" cy="12.2" r="1.7"/><path d="M7.1 4.5 4 10.5M8.9 4.5 12 10.5M4.9 12.2h6.2"/></svg></span>
-              <span class="wm-opt-name">Subagents</span>
-              <span class="wm-tick" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.4 6.4 4.9 8.9 9.6 3.6"/></svg></span>
-            </button>
-            <button type="button" class="wm-opt" role="menuitemradio" data-mode="agent" aria-checked="false">
-              <span class="wm-opt-ico" aria-hidden="true"><svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="8" cy="8" r="4.6"/><circle cx="8" cy="8" r="1.3" fill="currentColor" stroke="none"/></svg></span>
-              <span class="wm-opt-name">Agent</span>
-              <span class="wm-tick" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.4 6.4 4.9 8.9 9.6 3.6"/></svg></span>
-            </button>
-            <div class="wm-sep" aria-hidden="true"></div>
-            <button type="button" class="wm-brain" id="wmBrain" role="menuitemcheckbox" aria-checked="false">
-              <span class="wm-opt-ico" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.6C7.3 2.5 5.5 2.3 4.7 3.4 3.2 3.2 2 4.5 2.3 6 1.2 6.7 1.1 8.5 2.1 9.3 1.9 10.8 3.2 12 4.7 11.8 5.4 12.9 7.2 13.1 8 12.1"/><path d="M8 3.6C8.7 2.5 10.5 2.3 11.3 3.4 12.8 3.2 14 4.5 13.7 6 14.8 6.7 14.9 8.5 13.9 9.3 14.1 10.8 12.8 12 11.3 11.8 10.6 12.9 8.8 13.1 8 12.1"/><path d="M8 3.6v8.5"/></svg></span>
-              <span class="wm-opt-name">Brain</span>
-              <span class="wm-switch" aria-hidden="true"><i></i></span>
-            </button>
-          </div>
-        </div>
-      </div>
-      <div class="chat-stage" id="chatStage">
-        <div class="log" id="log"></div>
-        <div class="hist" id="hist" aria-hidden="true"><input type="search" class="hm-find" id="hmFind" aria-label="Search history" placeholder="Search" autocomplete="off" spellcheck="false"><nav class="hm" id="hm" aria-label="History"></nav></div>
-      </div>
-      <div class="composer"><div class="pb" id="pb"></div></div>
-      <input type="file" id="filePick" multiple hidden>
-    </aside>
-  </div>
-</div>
-
-
-<div class="ds-peek" id="dsPeek" aria-hidden="true"><img alt=""><div class="ds-peek-meta"></div></div>
-
-<!--
-  The Prompt Bar, Branched Menu and Thought Line below are vanilla-JS ports of React Bits components.
-  React Bits — MIT + Commons Clause License Condition v1.0 — Copyright (c) 2026 David Haz.
-  Full notice: THIRD_PARTY_NOTICES.md
--->
-<script src="dom.js"></script>
+<script src="dom.js" data-page="index"></script>
 <script src="md.js"></script>
 <script src="secrets.js"></script>
 <script src="transcript.js"></script>
 <script src="brain.js"></script>
-<script src="agent-orb-points.js"></script>
+<script src="studios/registry.js"></script>
 <script src="agent-orb.js"></script>
 <script src="app.js"></script>
+<script src="browser.js"></script>
+<script src="managers.js"></script>
 <script src="plugins.js"></script>
 <script src="designs.js"></script>
+<script src="studios/design/design-studio.js"></script>
 <script src="melt.js"></script>
 <script src="news.js"></script>
 <script src="motion.js"></script>

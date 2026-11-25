@@ -6,6 +6,7 @@
 
 const fs = require('node:fs');
 const http = require('node:http');
+const agent = new http.Agent({ keepAlive: true, maxSockets: 16 });
 
 let run;
 try { run = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')); } catch (e) { process.exit(1); }
@@ -14,7 +15,7 @@ function post(route, body) {
   return new Promise((resolve, reject) => {
     const data = JSON.stringify({ token: run.token, agent: run.agent, ...body });
     const u = new URL(route, run.url);
-    const req = http.request(u, { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } }, (res) => {
+    const req = http.request(u, { agent, method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } }, (res) => {
       let s = '';
       res.setEncoding('utf8');
       res.on('data', (d) => { s += d; });

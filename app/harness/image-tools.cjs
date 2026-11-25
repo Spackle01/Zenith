@@ -7,27 +7,14 @@
 // It reads files only: the workspace, the folder of the user's attachments, the places Zenith itself writes to and, when the user
 // asks for a picture elsewhere, that file (approveOutside: Zenith asks first in Ask access, lets it through in Turbo).
 
+const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const rust = require('../rust-bridge.cjs');
 const vision = require('../vision.cjs');
 
 const MAX_PICTURES = 6;
-
-const def = {
-  name: 'view_image',
-  description:
-    'View a picture (png, jpg, webp, gif, bmp, svg, avif) in your context after this call; pass paths for multiple. Non-vision models receive a description steered by question. Not for text (use read).',
-  parameters: {
-    type: 'object',
-    properties: {
-      path: { type: 'string', description: 'Image path (workspace-relative, attachment, or user-specified external path).' },
-      paths: { type: 'array', items: { type: 'string' }, description: 'Multiple image paths instead of path (max ' + MAX_PICTURES + ').' },
-      question: { type: 'string', description: 'Optional focus for non-vision description.' },
-    },
-    required: [],
-    additionalProperties: false,
-  },
-};
+const def = rust.callSync('tools.defs.get', { group: 'image' })[0];
 
 const within = (root, abs) => {
   const fold = process.platform === 'win32';
@@ -62,6 +49,22 @@ function createImageTools(options) {
     return { abs, shown };
   }
 
+  // A name a model wrote slightly wrong: HTML entities in it ("&quot;" for a quote), or the ending left off or changed. The one file it can only
+  // mean is used; otherwise the nearest names in the folder are offered. -> { abs } | { hint } | null
+  const ENTITIES = { '&quot;': '"', '&amp;': '&', '&#39;': "'", '&apos;': "'", '&lt;': '<', '&gt;': '>' };
+  async function nearest(abs) {
+    const dir = path.dirname(abs), base = path.basename(abs);
+    const decoded = base.replace(/&(?:quot|amp|apos|lt|gt|#39);/g, (m) => ENTITIES[m]);
+    if (decoded !== base) { try { if ((await fs.promises.stat(path.join(dir, decoded))).isFile()) return { abs: path.join(dir, decoded) }; } catch (e) { /* not that either */ } }
+    let names;
+    try { names = await fs.promises.readdir(dir); } catch (e) { return null; }
+    const stem = (n) => n.replace(/\.[^.]+$/, '').toLowerCase();
+    const same = names.filter((n) => vision.isImageName(n) && stem(n) === stem(decoded));
+    if (same.length === 1) return { abs: path.join(dir, same[0]) };
+    const close = names.filter((n) => vision.isImageName(n) && n.slice(0, 6).toLowerCase() === decoded.slice(0, 6).toLowerCase()).slice(0, 3);
+    return close.length ? { hint: ' Pictures there with a similar name: ' + close.join(', ') + '.' } : null;
+  }
+
   async function call(agent, name, args) {
     if (name !== 'view_image') return { error: 'Unknown tool: ' + name };
     const a = args && typeof args === 'object' ? args : {};
@@ -69,11 +72,19 @@ function createImageTools(options) {
     if (!asked.length) return { error: 'Give path (one picture) or paths (several).' };
     const question = typeof a.question === 'string' ? a.question.trim().slice(0, 600) : '';
     const done = [], failed = [];
-    for (const p of asked) {
-      const t = await locate(agent, p);
+    for (let p of asked) {
+      let t = await locate(agent, p);
       if (t.error) { failed.push(t.error); continue; }
-      const img = await vision.fromFile(t.abs);
-      if (img.error) { failed.push(t.shown + ': ' + img.error); continue; }
+      let img = await vision.fromFile(t.abs);
+      let hint = '';
+      if (img.error && /^No such file/.test(img.error)) {
+        const near = await nearest(t.abs);
+        if (near && near.abs) {
+          const fixed = await vision.fromFile(near.abs);
+          if (!fixed.error) { img = fixed; const root = getRoot(); t = { abs: near.abs, shown: root && within(root, near.abs) ? path.relative(root, near.abs).split(path.sep).join('/') : path.basename(near.abs) }; }
+        } else if (near && near.hint) hint = near.hint;
+      }
+      if (img.error) { failed.push(t.shown + ': ' + img.error + hint); continue; }
       vision.push(agent, { name: t.shown, mediaType: img.mediaType, data: img.data, width: img.width, height: img.height, question });
       done.push(t.shown + ' (' + img.width + '×' + img.height + (img.scaled ? ', scaled down from ' + img.scaled.width + '×' + img.scaled.height : '') + ', ' + Math.max(1, Math.round(img.bytes / 1024)) + ' KB)');
     }

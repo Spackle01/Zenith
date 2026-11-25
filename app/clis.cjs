@@ -1,9 +1,5 @@
 'use strict';
 
-// Subscription connections: locally installed coding CLIs (Claude Code, Codex, Antigravity).
-// "Connect" finds the binary and reads its version; "Update" runs the CLI's own
-// `update` command. Nothing here runs a model yet.
-
 const { app } = require('electron');
 const { spawn } = require('node:child_process');
 const { killTree } = require('./proctree.cjs');
@@ -11,154 +7,70 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { jsonStore } = require('./fsutil.cjs');
-
-const WIN = process.platform === 'win32';
-const home = os.homedir();
-const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
-const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
-
-const CLIS = {
-  'claude-code': {
-    bin: 'claude',
-    known: () => WIN
-      ? [path.join(home, '.local', 'bin', 'claude.exe'), path.join(appData, 'npm', 'claude.cmd'), path.join(localAppData, 'Programs', 'claude', 'claude.exe')]
-      : [path.join(home, '.local', 'bin', 'claude'), path.join(home, '.claude', 'local', 'claude'), '/usr/local/bin/claude', '/opt/homebrew/bin/claude'],
-  },
-  codex: {
-    bin: 'codex',
-    known: () => WIN
-      ? [path.join(appData, 'npm', 'codex.cmd'), path.join(home, '.local', 'bin', 'codex.exe'), path.join(localAppData, 'Programs', 'codex', 'codex.exe')]
-      : [path.join(home, '.local', 'bin', 'codex'), '/usr/local/bin/codex', '/opt/homebrew/bin/codex'],
-  },
-  // Antigravity CLI (Google). Its installer puts agy.exe in %LOCALAPPDATA%\agy\bin and ~/.local/bin/agy elsewhere.
-  agy: {
-    bin: 'agy',
-    known: () => WIN
-      ? [path.join(localAppData, 'agy', 'bin', 'agy.exe'), path.join(home, '.local', 'bin', 'agy.exe')]
-      : [path.join(home, '.local', 'bin', 'agy'), '/usr/local/bin/agy', '/opt/homebrew/bin/agy'],
-  },
-};
 const agy = require('./agy.cjs');
+const rust = require('./rust-bridge.cjs');
 
-const file = () => path.join(app.getPath('userData'), 'clis.json');
-const { load, save } = jsonStore(file);
+const WIN = process.platform === 'win32', home = os.homedir(), CLIS = { 'claude-code': { bin: 'claude' }, codex: { bin: 'codex' }, agy: { bin: 'agy' } };
+const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+const { load, save } = jsonStore(() => path.join(app.getPath('userData'), 'clis.json'));
+const fileCache = new Map(), modelsCache = new Map(), modelsPending = new Map(), live = {}, updating = new Set();
+let agyModels = null;
 
-const FILE_TTL = 10000;
-const fileCache = new Map(); // path -> { at, ok }
 function isFile(p) {
   if (!p) return false;
-  const now = Date.now();
-  const hit = fileCache.get(p);
-  if (hit && now - hit.at < FILE_TTL) return hit.ok;
-  let ok = false;
-  try { ok = fs.statSync(p).isFile(); } catch (e) {}
+  const now = Date.now(), hit = fileCache.get(p);
+  if (hit && now - hit.at < 10000) return hit.ok;
+  let ok = false; try { ok = fs.statSync(p).isFile(); } catch (e) {}
   fileCache.set(p, { at: now, ok });
   if (fileCache.size > 64) fileCache.delete(fileCache.keys().next().value);
   return ok;
 }
-const inTemp = (p) => path.resolve(p).toLowerCase().startsWith(path.resolve(os.tmpdir()).toLowerCase());
 
-const MAX_RUN_OUT = 2 * 1024 * 1024;
-const killProc = (child) => { killTree(child); };
-
-// Run a CLI without a shell window; .cmd shims need cmd.exe on Windows.
 function run(bin, args, timeoutMs) {
   return new Promise((resolve) => {
-    let cmd = bin, argv = args, opts = { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] };
-    if (WIN && /\.(cmd|bat)$/i.test(bin)) {
-      cmd = process.env.ComSpec || 'cmd.exe';
-      argv = ['/d', '/s', '/c', '"' + ['"' + bin + '"', ...args].join(' ') + '"'];
-      opts.windowsVerbatimArguments = true;
-    }
+    const spec = rust.callSync('codex.clis.build_spawn_cmd', { bin: String(bin || ''), args: (args || []).map(String), isWindows: WIN, comspec: process.env.ComSpec || 'cmd.exe' });
+    let child; try { child = spawn(spec.cmd, spec.argv, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...(spec.verbatim ? { windowsVerbatimArguments: true } : {}) }); } catch (e) { return resolve({ code: -1, out: '' }); }
     let out = '', done = false;
-    let child;
-    try { child = spawn(cmd, argv, opts); } catch (e) { resolve({ code: -1, out: '' }); return; }
-    const finish = (code) => { if (done) return; done = true; clearTimeout(timer); resolve({ code, out }); };
-    const timer = setTimeout(() => { killProc(child); finish(-1); }, timeoutMs);
+    const finish = (code) => { if (!done) { done = true; clearTimeout(timer); resolve({ code, out }); } };
+    const timer = setTimeout(() => { killTree(child); finish(-1); }, timeoutMs);
     if (timer.unref) timer.unref();
-    const append = (d) => {
-      if (out.length >= MAX_RUN_OUT) return;
-      out += d;
-      if (out.length > MAX_RUN_OUT) out = out.slice(0, MAX_RUN_OUT);
-    };
-    child.stdout.on('data', append);
-    child.stderr.on('data', append);
-    child.on('error', () => finish(-1));
-    child.on('close', (code) => finish(code));
+    const append = (d) => { if (out.length < 2 * 1024 * 1024) out = (out + d).slice(0, 2 * 1024 * 1024); };
+    child.stdout.on('data', append); child.stderr.on('data', append);
+    child.on('error', () => finish(-1)); child.on('close', finish);
   });
 }
 
-async function onPath(bin) {
-  const r = await run(WIN ? 'where.exe' : 'which', WIN ? [bin] : ['-a', bin], 10000);
-  if (r.code !== 0) return [];
-  return r.out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
-    .filter((p) => !WIN || /\.(exe|cmd)$/i.test(p));
-}
-
-const parseVersion = (s) => { const m = /(\d+\.\d+\.\d+[\w.+-]*)/.exec(s || ''); return m ? m[1] : null; };
-
-async function versionOf(bin) {
-  const r = await run(bin, ['--version'], 20000);
-  return r.code === 0 ? parseVersion(r.out) : null;
-}
+async function onPath(bin) { const r = await run(WIN ? 'where.exe' : 'which', WIN ? [bin] : ['-a', bin], 10000); return r.code === 0 ? rust.callSync('codex.clis.parse_which', { stdout: r.out, isWindows: WIN }) : []; }
+const versionOf = async (bin) => { const r = await run(bin, ['--version'], 20000); return r.code === 0 ? rust.callSync('codex.clis.parse_version', { text: String(r.out || '') }) : null; };
 
 async function find(id) {
-  const def = CLIS[id];
-  const seen = new Set();
-  const candidates = [...def.known(), ...(await onPath(def.bin))]
-    .filter((p) => { const k = p.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; })
-    .filter((p) => isFile(p) && !inTemp(p));
-  for (const p of candidates) {
-    const version = await versionOf(p);
-    if (version) return { path: p, version };
-  }
+  const known = rust.callSync('codex.clis.known_paths', { id, isWindows: WIN, home, appData, localAppData });
+  const candidates = rust.callSync('codex.clis.filter_candidates', { known, onPath: await onPath(CLIS[id].bin), tmpDir: os.tmpdir() });
+  for (const p of candidates) { const version = await versionOf(p); if (version) return { path: p, version }; }
   return null;
 }
 
-// Is the CLI signed in to its subscription? Only the yes/no is read, nothing else is kept.
 async function loggedIn(id, bin) {
-  if (id === 'claude-code') {
-    const r = await run(bin, ['auth', 'status', '--json'], 20000);
-    try { return JSON.parse(r.out.slice(r.out.indexOf('{'))).loggedIn === true; } catch (e) { return false; }
-  }
-  if (id === 'codex') {
-    const r = await run(bin, ['login', 'status'], 20000);
-    return r.code === 0 && /logged in/i.test(r.out) && !/not logged in/i.test(r.out);
+  if (id === 'claude-code' || id === 'codex') {
+    const r = await run(bin, id === 'claude-code' ? ['auth', 'status', '--json'] : ['login', 'status'], 20000);
+    return rust.callSync('codex.clis.parse_logged_in', { id, code: r.code, stdout: r.out });
   }
   if (id === 'agy') {
-    // agy has no status command; `agy models` asks the account for its models, so a list means signed in.
-    const r = await run(bin, ['models'], 45000);
-    const list = r.code === 0 ? agy.parseModels(r.out) : [];
+    const r = await run(bin, ['models'], 45000), list = r.code === 0 ? agy.parseModels(r.out) : [];
     if (list.length) agyModels = list;
     return list.length > 0;
   }
   return false;
 }
 
-// The parsed `agy models` of the last successful call (the slug of a model and effort comes from it).
-let agyModels = null;
-
-const MODELS_TTL = 60000;
-const modelsCache = new Map();   // id -> { path, at, list }
-const modelsPending = new Map(); // id -> Promise
-
-// Last verification per CLI (false = missing, broken or signed out). Unknown until checked.
-const live = {};
-
 function list() {
-  const data = load();
-  return Object.keys(CLIS).map((id) => {
-    const e = data[id];
-    const connected = !!(e && e.path && isFile(e.path)) && live[id] !== false;
-    return { id, connected, version: connected ? e.version || null : null };
-  });
+  const data = load(), fileOk = Object.fromEntries(Object.keys(CLIS).map((id) => { const p = data[id] && data[id].path; return p ? [p, isFile(p)] : null; }).filter(Boolean));
+  return rust.callSync('codex.clis.list', { stored: data, fileOk, live });
 }
 
 async function verifyAll() {
-  fileCache.clear();
-  modelsCache.clear();
-  const data = { ...load() };
-  let changed = false;
+  fileCache.clear(); modelsCache.clear();
+  const data = { ...load() }; let changed = false;
   await Promise.all(Object.keys(CLIS).map(async (id) => {
     const e = data[id];
     if (!e || !e.path) { delete live[id]; return; }
@@ -169,97 +81,59 @@ async function verifyAll() {
   if (changed) save(data);
 }
 
-const CLAUDE_MODELS = [
-  { id: 'fable', name: 'Fable' },
-  { id: 'opus', name: 'Opus' },
-  { id: 'sonnet', name: 'Sonnet' },
-  { id: 'haiku', name: 'Haiku' },
-];
-
 async function models(id) {
   const e = load()[id];
   if (!e || !e.path || live[id] === false || !isFile(e.path)) return null;
-  // Claude Code has no catalog command; its aliases always resolve to the latest models.
-  if (id === 'claude-code') return CLAUDE_MODELS;
+  if (id === 'claude-code') return rust.callSync('codex.clis.claude_models', {});
   const hit = modelsCache.get(id);
-  if (hit && hit.path === e.path && Date.now() - hit.at < MODELS_TTL) return hit.list;
+  if (hit && hit.path === e.path && Date.now() - hit.at < 60000) return hit.list;
   if (modelsPending.has(id)) return modelsPending.get(id);
   const p = (async () => {
     if (id === 'codex') {
-      const r = await run(e.path, ['debug', 'models'], 30000);
-      try {
-        const j = JSON.parse(r.out.slice(r.out.indexOf('{')));
-        const list = (j.models || [])
-          .filter((m) => m && m.slug && m.visibility === 'list')
-          .sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99))
-          .map((m) => ({ id: m.slug, name: m.display_name || m.slug, description: typeof m.description === 'string' ? m.description : '', efforts: Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels.map((l) => l && l.effort).filter((x) => typeof x === 'string') : null }));
-        if (list.length) modelsCache.set(id, { path: e.path, at: Date.now(), list });
-        return list;
-      } catch (err) { return []; }
+      const list = rust.callSync('codex.clis.parse_codex_models', { stdout: (await run(e.path, ['debug', 'models'], 30000)).out });
+      if (list.length) modelsCache.set(id, { path: e.path, at: Date.now(), list });
+      return list;
     }
     if (id === 'agy') {
-      const r = await run(e.path, ['models'], 45000);
-      const fresh = r.code === 0 ? agy.parseModels(r.out) : [];
+      const r = await run(e.path, ['models'], 45000), fresh = r.code === 0 ? agy.parseModels(r.out) : [];
       if (fresh.length) agyModels = fresh;
       const list = (fresh.length ? fresh : agyModels || []).map((m) => ({ id: m.id, name: m.name, description: '', efforts: m.efforts }));
       if (fresh.length) modelsCache.set(id, { path: e.path, at: Date.now(), list });
       return list;
     }
     return null;
-  })().finally(() => {
-    if (modelsPending.get(id) === p) modelsPending.delete(id);
-  });
+  })().finally(() => { if (modelsPending.get(id) === p) modelsPending.delete(id); });
   modelsPending.set(id, p);
   return p;
 }
 
-// The slug agy is started with for a model id (as listed) and an effort; waits for the model list when none is known yet.
-async function agySlug(id, effort) {
-  if (!agyModels) await models('agy');
-  return agy.slugFor(agyModels, id, effort);
-}
+const agySlug = async (id, effort) => { if (!agyModels) await models('agy'); return agy.slugFor(agyModels, id, effort); };
 
 async function connect(id) {
   if (!CLIS[id]) return { ok: false, error: 'unknown' };
   const found = await find(id);
   if (!found) return { ok: false, error: 'missing' };
   if (!(await loggedIn(id, found.path))) return { ok: false, error: 'login' };
-  live[id] = true;
-  fileCache.delete(found.path);
-  modelsCache.delete(id);
-  const data = { ...load() };
-  data[id] = { path: found.path, version: found.version, connectedAt: new Date().toISOString() };
+  live[id] = true; fileCache.delete(found.path); modelsCache.delete(id);
+  const data = { ...load(), [id]: { path: found.path, version: found.version, connectedAt: new Date().toISOString() } };
   save(data);
   return { ok: true, version: found.version };
 }
 
-const updating = new Set();
 async function update(id) {
   if (!CLIS[id]) return { ok: false, error: 'unknown' };
-  const data = { ...load() };
-  const e = data[id];
+  const data = { ...load() }, e = data[id];
   if (!e || !isFile(e.path)) return { ok: false, error: 'missing' };
   if (updating.has(id)) return { ok: false, error: 'busy' };
   updating.add(id);
   try {
     const r = await run(e.path, ['update'], 10 * 60 * 1000);
-    fileCache.delete(e.path);
-    modelsCache.delete(id);
-    // Some installers move the binary; look it up again after updating.
-    const v = await versionOf(e.path);
-    const found = v ? { path: e.path, version: v } : await find(id);
+    fileCache.delete(e.path); modelsCache.delete(id);
+    const v = await versionOf(e.path), found = v ? { path: e.path, version: v } : await find(id);
     if (found) { data[id] = { ...e, path: found.path, version: found.version, updatedAt: new Date().toISOString() }; save(data); }
-    if (r.code !== 0) return { ok: false, error: 'update', version: found ? found.version : e.version };
-    return { ok: true, version: found ? found.version : e.version, changed: !!found && found.version !== e.version };
-  } finally {
-    updating.delete(id);
-  }
+    return r.code !== 0 ? { ok: false, error: 'update', version: found ? found.version : e.version } : { ok: true, version: found ? found.version : e.version, changed: !!found && found.version !== e.version };
+  } finally { updating.delete(id); }
 }
 
-// Stored binary of a connected CLI (for the chat), or null.
-function pathOf(id) {
-  const e = load()[id];
-  return e && e.path && isFile(e.path) && live[id] !== false ? e.path : null;
-}
-
+const pathOf = (id) => { const e = load()[id]; return e && e.path && isFile(e.path) && live[id] !== false ? e.path : null; };
 module.exports = { list, connect, update, verifyAll, models, pathOf, agySlug };

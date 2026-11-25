@@ -106,7 +106,7 @@ file, a picture; `values` is the same list for a line when the points need no na
 
 | Template | Fields | Looks like |
 |---|---|---|
-| `progress` | `value` or `items` [{label, value}] | a donut with the percentage, bars below |
+| `progress` | `value` or `items` [{label, value}] | the percentage, one bar cut into done / at work / waiting / failed, the goal, and only the parts that still matter (the done ones are one line; the open card lists them all) |
 | `bars` | `items` [{label, value}] | the bars alone; `done` bars are in full ink, `queued` ones dashed |
 | `picture` | `image`, `title`, `text` | a picture with the words below |
 | `gallery` | `items` [{src, caption}] (up to 4) | a grid of pictures with captions |
@@ -114,15 +114,15 @@ file, a picture; `values` is the same list for a line when the points need no na
 | `milestone` | `title`, `text` | a check mark that draws itself, the words (a finished thing) |
 | `finding` | `title`, `text`, optional `image` | a headline, a line, a small picture |
 | `steps` | `items` [{text, state: done, active, todo}] | a rail of steps, the current one blinks |
-| `files` | `items` (paths) | a row per finished file; a click opens it |
+| `files` | `items` (paths, or {path, label, note}) | a row per file the user can open with a click: a chip with its ending (or the note: SKILL), the name (or the label the agent gave it) and its size |
 | `alert` | `title`, `text` | what needs the user, outlined in red, always first |
-| `line` | `items` / `values` (≥ 2, labels optional), `unit`, `number`, `delta` | a smooth curve on a soft fill with the latest value and the change; the pointer reads the value under it |
-| `spark` | `values`, `number` | a figure and a small curve (half width) |
-| `columns` | `items` [{label, value}] (up to 8), `unit` | columns that grow; the highest in full ink, the value shows under the pointer |
-| `donut` | `items` [{label, value}] (shares, up to 6) | segments with a legend; the pointer lights one share and the middle tells it |
-| `gauge` | `value` or `number: "72%"` | a half circle with ticks and the figure (half width) |
-| `dots` | `number: "6/10"` (up to 24 cells) | a row of cells, the done ones filled in turn, the next one blinks (half width) |
-| `rings` | `items` (up to 3) [{label, value 0-1}] | concentric rings with a legend |
+| `line` | `items` / `values` (≥ 2, labels optional), `unit`, `number`, `delta` | a smooth curve with the latest value and the change, the highest and the lowest value named at the right, the first and the last label under it; the pointer reads the value under it |
+| `spark` | `values`, `number` | a figure, the change from the first point to the last, and a small curve (half width) |
+| `columns` | `items` [{label, value}] (up to 8), `unit` | columns that grow, every value on top of its column (up to 6 columns; with more, the highest and the one under the pointer), the highest in full ink |
+| `donut` | `items` [{label, value}] (shares, up to 6), `unit` | one bar cut into the shares, the total on top, and under it each share with its own figure and percentage; the pointer lights one share |
+| `gauge` | `value` or `number: "72%"` | a half circle and the figure, nothing else (half width) |
+| `dots` | `number: "6/10"` (up to 24 cells) | the figure and one row of segments, the done ones filled in turn, the next one blinks (half width) |
+| `rings` | `items` (up to 3) [{label, value 0-1}] | a small ring each, side by side, the percentage in it and the name under it |
 | `compare` | `items` (two: before, after), `unit`, `delta` | two bars and what changed (▼ 50 %) |
 | `ranking` | `items` [{label, value}] (up to 6) | the highest first, each bar against the best |
 
@@ -133,6 +133,7 @@ only for `warn`.
 
 ## In the window
 
+- **Numbers first, few words.** A card is its kicker, one figure or picture, and a title and a text of two lines at most (one beside a figure). Who wrote it is not on the card: it is in the open card with the time. In the corner of the card a small count says how far it is (`3/6` parts, `2/4` steps, `4` files). The text of a block is cut at 100 characters, its title at 64; the lead and the managers are asked for a figure and two to four words instead of a sentence.
 - A card opens in place on a click (or Enter): the detail, a larger picture, the author and "12 s ago". Several can be open.
 - A dot on a card says it changed since you last pointed at it; an update also draws a hairline that fades.
 - Nothing to tell yet shows Zenith's waiting mark and no text: a core dot with three drops of one liquid. The drops leave the core one
@@ -143,6 +144,17 @@ only for `warn`.
 - **Display Agents** is a toggle (remembered). On, the tree takes the place of the news with "Agents active: N" on top; off, the
   news comes back. The Plugins, Design and Brain panes still replace either.
 - Two half-width blocks sit side by side and are as tall as each other.
+
+## Files the user should look at (the shelf)
+
+A skill an agent saved (`skill_save`) and a file it handed over (`present`) are what the user should open, so Zenith puts them on the
+column itself (`shelve` in `swarm.cjs`, `shelf` in `news.cjs`) and no agent has to remember to post them. It is one `files` block,
+key `shelf`, of the author: the lead's, a manager's, for a worker its manager's (a worker writes no news), and for one agent working alone the
+lead's, so Agent mode has news too. The newest file is first, a file that is there already moves to the front, the shelf holds the last six, and a
+skill is a row with a SKILL chip and the title it was given. A file that is not there, or a column that cannot take one more files block, is left out
+without an error: the shelf is a courtesy and never makes a tool call fail. A click opens the file the way every file card of the chat does (a Markdown
+file in its own window, drawn). An agent can still post a `files` block by hand for other finished files (`items` are paths, or `{path, label, note}`); its
+size comes from the file itself. Tests: `test/news.test.cjs` (the shelf), `test/harness.test.cjs` section A4 (a worker's skill, the lead's `present`).
 
 ## Pictures
 

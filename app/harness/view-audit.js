@@ -65,5 +65,10 @@ const de = document.documentElement;
 if (de.scrollWidth > W + 3) out.push('the page scrolls sideways (' + de.scrollWidth + ' px wide in a ' + W + ' px window)');
 if (FITS && de.scrollHeight > H + 3) out.push('the page is taller than the window (' + de.scrollHeight + ' px in ' + H + ' px) although it should fit');
 if (!texts.length && !media.length) out.push('nothing visible on this view');
+const slopRe = /\b(lorem ipsum|dolor sit amet|title here|your headline|acme corp|coming soon placeholder)\b/i;
+for (const el of texts) {
+  const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+  if (slopRe.test(txt)) { out.push('placeholder copy found: ' + say(el)); break; }
+}
 const words = texts.reduce((n, el) => n + [...el.childNodes].filter((x) => x.nodeType === 3).map((x) => x.textContent.trim()).join(' ').split(/\s+/).filter(Boolean).length, 0);
 return { texts: texts.length, words, media: media.length, issues: [...new Set(out)].slice(0, 14), more: Math.max(0, new Set(out).size - 14) };

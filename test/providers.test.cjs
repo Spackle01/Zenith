@@ -96,3 +96,22 @@ test('with no stored key there is nothing to talk to', async () => {
   assert.equal(providers.chatTarget('openai'), null);
   assert.equal(providers.decisionTarget('typesafe'), null);
 });
+
+test('what a provider lists about a model tells whether it takes pictures (the name is only a guess)', () => {
+  const sees = providers.takesPictures;
+  // OpenCode / models.dev: the input modalities
+  assert.equal(sees({ id: 'deepseek-v4.1-flash', modalities: { input: ['text', 'image/png', 'image/jpeg'], output: ['text'] } }), true);
+  assert.equal(sees({ id: 'beam-free', modalities: { input: ['text'], output: ['text'] } }), false);
+  assert.equal(sees({ id: 'longcat', modalities: { input: ['text', 'image'] } }), true);
+  // OpenRouter: architecture
+  assert.equal(sees({ id: 'a', architecture: { input_modalities: ['text', 'image'] } }), true);
+  assert.equal(sees({ id: 'b', architecture: { modality: 'text->text' } }), false);
+  assert.equal(sees({ id: 'c', architecture: { modality: 'text+image->text' } }), true);
+  // a flag
+  assert.equal(sees({ id: 'd', capabilities: { image_input: { supported: true } } }), true);
+  assert.equal(sees({ id: 'e', supports_vision: false }), false);
+  // nothing said: unknown, so the name decides later
+  assert.equal(sees({ id: 'gpt-x' }), undefined);
+  assert.equal(sees('gpt-x'), undefined);
+  assert.equal(sees({ id: 'f', capabilities: { tools: { supported: true } } }), undefined);
+});

@@ -43,7 +43,7 @@ test('anthropic takes the system out and turns tool calls into blocks', () => {
   assert.equal(r.url, 'https://x/chat');
   assert.equal(r.headers['x-api-key'], 'k');
   assert.equal(r.headers['anthropic-version'], '2023-06-01');
-  assert.equal(r.body.system, 'You are Zen.');
+  assert.deepEqual(r.body.system, [{ type: 'text', text: 'You are Zen.', cache_control: { type: 'ephemeral' } }]);
   assert.ok(r.body.stream);
   assert.equal(r.body.max_tokens > 0, true);
   const [user, assistant, toolThenUser] = r.body.messages;
@@ -55,9 +55,36 @@ test('anthropic takes the system out and turns tool calls into blocks', () => {
   assert.equal(r.body.messages.length, 3);
   assert.deepEqual(toolThenUser, { role: 'user', content: [
     { type: 'tool_result', tool_use_id: 'call_1', content: 'hello' },
-    { type: 'text', text: 'and now?' },
+    { type: 'text', text: 'and now?', cache_control: { type: 'ephemeral' } },
   ] });
   assert.deepEqual(r.body.tools[0], { name: 'read', description: 'Read a file', input_schema: TOOLS[0].function.parameters });
+});
+
+test('anthropic is told where the repeating part ends: after the system text and on the last block, nowhere else', () => {
+  const r = wires.of('anthropic').build(ctx());
+  const marked = [];
+  const walk = (o, path) => {
+    if (Array.isArray(o)) o.forEach((x, i) => walk(x, path + '[' + i + ']'));
+    else if (o && typeof o === 'object') { if (o.cache_control) marked.push(path); for (const k of Object.keys(o)) walk(o[k], path + '.' + k); }
+  };
+  walk(r.body, 'body');
+  assert.deepEqual(marked.sort(), ['body.messages[2].content[1]', 'body.system[0]'], 'two marks, the API takes four');
+  // A first request that ends on a tool result marks that block.
+  const t = wires.of('anthropic').build(ctx({ messages: HISTORY.slice(1, 4) }));
+  const last = t.body.messages[t.body.messages.length - 1];
+  assert.deepEqual(last.content[last.content.length - 1].cache_control, { type: 'ephemeral' });
+  // The history the caller holds is not changed by it.
+  assert.equal(HISTORY[4].content, 'and now?');
+  assert.ok(!JSON.stringify(HISTORY).includes('cache_control'));
+});
+
+test('ZENITH_PROMPT_CACHE=0 leaves the marks out', () => {
+  process.env.ZENITH_PROMPT_CACHE = '0';
+  try {
+    const r = wires.of('anthropic').build(ctx());
+    assert.equal(r.body.system, 'You are Zen.');
+    assert.ok(!JSON.stringify(r.body).includes('cache_control'));
+  } finally { delete process.env.ZENITH_PROMPT_CACHE; }
 });
 
 test('anthropic merges turns that would repeat a role', () => {

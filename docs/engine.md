@@ -78,6 +78,37 @@ yet, or the caller is a subagent); transient errors (408, 409, 425, 429, 5xx, "o
 seconds, or what the user chose: **Settings > General > Retries** (off, 3, 6, 10) and **Retry wait** (short 0.8 s, normal 1.5 s, long 5 s for the first wait, each next one 2.5 times as long, at most a minute); the choice travels with every chat request to `engine.setRetry`, and `ZENITH_RETRIES` still sets the default list); an effort the provider rejects steps down (max → high → none); a model that cannot take pictures gets descriptions instead. The
 scheduler (`app/scheduler.cjs`) keeps a swarm from sending more requests at one provider than it takes.
 
+## How many requests go out at once
+
+The scheduler holds a request back until its provider has a free slot (admission control; API models only: a CLI agent is a process of its own, and the
+limits of its subscription are met by the failover). The numbers are a start, not a belief, and they move both ways like TCP's:
+
+- **Start:** 6 streams to one provider, 16 in all. (They were 4 and 10; Codex starts with 6 parallel agents and DeepSeek Harness allows 8 live children. This was the ceiling a big team met first.)
+- **Up:** when requests are queued behind a provider's full cap and the provider keeps answering, the cap grows by one slot every 8 seconds, to 8 (CLI group 4). A team on
+  a provider that takes eight streams gets them; one that takes four finds out at the first limit it meets.
+- **Down:** a 429, 503 or 529 halves the cap, once per event: a request that was sent before the last halving (the engine hands over the moment it got its slot) and is refused
+  afterwards is the same event, so ten refusals of one burst halve once, not down to one stream. A request sent under the new cap and refused is a new event. What is remembered
+  as too much is one under the refused cap for ten minutes, never below half of the start (a rate limit that fewer streams do not cure must not pin a provider to one stream).
+  How it was found: the first real run with probing to 12 met OpenCode Go's limit at ten streams, then halved on every retry down to one stream with the remembered limit
+  at 1; 41 of 148 requests waited over a second, the longest 130 s (`queue.wait` lines in the run log). Every halving and every probe step is a `queue.limit` / `queue.probe` line in `swarm.log`.
+- **What a request waited** is measured: `engine` hands it to `onUsage` as `wait`, `/stats` ends with a "Queue" line when some requests waited over a second, `swarm.log`
+  gets a `queue.wait` line for every request that waited two seconds or more, and `scripts/real-run.cjs` prints the totals. That is how to tell a slow model from a held-back swarm.
+- Tests: `test/scheduler.test.cjs` (16), with the clock handed in.
+
+## The workspace map
+
+An agent that starts work (manager or worker, not a portion worker) finds in its first message `# The workspace right now`: the files at the top and the folders two levels
+down, one line a folder, the entry points first (`package.json`, README, index, main), at most 28 lines and about 2,000 characters, with what does not fit counted
+(`app/workspace-map.cjs`; dependencies, build output, caches and the brain vault left out; one map is shared by agents that start within 8 seconds). An empty folder is said to be
+empty. It saves the `list` that nearly every agent made as its first call. Test: `test/workspace-map.test.cjs`, harness section A11.
+
+## Prompt cache of the Anthropic wire
+
+Anthropic (and MiniMax, which speaks the same protocol) caches only what it is told to: the Anthropic wire now marks the end of the system text (the tools come before it, so
+they are covered) and the last block of the conversation, so that each request of a tool loop reads everything before its newest messages from the cache. The other
+wires need nothing (OpenAI-style providers and Gemini cache a stable beginning by themselves, which is why the history is not rewritten a little at a time). `ZENITH_PROMPT_CACHE=0`
+leaves the marks out. Test: `test/wires.test.cjs`.
+
 ## Network settings
 
 Requests go through Electron's network stack, which follows the system proxy. `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` of the

@@ -1,14 +1,14 @@
 ---
 id: ui-craft
 title: Interface craft
-use: States, focus, feedback and wording that make an interface feel finished
-sources: vercel-labs/web-interface-guidelines; pbakaus/impeccable (Apache-2.0)
+use: Tactile states, optical geometry, surface elevation and micro-details that feel finished
+sources: vercel-labs/web-interface-guidelines; pbakaus/impeccable (Apache-2.0); emilkowalski/skills; jakubkrehel/make-interfaces-feel-better
 ---
-- Keyboard for all actions + `:focus-visible` rings; nothing essential hover-only.
-- Hit areas ≥24 px (≥44 px touch) despite smaller visuals.
-- States: rest, hover, active, focus, disabled (hover/active > rest contrast); loading buttons keep label + indicator.
-- Feedback ≤100 ms, progress >300 ms; confirm destructive actions or undo.
-- Action labels ("Save changes", not "OK"/"Submit"); errors give what, why, next (no apologies/`!`). Design empty, loading, error states.
-- Click-to-focus `<label>` per field, mobile inputs 16 px, allow paste/zoom. Native `button`, `a`, `label`, `input`, `dialog` before ARIA.
-- Image dimensions + `alt`; hide decor from screen readers. Crisp border + shadow (translucent on dark); `inner radius = outer − padding`.
-- Check widths: 375, 768, 1280, 1920 px.
+- Keyboard for all actions + crisp `:focus-visible` ring; nothing critical hover-only; native `<button>`, `<a>`, `<label>`, `<input>`, `<dialog>` first.
+- Touch/click targets ≥24 px (≥44 px on mobile) even around compact icons; matching stroke weights across sibling SVG icons.
+- Optical alignment: nudge play triangles, icon+text badges, and asymmetrically weighted glyphs by 1–2 px where geometric centering looks off.
+- Concentric corners: enforce `innerRadius = outerRadius - padding` strictly across nested pills, thumbnails, and cards (never mix competing radii).
+- Elevation & surfaces: separate layers with tonal stepping or crisp dual-layer shadows (`tight contact shadow + wide ambient`), plus a `1px` specular top rim highlight (`inset 0 1px 0 rgba(255,255,255,0.08)`) on dark surfaces; avoid heavy muddy outlines.
+- Interactive states: distinct rest, hover, active (`transform: scale(0.97)` on tactile presses), focus, loading (keep button label + spinner), empty, and error states (state what failed + next step, no apologies or `!`).
+- Type hygiene: `text-wrap: balance` on display headings, `text-wrap: pretty` on prose, `font-variant-numeric: tabular-nums` on numbers/timers/tables, `-webkit-font-smoothing: antialiased` on dark grounds.
+- Responsive & media: explicit width/height + `alt` on images, real `object-fit: cover` crops, check 390, 768, 1280, 1440 px viewports cleanly.

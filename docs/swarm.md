@@ -31,7 +31,8 @@ shape exists.
 
 | Mechanism | Where | What it prevents |
 |---|---|---|
-| Request scheduler: per-provider and global caps, priority by dependents, AIMD halving on 429 | `app/scheduler.cjs`, hooks in `engine.cjs` | 429 storms, failover cascades, agents that "work" but never start |
+| Request scheduler: per-provider and global caps, priority by dependents, AIMD halving on 429 (once per burst), probing up past the start while requests queue behind a full cap, a remembered limit | `app/scheduler.cjs`, hooks in `engine.cjs` | 429 storms, failover cascades, agents that "work" but never start; a swarm held to four streams on a provider that takes ten |
+| The workspace map in an agent's first message | `app/workspace-map.cjs`, `swarm.cjs` `briefFor` | the first round of every agent spent on `list` |
 | Critical-path priority when several agents are ready | `swarm.cjs` `release()` | the agent everyone waits on starts last |
 | Burst wake-ups for the lead (quiet window) | `swarm.cjs` `waitForSettled` | one full lead request per finished manager |
 | Token/time telemetry, progress note on every wake | `swarm.cjs` `progressNote`, `usage()` | runaway jobs; the lead deciding blind |
@@ -102,6 +103,134 @@ comparison table, a bar chart, a German mind map) stayed in the chat, and a seah
 game (5-7 managers) still started a team (3 runs each). The test runs had the roster cut to the one model. A harness check
 in section A6 pins the wording.
 
+## Many items, the same work: portions (`team_portions`)
+
+The user asked for a dataset to be tagged: "spawn agents and give each a portion". The run log of the real job (14 November,
+4,377 pictures, DeepSeek V4.1 Flash) shows what the team machinery made of it: the lead read and measured for 4 minutes, a
+"Tag Contract" manager wrote a 119-line contract that nine other managers waited for, each manager cut its own folders into
+workers, workers were given folders as files to own (21 slice workers were then refused a write in the folder), the 60-agent limit
+refused 108 spawns, every agent is cut at 160 tool calls so 187 "finished" reports came from 60 agents that the lead reopened with
+348 messages, 4,470 shell calls were made for a job of looking and writing, and the whole thing ran for about five hours. A
+controlled copy (72 generated pictures, the same kind of request, the real lead, a stand-in for the describer so that no other
+subscription is spent) after 8 minutes: 8 managers (6 taggers, an Efficiency Manager, a Kritik), 13 agents in all, the managers
+arguing on the board about size thresholds ("FINAL = 35/55, not 40/66") and 35 stray files in the workspace (`measure.py`,
+`verify.py`, JSON ledgers) next to 66 of 72 captions. The goal in `team_start` had not stopped it: the plan and the lanes around
+the goal were the weird part, and the lane rules (never a team of one, a cleanup lane, a coach, a kritik) are written for builds.
+With `team_portions`, same request, same lead: it called the tool at 15 s (after reading the readme and the skill, as the user
+told it), 12 workers tagged all 72 pictures in 3.4 minutes, no failure, no stray file, one manager in the tree. An earlier try on
+slightly older wording cut 36 portions of two, ten workers at once hit the provider's rate limit and failed, and Zenith itself
+found the 18 missing outputs and gave them to new workers: 72 of 72 in 4.7 minutes. (The rate-limit case now halves the number of
+workers at once.)
+
+**The same work on many items is its own kind of job.** The lead's instructions now have three branches: the whole result fits in
+the reply (answer it), many items get the same work (`team_portions`), real work with files to build in parts (`team_start`).
+`team_portions` takes the goal, `task` (what ONE worker does with each item, standing alone), `items` (files, folders or globs:
+Zenith lists them, the lead never does), `output` (the file each finished item gets, such as `{dir}/{stem}.txt`), and optionally
+`per` (items per worker, default 20, at most 40), `parallel` (workers at once, default 6: ten at once on one provider ended in "rate limit" failures), `commands` (the shell and the web, off
+by default), `skills`, `model`. No plan, no managers, no contract, no lanes, no kritik, no coach.
+
+What Zenith does (`app/portions.cjs` for the parts without agents, `swarm.cjs` "tools: portions" for the rest):
+
+1. Expands the items (sorted by number, hidden files, `node_modules` and `.zenith` left out, nothing outside the workspace) and
+   leaves out the items that already have their output, so a second call after an interruption goes on where it stopped.
+2. Cuts the rest into even portions of at most `per` and makes one **job manager** that no model runs: in the tree it is one
+   manager (“Portions”) with its workers, and its line shows `12 of 36 portions · 31 of 72 items`.
+3. Starts a worker per portion, `parallel` at a time, the next as each one ends. A worker's brief is its portion in order, how to
+   work (itself, item by item, no scripts or measuring, no tool or list of its own, skip and say why rather than invent), the
+   goal, the user's own words, and the report form (`done X of N`, then `SKIPPED <item> - <reason>`). Its tools are the file
+   tools, `view_image` and `skill_get`: no shell unless `commands` is set, no board, messages, news or way to start anyone, so
+   it has nothing to build a measuring script or a ledger with. A worker is told nothing about a team.
+4. When every portion is over, checks the outputs **itself**: an item with no output and no reason given goes to new workers in
+   smaller portions (twice at most). An item a worker skipped with a reason gets one more try by another worker in the second round; skipped again, the skip stands and goes into the report with its reason.
+5. The lead is woken **once**, by the job's report: `6 of 7 items have their output … 4 workers in 2 rounds`, the skipped items
+   with their reasons, and `INCOMPLETE:` with the items that have neither. Finished workers leave the tree (the newest eight
+   stay); one job takes at most 600 workers, and `per` is raised when the job would not fit. It is also raised to 5 when there are ten
+   or more items: a worker is a whole session (for a CLI model a program started), and a Claude lead that read "one picture at a
+   time" as one picture per worker made 18 workers for 18 pictures. A bare folder that holds more than one kind of file (the
+   pictures and the readme that explains them) is asked about once, with what it holds and a glob to use, because a lead that
+   passed the folder had the readme and the skill file captioned as items (18 of 20).
+
+Other leads, same prompts (24 runs in all, the tagging prompt with the DeepSeek lead five times and with the others once or twice, an
+18-picture set for the subscription models, the describer stubbed): Claude Code (haiku), Codex (gpt-6.2-sol) and Antigravity (Gemini
+4 neon) as the lead all put the tagging into `team_portions` at once, answered "what is in the dataset folder?" with no tool beyond a
+listing, and did a rename and a translation themselves after `goal_set`, with no team. What they showed: the one-picture-per-worker
+case and the bare folder above (both now handled by Zenith), and a Gemini worker that took more than five minutes for 18 pictures.
+
+**The goal stays the user's.** `Do what the user asked, the way they asked it` heads the lead's instructions: the goal restates
+the user's words and adds nothing, a method the user gave (spawn agents, use this model, read that file first) is the method,
+nothing is added that they did not ask for (a contract, ledger, measuring tool, rulebook, dashboard, report file), a manager,
+lane or step that serves none of the job's checks is left out, and the rules of the work are in the files the user named. The
+goal block every agent gets now carries what the user asked next to the lead's goal, the lead's end-of-job check holds the result
+against the user's words and not only against its own checks, every team rule starts with "Do your task and its Done-when,
+nothing else". Harness section A8 pins the wording.
+
+### The goal is set by Zenith, not left to the prompt (`goal_set`)
+
+Instructions alone were the first answer to "make sure the AI sets a goal every time and does not spin off", and a prompt is
+only a request. What Zenith itself now does, for the lead and for the one agent of Agent mode:
+
+- **No work before a goal.** `goal_set` (goal in one or two sentences from the user's words, 1-4 checks) is a tool of the
+  lead. Until the goal of the turn is set, Zenith sends the first `write`, `edit`, `apply_patch`, `shell`, `subagent_spawn`
+  or `subagent_fork` back with "set the goal first" (twice at most: a model that never learns is let through the third
+  time). `team_start` and `team_portions` carry their own goal, a `/goal` run has its objective, reading and plan mode are
+  never held back, an answer in the reply needs none, and every new user message needs its own goal (`ZENITH_GOAL_GATE=0` turns
+  the gate off; the scripted tests do, except section A9).
+- **The user sees it.** The goal appears at once as the lead's step line, as the title of the whole-task donut in the news
+  column (when a team runs), in `logs/swarm.log` (`goal.set`), and at the top of every agent's brief together with the user's own words.
+- **It is repeated.** Every wake-up of the lead carries the goal and "the user asked: …", and the end-of-job check holds the
+  result against the user's words as well as the lead's own checks.
+- **A plan that adds what nobody asked for is asked about once.** A manager of the lead's own making (no preset, so not
+  Composition, whose contract is by design) whose name or first sentence says contract, ledger, rulebook, style guide,
+  vocabulary, schema, framework, pipeline, dashboard, measurements, validator, aggregate… when neither the user's words nor the
+  goal use that word, comes back with the user's request and "start only what that needs"; the same call sent again goes
+  through. This word list catches the plain cases (the "Tag Contract" of the 14 November run) without a model.
+- **A cheap model holds every plan against the request** (`planCheck`, the `plan.check` line of the log). At `team_start` and at
+  each manager the lead starts later, the cheapest model of the roster (an API model first, else the cheapest subscription
+  model, else the lead's own) gets the user's words, the goal and each manager's name, preset and first sentences, and answers
+  with the managers that make something the user did not ask for (`PLAN_JUDGE` in `prompts.cjs`: a contract, ledger, rulebook,
+  vocabulary, measuring or validation tool, report, a second pass that redoes finished work, cleanup, documentation; not what
+  builds, researches, designs, assembles or checks what was asked; for a build the standard lanes Idea, Research, Design,
+  Composition, Efficiency and Quality, Cleanup and Kritik belong to the job). A manager it names comes back to the lead with the
+  reason and the user's words, nothing started; the same call again goes through, and the judge is not asked a second time. It
+  never stands in the way of work: no model, no answer in 25 s, or an answer that is not JSON, and the plan goes ahead
+  (`ZENITH_PLAN_CHECK=0` switches it off, the scripted tests do except section A10).
+  Measured with DeepSeek V4.1 Flash as the judge on 12 plans of mixed kinds (the real 14 November plan, a bakery site, a deck, a game,
+  a 3D house, a translation job, a bug fix, a refactor, a research request, a report, an image conversion, a tagging job; three
+  runs each, 156 verdicts on single managers): 24 of the 27 extra managers it was shown were found (the 3 it let pass are one final check
+  on a tagging job, which its instructions now allow), none of the legitimate ones was flagged after one wording fix (before it, a "fact check" of
+  a report was flagged 3 times in 3), median 1.7 s. The plans were written by me, so this is a measure of the judge, not of how often
+  a lead makes such a plan.
+
+- **Nothing is added after the end.** Once every agent of the turn has finished, a lead that gives the job a new goal (a review, a
+  second pass, an enrichment: on the real lead, three more portions jobs and 41 agents after a finished tagging job, in one run of
+  three) is sent back once with the user's words, "that has been done, tell the user the result"; the same call sent again goes through,
+  for the user who did ask for more. The report of a portions job with skipped items also tells the lead not to do them itself.
+
+Harness section A9 pins all of it.
+
+### Checking it on your own computer and your own data (`npm run real-run`)
+
+What was measured here used generated pictures and the plans and requests in this computer's log. To see it on your data, with your
+keys and the models you use, `scripts/real-run.cjs` runs one request through the real lead and prints what it did:
+
+```powershell
+npm run real-run -- --workspace "D:\data\my-dataset" --prompt "tag every picture in here, give each agent a portion" --model opencode-go/deepseek-v4.1-flash --seconds 600
+```
+
+It copies your keys from `%APPDATA%\Zenith` into a scratch folder (deleted at the end; your settings and chats are not touched) and runs
+the lead and every agent it starts on the one model you name. The agents work in `--workspace`, so files they write appear there.
+The report: the goal the lead set and its checks, what the plan check said, the team or the portions (items, portions, how many at
+once, how many have their output at the end), the tools the lead used, agents started and failed, the new files by ending, what the lead
+told you, and the full run log (`%TEMP%\zenith-real-run.log`). `--stub-vision` skips the real describer (no subscription turn per
+picture); use it only to look at the orchestration, because an agent with no description skips the pictures and says why.
+
+Two more measurements that are not of generated data. The plan check was run on the ten real teams in this computer's log
+(11 days of use, 50 managers, plans nobody wrote for a test): it asked about one manager, the "Tag Contract" of the 14 November tagging
+run, and left the other 49 alone (films, houses, a Minecraft clone twice, a research job, an app-optimisation job). And the kickoff
+of five of the requests from that log was replayed on the current code (seahorse deck, film, house, Minecraft clone, video research):
+each gave a goal in the user's own terms, one `team_start` and a plan the check passed; the Minecraft run first stalled for a minute on
+the provider ("Retrying"), which is the provider, not the lead.
+
 ## Lanes and goals
 
 Two complaints led to this: a lead that started one manager and then waited for it, or that was left with one agent at
@@ -113,7 +242,7 @@ is not one. The lead's instructions (`TEAM`) say: never a team of one for someth
 normal, and besides the lanes of the parts give the team lanes that need nothing from the critical path (the part the
 others wait for): cleanup, tests and docs written against the contract, tooling, research for the next stage, a review
 of finished parts, assets. Each side lane has files of its own or only reads. The old "one manager for a small job"
-sizing rule is gone; the one exception is a specialist that carries a job alone (`motion-designer`, `research-god`,
+sizing rule is gone; the one exception is a specialist that carries a job alone (`motion-designer`, `research`,
 preset flag `alone: true`).
 
 Zenith cannot know what a job still holds, but it can see the shape that makes a queue, so it says so at the three
@@ -160,6 +289,27 @@ real run (lone lane → advice in the `team_start` result and once on the first 
 which runs beside the part → the next wait is not stopped); the goal in both briefs; the final `goal_check` and the
 progress note; a lead that ignores the advice is not stopped twice; no goal given → the request stands; a specialist
 that works alone is not nagged; `blueprint_write` with a new goal reaches the agent at work; a side lane ignores needs.
+
+## Who waits for whom: needs, and publishing early
+
+A manager with `needs` starts when what it needs has finished, or earlier when that manager has *published*: a manager that sets the structure (`architect`, the
+Composition Manager) publishes it with `blueprint_write`, and the builders start then. The **Design Manager** (`early: true` in its preset) does the same with its
+contract: the files, the token names (colours by role, type roles, spacing) and the class names. A real run showed why (2026-11-22, a three-page site on one DeepSeek model):
+the Design Manager had its direction on the board after 50 seconds and called its files final after 100, then went on polishing (system fonts, a second version, a
+preview page) and finished after 340; the two page managers that needed it started at 354, a third of the whole job spent waiting for a finished design that was
+already usable. Now the page managers start when the design is published.
+
+- The contract stands in the blueprint of every brief under its own heading (`## Design Manager contract (by m1 “Look”)`), beside a structure and never in its place; a
+  later `blueprint_write` of the design manager replaces its own contract and tells everyone at work (with a note, in Brain mode).
+- Only `architect` and `early` managers have the tool. An `early` manager does not wait for its builders (an architect does, to fit their parts in).
+- A manager that needs a tester (`tests`: Kritik) still waits for the finished result.
+- The lead is told in `TEAM` that a file that will exist later at a path the plan names is no reason for a manager to wait: the builder writes against the path.
+- **A slow publisher is told.** A second real run (a six-slide deck) showed the other half: the Design Manager had three minutes to give and published after 288 seconds, one
+  model round of 114 seconds for its notes, then three rewrites of the same file, with the builder queued behind it for all of it. Zenith now checks at each tool call of a manager
+  that others wait for (`early` or `architect`) and has not published: once seven tenths of its time is over (at least a minute), it gets a note with the names of those
+  waiting: what it has is enough to start on, publish it now with `blueprint_write` and refine afterwards with a note. A second time after the same wait, never more (`publish.nudge`
+  in `swarm.log`; `ZENITH_PUBLISH_NUDGE_MS` sets the wait for tests). Nobody waiting, no note.
+- Tests: harness section A12.
 
 ## Specialists that carry a job alone
 
@@ -243,7 +393,11 @@ a scripted provider (`test/harness.test.cjs`, section L): board de-duplication a
 notes, check accounting, token accounting and the scheduler's limit. Section A2 starts both specialists and
 checks the role, the whole skill, the time and the lead's routing words. Section A3 checks the effort and level lift
 for presets, named values and workers, that the rule on usage reaches the lead, a manager and a worker, and that no
-agent is shown tokens or billing.
+agent is shown tokens or billing. Section A8 and `test/portions.test.cjs` cover portions: which files are the items, which
+already have their output, the even cut, what a worker is told and is given to work with, the one report to the lead, the
+refill of a forgotten item, the skipped item that gets one second try, three at a time and a short tree, and the words
+of the lead's instructions. The real lead on a generated dataset (not part of `npm test`; it spends DeepSeek turns) is driven
+by a scratch script that starts Electron with a copy of the keys, cuts the roster to one model and stubs the describer.
 
 ## Two ways of working: Subagents or one Agent
 
@@ -266,6 +420,49 @@ tool bridge. A continuing CLI conversation gets updated instructions when its wo
 
 `test/harness.test.cjs` section N covers solo skill discovery, file work, checklist follow-up, mode switching in an
 existing conversation, CLI resume instructions, and read-only planning with Brain mode enabled.
+
+### The orb of Agent mode (`app/renderer/agent-orb.js`)
+
+In Agent mode the stage shows one orb where the swarm would be. It is the "Dynamic Particle Orb" the user supplied as an HTML file, engineered into the
+app; it replaced three earlier orbs (a 2D disc of dots fitted to a reference picture, the same turned into 3D, and a random point cloud with rings and
+groups that formed at random: the user asked for this one instead).
+
+- **What it is.** A spherified cube of 17,498 evenly spaced dots (`FACE_N` 54, no poles) that a vertex shader deforms with slow 3D simplex-noise waves
+  (broad sculptural swells and a tangential elastic flow that bends the dot grid with them), lit by a drifting key light, faded into the dark at the back
+  and drawn over a black inset core that hides the far side; then a three-tier optical bloom (bright extract, separable blurs at 1/2, 1/4 and 1/8) and a
+  faint chromatic fringe. The shaders, the numbers and the palette (grey to white, no tint) are the file's own, copied unchanged; a test pins some of them.
+- **What the app changed.**
+  - It draws into the orb's canvas (504 px, scaled by the bubble transition below) and the background is transparent: the composite writes the dots'
+    brightness as opacity, so over black it is exactly the file's picture. On a light stage (`uInk`) the same brightness is dark ink and the fringe is off.
+  - **It cannot be moved.** The file's drag, wheel, pointer parallax and control panel are gone, and the orb listens to no pointer at all. In `app.js`
+    `orbLocked` makes the stage ignore drags, pans, the wheel and a double click while the orb is up (also while it grows and closes); the orb sits in the
+    middle of the visible stage (left of the chat), the camera goes home as it grows (a pan made on the swarm is undone) and its place closes on the middle
+    (`1 - expansion`). A click on the orb still selects the lead and a click beside it lets go. In the swarm view everything drags and pans as before.
+  - **Size and calm** (the user's two follow-ups: "too much movement" and "25 % smaller"). The camera is further back than the file's (`CAM_DIST` 5.55; the
+    file has 4.45 for a wide window, and 4.3 filled this canvas): the dots shrink with it, so the orb is the same picture smaller. Measured against the
+    orb before the change (mean radius over 90 samples, same canvas): 182.9 px before, 136.6 now (25.3 % smaller); it reaches 96..398 of 504 px. The
+    label under it moved up (`top: calc(50% + 176px)`), a click reaches `HIT_R` (0.78 of the old orb's radius), the bubble grows to `ORB_R` 128.
+    The file's two sliders are set calmer than its defaults in `BASE`: speed 0.4 (the waves, the drifting light and the slow turn run on one clock) and
+    wave depth 0.7; the share of the picture that changes between samples a half second apart fell from 26.5 % to 11.7 %. Raise `BASE.speed` or
+    `BASE.morph` toward 1 for the file's own liveliness.
+  - **The agent is felt.** The file's "magnetic swell toward the cursor" is driven by events instead: `agentOrb.poke(type)` (called from `onChatEvent` for
+    steps, lists, files and text) swells the surface toward a random place (a step 1.2, a list or file 2, its text 0.5 and not more than about once a second),
+    the swell settles in about a second, and the bloom flares with it. While the agent works the time runs 1.3 times faster, the waves are 8 % deeper and
+    the bloom is stronger (`BASE` holds the file's sliders: speed 0.4 and wave depth 0.7 here, dot size 1, bloom 0.55, fringe 0.65 as in the file); when it
+    starts a big swell runs out of the middle and when it stops a smaller one.
+  - Reduced motion draws one still frame. Without WebGL 2 the dots are a plain turning globe on a 2D canvas (no waves, no bloom).
+  - If float render targets are missing the targets are 8-bit; if the graphics are lost the orb waits for them to come back.
+- **Bursting out of the dot.** The orb grows from the size of the swarm's centre dot to its own as a bubble: the canvas is scaled by a spring that
+  `app.js` runs (`ORB_SPRING`, damping 0.5), so it bursts out, swells about 15 % past its size at about 0.65 s, dips 2 % under it and settles by about
+  1.4 s, without turning. Going back it closes without overshoot (damping 1). A reversal in the middle keeps the speed it had. The stage's background goes
+  from the pane colour to black on a smootherstep over 1.3 s in the dark theme (the light theme keeps its stage); the swarm gives way as the orb bursts out
+  and comes back as it closes.
+- **Cost.** All on the GPU: 3-5 ms a frame measured with the wait for the GPU included (the 2D orbs before it were 9-10 ms of script and 24-39 ms painted),
+  30 frames a second while the agent works, 24 at rest; the waves move by time, so the speed does not depend on the frame rate.
+- **Tests.** `test/orb.test.cjs` runs it against a stand-in for WebGL 2 that records every call: the geometry (17,498 dots, none twice, on the unit sphere),
+  the four passes and their draw calls, the transparent canvas, no pointer listener anywhere, time by the clock, the effect of work and of each kind of event
+  on the uniforms, the light stage, reduced motion, and the 2D globe. The lock was checked in the real app by dragging, panning, wheeling and clicking with
+  real mouse events (11 checks, on a scratch copy of the app with one extra line that exposes the stage's variables).
 
 ## Seeing who runs on what
 

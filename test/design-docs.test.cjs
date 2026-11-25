@@ -128,9 +128,9 @@ test('brief carries tokens, the idea and the rules within its limit', () => {
 
 const APP = path.join(__dirname, '..', 'app');
 const lib = JSON.parse(fs.readFileSync(path.join(APP, 'designs', 'library.json'), 'utf8'));
-const SYSTEMS = ['zag', 'arwes', 'mantine', 'carbon', 'primer', 'shadcn-ui', 'daisyui', 'wired-elements', 'ascii-ui', 'clay', 'frontend-slides'];
+const SYSTEMS = ['arwes', 'neobrutalism', 'swiss-grid', 'liquid-glass', '98css', 'nes-css', 'tuicss', 'wired-elements', 'ascii-ui', 'clay', 'frontend-slides', 'system-css', 'braun-te', 'eink-paper', 'editorial-serif', 'bauhaus', 'oled-workstation', 'void-minimal', 'modern-nordic', 'kinetic-type', 'cyber-phosphor', 'terracotta-warm'];
 
-test('the library holds the eleven design systems and the slide templates, and nothing of the old catalog', () => {
+test('the library holds the twenty-two design systems and the slide templates, and nothing of the old catalog', () => {
   assert.equal(lib.version, 2);
   assert.deepEqual(lib.systems.map((d) => d.id), SYSTEMS);
   assert.ok(lib.templates.length >= 30);
@@ -190,12 +190,24 @@ test('every design system carries component CSS and markup an agent can use, and
   }
 });
 
-test('the real values are in the documents: Carbon blue, Primer green, Mantine radius, the Arwes cyan', () => {
+test('the real values are in the documents: Swiss vermilion, NeoBrutalist lime, 98.css teal, TuiCss cobalt, Arwes cyan', () => {
   const read = (id) => fs.readFileSync(path.join(APP, 'designs', 'systems', id, 'design.md'), 'utf8');
-  assert.match(read('carbon'), /#0f62fe/i);
-  assert.match(read('primer'), /#1f883d/i);
-  assert.match(read('mantine'), /#228be6/i);
+  assert.match(read('swiss-grid'), /#e63922/i);
+  assert.match(read('neobrutalism'), /#b8ff57/i);
+  assert.match(read('98css'), /#008080/i);
+  assert.match(read('tuicss'), /#0000a8/i);
   assert.match(read('arwes'), /hsl\(180/);
   assert.match(read('ascii-ui'), /#c91468/i);
   assert.match(read('frontend-slides'), /1920/);
+  assert.match(read('system-css'), /#000000/);
+  assert.match(read('braun-te'), /#ff4d00/i);
+  assert.match(read('eink-paper'), /#f2efe4/i);
+  assert.match(read('editorial-serif'), /#8b261d/i);
+  assert.match(read('bauhaus'), /#1d4ed8/i);
+  assert.match(read('oled-workstation'), /#4c8bf5/i);
+  assert.match(read('void-minimal'), /#000000/);
+  assert.match(read('modern-nordic'), /#3f6212/i);
+  assert.match(read('kinetic-type'), /#3b28ff/i);
+  assert.match(read('cyber-phosphor'), /#ffb000/i);
+  assert.match(read('terracotta-warm'), /#c2410c/i);
 });

@@ -3,8 +3,8 @@ id: logic
 title: Logic Manager
 use: How an app, tool or game behaves: state, rules, interaction, data handling, scripts.
 phase: build
-skills: clean-code, web-games, debugging
-worker_skills: clean-code
+skills: clean-code, web-games, debugging, state-architecture, logic-testing
+worker_skills: clean-code, state-architecture, logic-testing
 level: medium
 effort: medium
 minutes: 6

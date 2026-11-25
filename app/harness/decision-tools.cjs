@@ -7,35 +7,9 @@
 // question, concrete observable wording, decisions in the caller's code, thresholds around 0.7 / 0.3.
 
 const decision = require('../decision.cjs');
-
-const Q = {
-  type: 'object',
-  properties: {
-    name: { type: 'string', description: 'Short snake_case id for the answer key.' },
-    type: { type: 'string', enum: ['noul', 'choice', 'score'], description: 'noul (P(true)), choice (one option), score (ordered level).' },
-    instructions: { type: 'string', description: 'One concrete at-a-glance judgement (no preamble, no "and"/"or" conditions).' },
-    options: { type: 'array', items: { type: 'string' }, description: 'choice only: 2-255 option names.' },
-    descriptions: { type: 'object', description: 'choice only: optional option -> meaning map.' },
-    levels: { type: 'array', items: { type: 'string' }, description: 'score only: 2-10 standalone level descriptions, lowest first.' },
-    criteria: { type: 'object', description: 'noul only: optional {"true": "...", "false": "..."}.' },
-  },
-  required: ['name', 'type', 'instructions'],
-  additionalProperties: false,
-};
-
-const defs = [{
-  name: 'decision_ask',
-  description: 'Ask TypeSafe Jev fast typed questions (~0.1-0.5s) for repeated/batched bounded judgements (classify, route, gate, score, yes/no). Ask judgements, not decisions; 1 judgement/question; noul >0.7 yes, <0.3 no. Not for system questions, health checks, or trivial single checks; writes no text.',
-  parameters: {
-    type: 'object',
-    properties: {
-      state: { type: 'string', description: 'Relevant text/record with named fields (omit unneeded prose).' },
-      questions: { type: 'array', items: Q, description: '1-32 questions evaluated together against state.' },
-    },
-    required: ['state', 'questions'],
-    additionalProperties: false,
-  },
-}];
+const rust = require('../rust-bridge.cjs');
+const defs = rust.callSync('tools.defs.get', { group: 'decision' });
+const grant = rust.callSync('tools.defs.get', { group: 'decision_grant' });
 
 const pct = (p) => (Math.round(Number(p) * 1000) / 10) + '%';
 
@@ -60,19 +34,5 @@ async function call(name, args) {
   const lines = Object.entries(r.answers).map(([k, a]) => line(k, a));
   return lines.join('\n') + '\n[' + (r.model || 'decision model') + ', ' + r.ms + ' ms]';
 }
-
-const grant = [{
-  name: 'decision_grant',
-  description: 'Grant or revoke decision_ask for an agent (effective next step). Give for repeated bounded judgements; omit for pure building/writing/single checks.',
-  parameters: {
-    type: 'object',
-    properties: {
-      agent: { type: 'string', description: 'Agent id (e.g. "m2", "m1.w1") or exact name.' },
-      use: { type: 'boolean', description: 'true grants decision_ask; false revokes.' },
-    },
-    required: ['agent', 'use'],
-    additionalProperties: false,
-  },
-}];
 
 module.exports = { defs, grant, call, enabled: () => decision.available() };

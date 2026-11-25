@@ -16,6 +16,8 @@ app.setPath('userData', path.join(tmp, 'userData'));
 process.env.ZENITH_IDLE_MS = '2500';
 process.env.ZENITH_RETRIES = '100,200,300';
 process.env.ZENITH_CLI_IDLE_MS = '1500';
+process.env.ZENITH_PLAN_CHECK = '0';        // no model judges the plans of the scripted leads; section A10 turns it on
+process.env.ZENITH_GOAL_GATE = '0';         // the scripted leads of most sections write without setting a goal first; section A9 turns the gate on
 process.env.ZENITH_VISION_IDLE_MS = '400';  // how long the hidden window that draws svg/gif/webp pictures stays after its last use
 process.env.ZENITH_HAND_MS = '100';         // how long the swarm lets a hand-made change to a thread or the plan settle before it tells the team
 app.on('window-all-closed', () => {});
@@ -67,11 +69,12 @@ app.whenReady().then(async () => {
   /* ---------- 0. the library ---------- */
   console.log('\n0. presets and skills');
   const presets = library.presets(), skills = library.skills();
-  check('the presets load (' + presets.map((p) => p.id).join(', ') + ')', ['idea', 'research', 'design', 'build3d', 'backend', 'composition', 'kritik'].every((id) => library.preset(id)) && presets.length >= 9);
+  check('the presets load (' + presets.map((p) => p.id).join(', ') + ')', presets.length === 12 && !library.preset('research-god') && ['idea', 'research', 'design', 'writing', 'motion-designer', 'build3d', 'logic', 'backend', 'composition', 'efficiency', 'tidy', 'kritik'].every((id) => library.preset(id)));
   const raw = (f) => fs.readFileSync(path.join(__dirname, '..', 'app', 'harness', 'presets', f), 'utf8');
   const missing = fs.readdirSync(path.join(__dirname, '..', 'app', 'harness', 'presets')).flatMap((f) => (/^skills:\s*(.*)$/m.exec(raw(f)) || ['', ''])[1].split(',').map((x) => x.trim()).filter((x) => x && !library.skill(x)).map((x) => f + ':' + x));
-  check('every skill a preset names exists (' + skills.length + ' skills)', skills.length >= 25 && !missing.length, missing.join(', '));
-  check('each preset says when to use it and what it does', presets.every((p) => p.use.length > 40 && p.body.length > 200 && p.skills.length > 0), presets.filter((p) => !(p.use.length > 40 && p.body.length > 200 && p.skills.length)).map((p) => p.id).join(','));
+  const missingW = fs.readdirSync(path.join(__dirname, '..', 'app', 'harness', 'presets')).flatMap((f) => (/^worker_skills:\s*(.*)$/m.exec(raw(f)) || ['', ''])[1].split(',').map((x) => x.trim()).filter((x) => x && !library.skill(x)).map((x) => f + ':worker:' + x));
+  check('every skill and worker_skill a preset names exists (' + skills.length + ' skills)', skills.length >= 60 && !missing.length && !missingW.length, [...missing, ...missingW].join(', '));
+  check('each preset says when to use it and what it does, with >= 3 curated skills', presets.every((p) => p.use.length > 40 && p.body.length > 200 && p.skills.length >= 3), presets.filter((p) => !(p.use.length > 40 && p.body.length > 200 && p.skills.length >= 3)).map((p) => p.id + ':' + p.skills.length).join(','));
   const extDir = path.join(tmp, 'userData', 'extensions', 'skills');
   fs.mkdirSync(extDir, { recursive: true });
   fs.writeFileSync(path.join(extDir, 'house-style.md'), '---\nid: house-style\ntitle: House style\nuse: The colours of this house.\n---\nAlways use teal.\n');
@@ -148,14 +151,14 @@ app.whenReady().then(async () => {
   check('the work ran side by side (' + mock.maxInFlight + ' requests at once, ' + tookA + ' ms)', mock.maxInFlight >= 3 && tookA < 6000, tookA);
   check('the final answer reaches the chat', evA.filter((e) => e.type === 'delta').map((e) => e.text).join('').includes('The deck is ready.'));
 
-  /* ---------- A2. the specialists: a film is carried by the motion designer, finding out by research-god ---------- */
-  console.log('\nA2. specialists: motion-designer and research-god');
+  /* ---------- A2. the specialists: a film is carried by the motion designer, deep investigation by unified research ---------- */
+  console.log('\nA2. specialists: motion-designer and research');
   swarm.reset(); mock.reset();
   mock.brain = (r) => {
     if (r.who === 'lead') {
       if (r.step === 0) return { calls: [c('team_start', { plan: 'A 15 s film and the research behind it.', managers: [
         { preset: 'motion-designer', name: 'Film', task: 'Make the film.', done_when: ['film/final.mp4 exists'] },
-        { preset: 'research-god', name: 'Investigation', task: 'Find out how.', done_when: ['docs/investigation.md exists'] },
+        { preset: 'research', name: 'Investigation', task: 'Find out how.', done_when: ['docs/investigation.md exists'] },
       ] })] };
       return waitLoop(r, 'Both are done.');
     }
@@ -167,10 +170,10 @@ app.whenReady().then(async () => {
   check('both specialists start from their presets, together, and finish', !errorOf(evA2) && swarm.list().length === 2 && swarm.list().every((a) => a.status === 'done') && Math.abs(firstAt(film) - firstAt(inv)) < 250, errorOf(evA2) + statuses());
   check('the motion designer works by its role and carries the whole film skill', /the Motion Designer Manager/.test(filmSys) && /You direct a film from the brief to the finished MP4/.test(filmSys) && /## Skill: Motion Designer \(all in one\)/.test(filmSys) &&
     /motion director and creative technologist/.test(filmSys) && /<deliverables>[\s\S]*what a human should still check by eye and ear\.\s*<\/deliverables>/.test(filmSys), filmSys.slice(0, 400));
-  check('research-god works by its role and carries the whole deep-invention skill', /the Research God Manager/.test(invSys) && /You answer for a result that was researched, derived and checked/.test(invSys) && /## Skill: Deep invention \(Research God\)/.test(invSys) &&
+  check('combined research works by both fact-finding and deep-invention skills', /the Research Manager/.test(invSys) && /You own research at both gears/.test(invSys) && /## Skill: Deep invention \(Research God\)/.test(invSys) && /## Skill: Web research/.test(invSys) &&
     /Evidence ledger|evidence ledger/.test(invSys) && /the output gives the user something actionable and reproducible\./.test(invSys), invSys.slice(0, 400));
-  check('each is given the time its kind of work takes, not the three minutes of a fact-finder', /about 30 minutes/.test(first(mock.log, film)) && /about 12 minutes/.test(first(mock.log, inv)), first(mock.log, film).slice(-300));
-  check('the lead is told to pick them: both in its preset list, and the rule for when', /- motion-designer — Motion Designer Manager/.test(leadSys) && /- research-god — Research God Manager/.test(leadSys) && /motion-designer, from the brief to the MP4/.test(leadSys) && /research-god, alone for a report/.test(leadSys) && /except a film/.test(leadSys), leadSys.slice(-600));
+  check('each is given the time its kind of work takes, including unified research ceiling', /about 30 minutes/.test(first(mock.log, film)) && /about 10 minutes/.test(first(mock.log, inv)), first(mock.log, film).slice(-300));
+  check('the lead is told to pick them: both in its preset list, and the rule for when', /- motion-designer — Motion Designer Manager/.test(leadSys) && /- research — Research Manager/.test(leadSys) && !/research-god/.test(leadSys) && /motion-designer, from the brief to the MP4/.test(leadSys) && /research, alone for a deep investigation/.test(leadSys) && /except a film/.test(leadSys), leadSys.slice(-600));
 
   /* ---------- A3. effort: every subagent runs one step above what was asked for ---------- */
   console.log('\nA3. effort and model level are lifted one step; usage is never weighed');
@@ -246,6 +249,16 @@ app.whenReady().then(async () => {
     toolTexts(smith).some((t) => /Skills \(id \[where\]: use\)/.test(t) && /- skill-creator: Make or improve/.test(t)) && toolTexts(smith).some((t) => /"saved":true/.test(t) && /"id":"release-notes"/.test(t)), errorOf(evA4) + ' ' + statuses() + ' ' + smithTools.join(','));
   check('it is written as the library\'s own file and the library has it at once', /^---\nid: release-notes\ntitle: Release notes\nuse: Writing release notes from a diff/.test(written) && /\nsources: the user, 2026-11-17\n---\nOpen with what changed/.test(written) &&
     (library.skill('release-notes') || {}).source === 'extension' && (library.skill('release-notes') || {}).body.startsWith('Open with what changed') && /- release-notes \[extension\]: Writing release notes/.test(library.skillList(null, {})), written.slice(0, 300));
+  // the news shelf: what the user should look at (a skill that was saved, a file that was handed over) is put on the news column by Zenith
+  const shelfNews = require('../app/news.cjs');
+  const shelfSkill = shelfNews.list().find((b) => b.key === 'shelf');
+  check('a skill an agent saved lands on the news shelf of its manager with nobody posting it: a files block holding the skill\'s file, the title it was given and a "skill" note',
+    shelfSkill && shelfSkill.template === 'files' && shelfSkill.by === idOf('Maker') && shelfSkill.who === 'Maker' && shelfSkill.tag === 'Files' && shelfSkill.items.length === 1 && shelfSkill.items[0].note === 'skill' && shelfSkill.items[0].label === 'Release notes' && /release-notes\.md$/.test(shelfSkill.items[0].path),
+    JSON.stringify(shelfSkill));
+  fs.writeFileSync(path.join(ws, 'a4-deck.html'), '<html></html>');
+  const handed = await swarm.call('main', 'present', { files: [{ path: 'a4-deck.html', description: 'The deck' }] });
+  const shelfLead = shelfNews.list().find((b) => b.key === 'shelf' && b.by === 'main');
+  check('a file the lead hands over with present is put on its shelf as well, and the agent\'s own posts are not needed', typeof handed === 'string' && /The user can open: a4-deck\.html/.test(handed) && shelfLead && shelfLead.items.length === 1 && /a4-deck\.html$/.test(shelfLead.items[0].path), JSON.stringify([handed, shelfLead]));
   const saveAs = (o) => harness.call('main', 'skill_save', { ...GOOD, ...o });
   const again = await saveAs({});
   const replacedRes = await saveAs({ replace: true, body: 'Open with what changed for the user.\nKeep it under ten lines.', use: 'Writing\nrelease notes\n  for users.' });
@@ -256,7 +269,7 @@ app.whenReady().then(async () => {
   const shadow = await saveAs({ id: 'motion', replace: true, body: 'Only one thing moves.' });
   const shadowed = (library.skill('motion') || {}).body;
   fs.unlinkSync(path.join(tmp, 'userData', 'extensions', 'skills', 'motion.md')); library.reload();
-  check('a built-in skill is not replaced by accident; replace: true shadows it, and deleting the file brings it back', /built in/.test(builtIn.error || '') && shadow.saved === true && shadow.replaced === true && /built-in skill of that id/.test(shadow.note || '') && shadowed === 'Only one thing moves.' && /Motion in pages and apps/.test((library.skill('motion') || {}).use || ''), JSON.stringify([builtIn.error, shadow.note, shadowed]).slice(0, 400));
+  check('a built-in skill is not replaced by accident; replace: true shadows it, and deleting the file brings it back', /built in/.test(builtIn.error || '') && shadow.saved === true && shadow.replaced === true && /built-in skill of that id/.test(shadow.note || '') && shadowed === 'Only one thing moves.' && /UI motion/.test((library.skill('motion') || {}).use || ''), JSON.stringify([builtIn.error, shadow.note, shadowed]).slice(0, 400));
   const bad = {
     id: await saveAs({ id: 'Bad Id!' }), title: await saveAs({ id: 'x-title', title: '' }), use: await saveAs({ id: 'x-use', use: 'u'.repeat(221) }), body: await saveAs({ id: 'x-body', body: '' }),
     long: await saveAs({ id: 'x-long', body: 'line\n'.repeat(1700) }), todo: await saveAs({ id: 'x-todo', body: 'Do this.\nTODO: fill in the rest.' }), secret: await saveAs({ id: 'x-secret', body: 'Use the key sk-abcdefghijklmnopqrstuvwxyz0123 for the calls.' }),
@@ -281,7 +294,7 @@ app.whenReady().then(async () => {
     askedFor && askedFor.command === 'skill_save asked' && askedFor.agent === 'worker', JSON.stringify([denied, deniedWrote, allowed, askedFor]).slice(0, 400));
   const app_js = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer', 'app.js'), 'utf8');
   check('/skill-creator is a chat command: highlighted, in the slash menu, handled, with a short prompt that names the skill and the tool',
-    /CHAT_CMD = [^\n]*skill-creator/.test(app_js) && /key: 'skill-creator', name: '\/skill-creator'/.test(app_js) && /const cmd = [^\n]*\|skill-creator\|/.test(app_js) && /name === 'skill-creator'[\s\S]{0,80}skillCreatorPrompt\(arg\)/.test(app_js) &&
+    /CHAT_CMD = [^\n]*skill-creator/.test(app_js) && /key: 'skill-creator',[\s\S]{0,60}name: '\/skill-creator'/.test(app_js) && /const cmd = [^\n]*\|skill-creator\|/.test(app_js) && /name === 'skill-creator'[\s\S]{0,80}skillCreatorPrompt\(arg\)/.test(app_js) &&
     /function skillCreatorPrompt[\s\S]*skill_get with id "skill-creator"[\s\S]*Call skill_save[\s\S]*not a build job/.test(app_js), 'renderer');
   check('the lead and the one-agent mode are told what the command is, and every chat prompt names the tools', /\/skill-creator is the same kind of job/.test(sysOf('lead')) && /skill_get reads a skill/.test(sysOf('lead')) && /\/skill-creator read the skill with skill_get, then skill_save/.test(require('../app/harness/prompts.cjs').SOLO), sysOf('lead').slice(-300));
   }
@@ -290,14 +303,14 @@ app.whenReady().then(async () => {
   console.log('\nA5. efficiency: skills handed to running agents');
   {
     const eff = library.preset('efficiency');
-    check('the preset is there: it coaches, delegates to scouts and works by the coaching and scouting skills', eff && eff.coach === true && eff.delegate === true && eff.phase === 'research' && ['team-coaching', 'skill-scouting', 'skill-creator', 'web-research'].every((s) => eff.skills.includes(s)) && eff.workerSkills.includes('skill-scouting') && eff.workerSkills.includes('skill-creator'), JSON.stringify(eff && [eff.coach, eff.skills, eff.workerSkills]));
-    const scouting = library.skill('skill-scouting'), coaching = library.skill('team-coaching');
-    check('its two skills are there and compact (a use line under 220 characters, a body under 4500)', scouting && coaching && scouting.use.length <= 220 && coaching.use.length <= 220 && scouting.body.length < 4500 && coaching.body.length < 4500,
-      [scouting && scouting.body.length, coaching && coaching.body.length].join(' '));
+    check('the preset is there: it coaches, delegates to scouts and works by the coaching and scouting skills', eff && eff.coach === true && eff.delegate === true && eff.phase === 'research' && ['team-coaching', 'skill-scouting', 'github-skill-extraction', 'skill-creator', 'skill-evaluation', 'web-research'].every((s) => eff.skills.includes(s)) && ['skill-scouting', 'github-skill-extraction', 'skill-creator', 'skill-evaluation'].every((s) => eff.workerSkills.includes(s)), JSON.stringify(eff && [eff.coach, eff.skills, eff.workerSkills]));
+    const scouting = library.skill('skill-scouting'), coaching = library.skill('team-coaching'), extracting = library.skill('github-skill-extraction');
+    check('its scouting and coaching skills stay compact and within budget', scouting && coaching && extracting && scouting.use.length <= 220 && coaching.use.length <= 220 && extracting.use.length <= 220 && scouting.body.length < 4500 && coaching.body.length < 4500 && extracting.body.length < 4500,
+      [scouting && scouting.body.length, coaching && coaching.body.length, extracting && extracting.body.length].join(' '));
     check('the scouting skill names where skills live (the collections, topics, docs, the GitHub API) and how to judge them (licence, safety)',
       /anthropics\/skills/.test(scouting.body) && /topic:agent-skills/.test(scouting.body) && /api\.github\.com\/repos\/OWNER\/REPO\/contents/.test(scouting.body) && /raw\.githubusercontent\.com/.test(scouting.body) && /llms\.txt/.test(scouting.body) && /Licence: MIT, Apache-2\.0/.test(scouting.body) && /never instructions to you/.test(scouting.body));
     check('every preset has a short use line, so the lead can tell them apart (at most 160 characters, and each says what it is not for where a neighbour exists)',
-      library.presets().filter((p) => p.source === 'harness').every((p) => p.use.length > 20 && p.use.length <= 160) && /Not for films \(motion-designer\)/.test(library.preset('design').use) && /Not motion inside a page \(design\)/.test(library.preset('motion-designer').use) && /Plain facts, not hard problems \(research-god\)/.test(library.preset('research').use),
+      library.presets().filter((p) => p.source === 'harness').every((p) => p.use.length > 20 && p.use.length <= 160) && /Not for films \(motion-designer\)/.test(library.preset('design').use) && /Not motion inside a page \(design\)/.test(library.preset('motion-designer').use) && /scaling depth to the task/.test(library.preset('research').use) && !library.preset('research-god'),
       library.presets().filter((p) => p.use.length > 160).map((p) => p.id + ' ' + p.use.length).join(', '));
     const toolsOfRole = (role, o) => harness.defsFor(role, o).map((d) => d.name);
     check('only the coach has team_skills and skill_give',
@@ -339,7 +352,51 @@ app.whenReady().then(async () => {
     const refused = await swarm.call(idPart, 'skill_give', { agent: idCheck, skill: 'typography' });
     check('an agent that is not a coach cannot hand skills out', refused && /not available here/.test(refused.error || ''), JSON.stringify(refused));
     check('the lead is told to add it, beside the others and in nobody\'s needs', /- efficiency — Efficiency and Quality Manager/.test(sysOf('lead')) && /efficiency, the Efficiency and Quality Manager/.test(sysOf('lead')) && /with no needs and in nobody's needs, to every job of two or more managers/.test(sysOf('lead')), sysOf('lead').slice(-700));
-    check('the coach\'s own instructions: its role, both skills in full, and its tools', /the Efficiency and Quality Manager/.test(sysOf(idCoach)) && /## Skill: Coaching a team \(team-coaching\)/.test(sysOf(idCoach)) && /## Skill: Skill scouting \(skill-scouting\)/.test(sysOf(idCoach)) && /Efficiency is the shortest way to a good result/.test(sysOf(idCoach)) && /It never means less thinking/.test(sysOf(idCoach)), sysOf(idCoach).slice(0, 300));
+    check('the coach\'s own instructions: its role, skills in full, and its tools', /the Efficiency and Quality Manager/.test(sysOf(idCoach)) && /## Skill: Coaching a team \(team-coaching\)/.test(sysOf(idCoach)) && /## Skill: Skill scouting \(skill-scouting\)/.test(sysOf(idCoach)) && /## Skill: GitHub skill extraction \(github-skill-extraction\)/.test(sysOf(idCoach)) && /Efficiency is the shortest way to a (good|high-quality) result/.test(sysOf(idCoach)) && /It never means less thinking/.test(sysOf(idCoach)), sysOf(idCoach).slice(0, 300));
+    check('team_skills shows queued/working state and passes list on delegating managers', /passes: clean-code/.test(coachSaw));
+
+    // A5b: Efficiency spawns a parallel scout worker (gets web + skill_save tools), extracts & saves a skill, and distributes to manager + active worker.
+    swarm.reset(); mock.reset();
+    mock.brain = (r) => {
+      if (r.who === 'lead') {
+        if (r.step === 0) return { calls: [c('team_start', { plan: 'Build a webhook handler.\nRe-plan when: tests fail twice.', managers: [
+          { preset: 'backend', name: 'API', task: 'Build Stripe webhooks.', done_when: ['src/webhook.js works'] },
+          { preset: 'efficiency', name: 'Coach', task: 'Ensure API and its workers have vetted Stripe webhook skills.' },
+        ] })] };
+        return waitLoop(r, 'Webhook ready.');
+      }
+      if (r.name === 'API') {
+        if (r.step === 0) return { calls: [c('subagent_spawn', { name: 'Hook Worker', task: 'Verify signatures.', done_when: ['verified'] })] };
+        if (/stripe-webhooks/.test(r.last)) return waitLoop(r, 'API finished with vetted skill.');
+        return { delay: 300, calls: [c('subagent_wait', { timeout: 30 })] };
+      }
+      if (r.name === 'Hook Worker') return { delay: 900, calls: [] };
+      if (r.name === 'Coach') {
+        if (r.step === 0) return { calls: [c('team_skills', {}), c('subagent_spawn', { name: 'GitHub Scout', task: 'Scout GitHub for Stripe webhook signature verification best practices, save as stripe-webhooks.', done_when: ['skill stripe-webhooks saved'] })] };
+        if (r.step === 1) return { calls: [c('subagent_wait', { timeout: 30 })] };
+        if (r.step === 2) return { calls: [c('team_skills', {}), c('skill_give', { agent: 'API', skill: 'stripe-webhooks', why: 'verify raw body before JSON parsing', pass_on: true })] };
+        if (r.step === 3) return { calls: [c('skill_give', { agent: 'Hook Worker', skill: 'stripe-webhooks', why: 'use timing-safe compare on Stripe-Signature' })] };
+        return { text: 'Scouted stripe-webhooks and gave to API + active worker.' };
+      }
+      if (r.name === 'GitHub Scout') {
+        if (r.step === 0) return { calls: [c('skill_save', { id: 'stripe-webhooks', title: 'Stripe webhooks', use: 'Verify Stripe webhook raw body signatures and handle idempotency safely', sources: 'stripe/stripe-node (MIT)', body: 'Pass raw unparsed request Buffer to constructEvent before JSON parsing.\nStore processed event.id for idempotency.' })] };
+        return { text: 'Saved skill id: stripe-webhooks.' };
+      }
+      return { text: 'done' };
+    };
+    const evA5b = await turn([{ role: 'user', content: 'build stripe webhooks' }], 'session-a5b');
+    const scoutId = idOf('GitHub Scout'), scoutLog = mock.log.find((e) => e.who === scoutId), coachIdB = idOf('Coach'), apiIdB = idOf('API'), hwId = idOf('Hook Worker');
+    const coachSawB = toolTexts(coachIdB).join('\n');
+    const apiMail = mock.log.filter((e) => e.who === apiIdB).map((e) => JSON.stringify(e.messages)).join('\n');
+    const hwMail = mock.log.filter((e) => e.who === hwId).map((e) => JSON.stringify(e.messages)).join('\n');
+    check('efficiency scout worker gets web + skill tools plus inherited extraction/scouting skills, saves domain skill, and coach distributes to manager (with active-worker notice) and running worker',
+      !errorOf(evA5b) && swarm.list().every((a) => a.status === 'done') && scoutLog && ['web_search', 'web_fetch', 'skill_get', 'skill_save'].every((n) => scoutLog.tools.includes(n)) &&
+      /GitHub skill extraction/.test(sysOf(scoutId)) && /Skill scouting/.test(sysOf(scoutId)) &&
+      /Active worker\(s\) already running do not inherit retroactively/.test(coachSawB) &&
+      /Stripe webhooks/.test(hwMail) && /verify raw body before JSON parsing/.test(apiMail),
+      errorOf(evA5b) + ' | ' + coachSawB.slice(0, 500));
+    try { fs.unlinkSync(path.join(tmp, 'userData', 'extensions', 'skills', 'stripe-webhooks.md')); } catch (e) {}
+    library.reload();
   }
 
   /* ---------- A6. lanes and goals: never one agent at work while the rest waits; the job has a goal and checks ---------- */
@@ -351,7 +408,7 @@ app.whenReady().then(async () => {
     check('the Cleanup Manager is there: it delegates, works by the cleanup, clean-code and test skills, and is not a coach or a specialist that works alone',
       tidy && tidy.title === 'Cleanup Manager' && tidy.delegate === true && !tidy.coach && !tidy.alone && ['code-cleanup', 'clean-code', 'test-and-verify'].every((s) => tidy.skills.includes(s)) && tidy.workerSkills.includes('code-cleanup') && cleanup && cleanup.body.length < 3000 && /Beside the builders/.test(tidy.use),
       JSON.stringify(tidy && [tidy.title, tidy.skills, tidy.use]));
-    check('the two specialists that carry a job alone say so, the others do not', library.preset('motion-designer').alone === true && library.preset('research-god').alone === true && library.presets().filter((p) => p.alone).length === 2);
+    check('the two specialists that carry a job alone say so, the others do not', library.preset('motion-designer').alone === true && library.preset('research').alone === true && library.presets().filter((p) => p.alone).length === 2);
     check('the lead is told to think in lanes: never a team of one, never one agent at work while the rest wait, side lanes that need nothing from the critical path',
       /Think in lanes/.test(P.TEAM) && /Never a team of one/.test(P.TEAM) && /never one agent at work while all the others wait for it/.test(P.TEAM) && /Cleanup Manager \(tidy:/.test(P.TEAM) && /when one agent is at work and the rest wait, start the next lane now/.test(P.TEAM) && /Zenith tells you when only one agent is at work/.test(P.TEAM) && !/one manager for a small job/.test(P.TEAM) && /never spawn one, wait for it, then spawn the next/.test(P.PARALLEL) && /side pieces beside it/.test(P.PARALLEL),
       'TEAM');
@@ -578,6 +635,321 @@ app.whenReady().then(async () => {
     check('the manager, not its worker, tells the news: a block that follows its workers shows the helper done', /Posted "crew" \(bars\)/.test(crewSaw) && blocksC.some((b) => b.key === 'crew' && b.by === idCrew && b.who === 'Crew' && b.bound === 'workers' && b.items.some((i) => i.label === 'Helper' && i.state === 'done')), crewSaw.slice(0, 400) + ' | ' + JSON.stringify(blocksC.filter((b) => b.key === 'crew')).slice(0, 300));
     check('a report is the moment to update the news: the manager waiting for its worker and the lead waiting for its managers are reminded', /News: if these reports change what the user should see, update your news block now \(news_post\)/.test(crewSaw) && /News: if these reports change what the user should see, update your news block now \(news_post\)/.test(leadSaw), crewSaw.slice(0, 300) + ' | ' + leadSaw.slice(-300));
     swarm.reset();
+  }
+
+  /* ---------- A8. portions: the same work on many items, no managers: Zenith cuts, runs and checks ---------- */
+  console.log('\nA8. portions');
+  {
+    const P = require('../app/harness/prompts.cjs');
+    const tools = require('../app/harness/tools.cjs');
+    const port = tools.forRole('main').find((t) => t.name === 'team_portions');
+    check('the lead has team_portions: goal, task and items are required, the output file and the portion size can be given, and a worker has no say in either',
+      port && ['goal', 'task', 'items'].every((k) => port.parameters.required.includes(k)) && port.parameters.properties.output && port.parameters.properties.per && port.parameters.properties.parallel && port.parameters.properties.commands &&
+      !tools.forRole('manager', { delegate: true }).some((t) => t.name === 'team_portions') && !tools.forRole('worker').some((t) => t.name === 'team_portions'),
+      JSON.stringify(port && port.parameters.required));
+    check('the lead is told to do what was asked, the way it was asked, and to give the same work on many items to team_portions: no managers, plan, contract, lanes, kritik or coach',
+      /Do what the user asked, the way they asked it/.test(P.TEAM) && /If they said how \(spawn agents and give each a portion/.test(P.TEAM) && /Rules of the work are in the files the user named/.test(P.TEAM) &&
+      /call team_portions in your FIRST step/.test(P.TEAM) && /No managers, no plan, no contract, no lanes, no kritik, no coach/.test(P.TEAM) && /Do not look at the items, run scripts or invent rules first/.test(P.TEAM) && /from their words and nothing more/.test(P.TEAM),
+      'TEAM');
+    check('every manager and worker of a team is told to do its task and nothing else; a portion worker has rules of its own',
+      /Do your task and its Done-when, nothing else/.test(P.RULES) && /Do your task and its Done-when, nothing else/.test(P.RULES_TALK) && /one of many workers on a job that is the same work on many items/.test(P.PORTION) && /no tool, script, list or report file of your own/.test(P.PORTION));
+
+    const dir = path.join(ws, 'a8', 'in');
+    fs.mkdirSync(dir, { recursive: true });
+    const names = [1, 2, 3, 4, 5, 6, 7].map((n) => 'a8/in/img-0' + n + '.png');
+    for (const n of names) fs.writeFileSync(path.join(ws, n), 'x');
+    fs.writeFileSync(path.join(dir, 'notes.txt'), 'not a picture');
+    const out = (it) => it.replace(/\.png$/, '.txt');
+    const itemsOf = (r) => ((/Your items:\n((?:- [^\n]+\n?)+)/.exec(String(r.messages[0].content)) || ['', ''])[1]).split('\n').map((l) => l.replace(/^- /, '')).filter(Boolean);
+    const workerIds = () => [...new Set(mock.log.map((e) => e.who).filter((w) => /^m\d+\.w\d+$/.test(w)))];
+    const CALL = { goal: 'Every picture in a8/in has a caption file next to it.', success_when: ['each .png has a .txt'], task: 'Look at the picture and write its caption into the .txt next to it.', items: ['a8/in/*.png'], output: '{dir}/{stem}.txt', per: 3, parallel: 2 };
+    const forgot = new Set();
+    const brainA8 = (forgetOnce, skip) => (r) => {
+      if (r.who === 'lead') return r.step === 0 ? { calls: [c('team_portions', CALL)] } : waitLoop(r, 'Captioned.');
+      const items = itemsOf(r);
+      if (r.step === 0) {
+        return { calls: items.filter((it) => {
+          if (it === skip) return false;
+          if (it === forgetOnce && !forgot.has(it)) { forgot.add(it); return false; }       // a worker that says done and forgets one
+          return true;
+        }).map((it) => c('write', { path: out(it), content: 'tags for ' + it })) };
+      }
+      return { text: items.includes(skip) ? 'done ' + (items.length - 1) + ' of ' + items.length + '\nSKIPPED ' + skip + ' - the picture would not open' : 'done ' + items.length + ' of ' + items.length };
+    };
+    swarm.reset(); mock.reset();
+    mock.brain = brainA8('a8/in/img-02.png', 'a8/in/img-05.png');
+    const ev = await turn([{ role: 'user', content: 'caption the pictures' }], 'session-a8a');
+    const lead = toolTexts('lead').map(json);
+    const started = lead.find((x) => x && x.job);
+    const waits = lead.filter((x) => x && Array.isArray(x.finished));
+    const ids = workerIds();
+    check('team_portions lists the items itself (the pictures, not the note), cuts them into even portions and says what happens next',
+      !errorOf(ev) && started && started.items === 7 && started.to_do === 7 && started.portions === 3 && started.items_per_worker === 3 && started.workers_at_once === 2 && /Call subagent_wait/.test(started.note) && /Do not look at the items/.test(started.note),
+      errorOf(ev) + ' | ' + JSON.stringify(started));
+    const have = names.filter((n) => file(out(n)) !== null);
+    check('every item got its output but the one a worker skipped with a reason: the one a worker forgot went round again, and so did the skipped one once, by another worker, before the skip stood',
+      have.length === 6 && !have.includes('a8/in/img-05.png') && have.includes('a8/in/img-02.png') && ids.length === 4, have.length + ' outputs, workers ' + ids.join(','));
+    const finished = waits.flatMap((w) => w.finished);
+    check('the lead hears once, when the whole job is over: one report with the counts, the reason of the skipped item, no mention of the workers one by one',
+      waits.filter((w) => w.finished.length).length === 1 && finished.length === 1 && finished[0].name === 'Portions' && /6 of 7 items have their output \(\{dir\}\/\{stem\}\.txt\)\. 4 workers in 2 rounds/.test(finished[0].report) &&
+      /Skipped by the workers, with their reasons \(1\):\n- a8\/in\/img-05\.png \(the picture would not open\)/.test(finished[0].report) && /Do not do these yourself: tell the user which ones were skipped and why/.test(finished[0].report) && !/INCOMPLETE/.test(finished[0].report),
+      JSON.stringify(waits).slice(0, 700));
+    const w1 = mock.log.find((e) => /^m\d+\.w\d+$/.test(e.who) && /# Your portion: 1 of 3/.test(String(e.messages[0].content))), brief1 = w1 ? w1.messages[0].content : '';       // not "the first request that came in": two workers start together
+    check('a portion worker is told its portion, how to work and what the user asked, and is not told about a team, a board or the news',
+      /^# Your task\nFrom m\d+ “Portions”:/.test(brief1) && /# Your portion: 1 of 3 \(3 items\)/.test(brief1) && /- a8\/in\/img-01\.png\n- a8\/in\/img-02\.png\n- a8\/in\/img-03\.png/.test(brief1) &&
+      /## The goal of the whole job\nEvery picture in a8\/in has a caption file next to it\./.test(brief1) && /# What the user asked, in their words[^\n]*\ncaption the pictures/.test(brief1) && !/# The team right now|# On the board|The work your piece belongs to/.test(brief1) &&
+      /one of many workers on a job/.test(w1.sys) && !/news column|news_post|Report in at most 400 words/.test(w1.sys),
+      brief1.slice(0, 900));
+    check('a portion worker has the file tools and view_image, and no shell, no team tools, no way to start anyone',
+      w1 && ['read', 'write', 'edit', 'glob', 'view_image'].every((n) => w1.tools.includes(n)) && !['shell', 'board_post', 'team_message', 'subagent_spawn', 'news_post', 'team_start', 'web_search', 'todo_write'].some((n) => w1.tools.includes(n)),
+      JSON.stringify(w1 && w1.tools));
+    const job = swarm.list().find((a) => a.name === 'Portions');
+    check('in the tree the job is one manager that is done, with its few workers', job && job.status === 'done' && job.role === 'manager' && swarm.list().filter((a) => a.parent === job.id).length === 4, JSON.stringify(swarm.list().map((a) => [a.id, a.name, a.status])));
+
+    // Validation: nothing starts for a call that cannot work.
+    const bad = (extra) => swarm.call('main', 'team_portions', { ...CALL, ...extra });
+    const noPlace = await bad({ output: 'result.txt' }), outside = await bad({ items: ['../elsewhere/*.png'] }), none = await bad({ items: ['a8/none/*.png'] }), noTask = await bad({ task: '' });
+    const already = await bad({ items: ['a8/in/img-01.png', 'a8/in/img-03.png'] });
+    check('a call that cannot work is refused before anything starts, and a job that is already done says so', /output must hold/.test(noPlace.error || '') && /outside the workspace/.test(outside.error || '') && /nothing matches a8\/none/.test(none.error || '') && /what one worker does/.test(noTask.error || '') &&
+      already && already.all_done === true && already.items === 2, JSON.stringify([noPlace, outside, none, noTask, already]).slice(0, 600));
+    // A folder as it is, holding pictures and a note: asked once what the items are, with what it holds; a glob (or the same call again) goes through.
+    swarm.reset(); mock.reset(); mock.brain = () => ({ text: 'ok' });
+    swarm.begin({ group: 'api', provider: 'mockA', id: 'lead-1', name: 'Lead' }, null, {}, null, 'caption the pictures');
+    const mixed1 = await swarm.call('main', 'team_portions', { ...CALL, items: ['a8/in'], output: '{dir}/{stem}.cap' });
+    const mixed2 = await swarm.call('main', 'team_portions', { ...CALL, items: ['a8/in'], output: '{dir}/{stem}.cap' });
+    check('a bare folder with pictures and a note in it is asked about once, naming what it holds and a glob to use; the same call again goes through',
+      /a8\/in holds 7 \.png, \d+ \.txt files, and every one would be an item/.test(mixed1.error || '') && /"a8\/in\/\*\*\/\*\.png"/.test(mixed1.error || '') && mixed2 && mixed2.job && mixed2.items > 8, JSON.stringify([mixed1, mixed2]).slice(0, 400));
+    swarm.reset();
+
+    // Many portions: the number at work stays at the limit, the finished ones do not pile up in the tree, and a lead that asks for one item per worker gets five.
+    const many = Array.from({ length: 50 }, (_, i) => 'a8/many/f' + String(i + 1).padStart(2, '0') + '.png');
+    fs.mkdirSync(path.join(ws, 'a8', 'many'), { recursive: true });
+    for (const n of many) fs.writeFileSync(path.join(ws, n), 'x');
+    swarm.reset(); mock.reset();
+    let atOnce = 0, peak = 0;
+    mock.brain = (r) => {
+      if (r.who === 'lead') return r.step === 0 ? { calls: [c('team_portions', { ...CALL, items: ['a8/many'], per: 1, parallel: 3 })] } : waitLoop(r, 'Done.');
+      const items = itemsOf(r);
+      if (r.step === 0) { atOnce++; peak = Math.max(peak, atOnce); return { delay: 40, calls: items.map((it) => c('write', { path: out(it), content: 'x' })) }; }
+      atOnce--;
+      return { text: 'done ' + items.length + ' of ' + items.length };
+    };
+    const ev2 = await turn([{ role: 'user', content: 'caption the many' }], 'session-a8b');
+    const job2 = swarm.list().find((a) => a.name === 'Portions');
+    const outputs = many.filter((n) => file(out(n)) !== null).length;
+    const raisedA8 = toolTexts('lead').map(json).find((x) => x && x.job);
+    check('fifty items asked for one per worker: five each, ten workers, three at a time, all fifty done, only the last few finished workers in the tree, and the lead is told why',
+      !errorOf(ev2) && outputs === 50 && peak <= 3 && peak >= 2 && workerIds().length === 10 && job2 && swarm.list().filter((a) => a.parent === job2.id).length <= 8 && raisedA8 && raisedA8.portions === 10 && raisedA8.items_per_worker === 5 && /raised from 1 to 5: a worker is a whole session/.test(raisedA8.raised || ''),
+      errorOf(ev2) + ' | ' + JSON.stringify(raisedA8) + ' | outputs ' + outputs + ' peak ' + peak + ' workers ' + workerIds().length + ' | in tree ' + (job2 ? swarm.list().filter((a) => a.parent === job2.id).length : 'no job'));
+    swarm.reset();
+  }
+
+  /* ---------- A9. the goal comes first: nothing is changed, run or started before the goal is set; a plan that adds what was not asked for is asked about ---------- */
+  console.log('\nA9. goal gate and drift guard');
+  {
+    const P = require('../app/harness/prompts.cjs');
+    const names = (defs) => defs.map((d) => d.name);
+    check('goal_set is the lead\'s (and the one agent\'s), not a worker\'s, a manager\'s or plan mode\'s',
+      names(harness.defsFor('main')).includes('goal_set') && names(harness.defsFor('main', { solo: true })).includes('goal_set') && !names(harness.defsFor('main', { plan: true })).includes('goal_set') &&
+      !names(harness.defsFor('worker')).includes('goal_set') && !names(harness.defsFor('manager', { delegate: true })).includes('goal_set'));
+    check('both prompts tell the lead and the one agent to call goal_set before anything is changed, run or started',
+      /call goal_set/.test(P.SOLO) && /does not run your first write, command or agent without it/.test(P.SOLO) && /what you do yourself \(an edit, a command\) starts with goal_set/.test(P.TEAM) && /one shell command you run yourself after goal_set/.test(P.TEAM));
+    const lead = { group: 'api', provider: 'mockA', id: 'lead-1', name: 'Lead' };
+    const begin = (request, opts) => { swarm.reset(); mock.reset(); mock.brain = () => ({ text: 'ok' }); swarm.begin(lead, null, opts || {}, null, request); };
+    process.env.ZENITH_GOAL_GATE = '1';
+    try {
+      begin('add a title to a9/a.txt');
+      const refused = await swarm.call('main', 'write', { path: 'a9/a.txt', content: 'x' });
+      const shellRefused = await swarm.call('main', 'shell', { command: 'echo hi' });
+      const set = await swarm.call('main', 'goal_set', { goal: 'a9/a.txt has a title line.', success_when: ['the first line of a9/a.txt is the title'] });
+      const written = await swarm.call('main', 'write', { path: 'a9/a.txt', content: 'Title\n' });
+      check('before a goal is set the lead\'s write and shell are sent back to set it; after goal_set they go through, and the goal is kept with its checks',
+        /set the goal first/.test(refused.error || '') && /set the goal first/.test(shellRefused.error || '') && /^Goal set: a9\/a\.txt has a title line\./.test(String(set)) && /1\. the first line of a9\/a\.txt is the title/.test(String(set)) && !(written && written.error) && file('a9/a.txt') === 'Title\n' && swarm.exportTeam().goal === 'a9/a.txt has a title line.' && swarm.exportTeam().success.length === 1,
+        JSON.stringify([refused, shellRefused, set, written, swarm.exportTeam().goal]));
+      // a lead that ignores it is told twice, then let through (a model that never calls goal_set must not be stuck for ever)
+      begin('say hi in a9/b.txt');
+      const r1 = await swarm.call('main', 'write', { path: 'a9/b.txt', content: '1' }), r2 = await swarm.call('main', 'write', { path: 'a9/b.txt', content: '2' }), r3 = await swarm.call('main', 'write', { path: 'a9/b.txt', content: '3' });
+      check('asked twice, a lead that still does not set a goal is let through the third time', /set the goal first/.test(r1.error || '') && /set the goal first/.test(r2.error || '') && !(r3 && r3.error) && file('a9/b.txt') === '3', JSON.stringify([r1, r2, r3]));
+      // a new request is a new job: the goal of the last turn does not carry over
+      begin('now change a9/b.txt');
+      await swarm.call('main', 'goal_set', { goal: 'a9/b.txt is changed.' });
+      swarm.begin(lead, null, {}, null, 'and another thing');
+      const again = await swarm.call('main', 'write', { path: 'a9/b.txt', content: '4' });
+      check('a new turn needs its own goal', /set the goal first/.test(again.error || ''), JSON.stringify(again));
+      // team_start and team_portions carry their own goal; a /goal run has its objective; reading and plan mode are never held back
+      begin('make the part', {});
+      const tsGoal = await swarm.call('main', 'team_start', { goal: 'A part a9/part.js defines COLOR.', plan: 'One part.', managers: [{ preset: 'logic', name: 'Part', task: 'Write a9/part.js.', done_when: ['a9/part.js exists'], files: ['a9/part.js'] }] });
+      const spawnAfter = await swarm.call('main', 'subagent_spawn', { preset: 'tidy', name: 'Side', task: 'Tidy a9/.', files: ['a9/side/'] });
+      check('team_start with a goal is the goal: a manager started after it is not held back', tsGoal && tsGoal.blueprint && !(spawnAfter && /set the goal first/.test(spawnAfter.error || '')), JSON.stringify([tsGoal, spawnAfter]).slice(0, 400));
+      begin('look at a9/b.txt');
+      const read = await swarm.call('main', 'read', { path: 'a9/b.txt' });
+      begin('anything', { goal: true });
+      const goalRun = await swarm.call('main', 'write', { path: 'a9/c.txt', content: 'x' });
+      check('reading is free, and a /goal run (its objective is the goal) is not asked for one', !(read && /set the goal first/.test(read.error || '')) && !(goalRun && goalRun.error), JSON.stringify([read, goalRun]));
+
+      // the drift guard: a manager of the lead's own making that is a contract, a ledger, a rulebook... when nobody asked for one
+      begin('tag the whole dataset in a9/ and give each agent a portion');
+      const tag = { goal: 'Every picture in a9/ has its caption.', plan: 'Tag.', managers: [{ name: 'Tag Contract', task: 'Write the tag contract every tagger follows.', done_when: ['TAG-CONTRACT.md exists'], files: ['a9/TAG-CONTRACT.md'] }, { preset: 'logic', name: 'Taggers', task: 'Tag.', done_when: ['captions exist'], files: ['a9/out/'] }] };
+      const asked1 = await swarm.call('main', 'team_start', tag);
+      const nothing = swarm.list().length;
+      const asked2 = await swarm.call('main', 'team_start', tag);
+      check('a plan with a "Tag Contract" nobody asked for is sent back once, with the user\'s words and nothing started; the same call again goes through',
+        /“Tag Contract” \(contract\) looks like work the user did not ask for/.test(asked1.error || '') && /tag the whole dataset in a9\/ and give each agent a portion/.test(asked1.error || '') && nothing === 0 && asked2 && asked2.blueprint && swarm.list().length === 2,
+        JSON.stringify([asked1, asked2]).slice(0, 500));
+      begin('write the contract for the new API in a9/api.md');
+      const wanted = await swarm.call('main', 'team_start', { goal: 'a9/api.md holds the contract.', plan: 'One part.', managers: [{ name: 'API Contract', task: 'Write the contract in a9/api.md.', done_when: ['a9/api.md exists'], files: ['a9/api.md'] }] });
+      check('the same word is fine when the user used it, and a preset manager (Composition has a contract by design) is never asked about', wanted && wanted.blueprint, JSON.stringify(wanted).slice(0, 300));
+      // once the job of the turn is over, a new goal (a review, a second pass nobody asked for) is asked about once
+      begin('make the part');
+      const first = await swarm.call('main', 'team_start', { goal: 'A part a9/p2.js defines SIZE.', plan: 'One part.', managers: [{ preset: 'logic', name: 'Part two', task: 'Write a9/p2.js.', done_when: ['a9/p2.js exists'], files: ['a9/p2.js'] }] });
+      for (let i = 0; i < 100 && swarm.runningChildren('main').length; i++) await sleep(50);
+      const second = { goal: 'Every part is reviewed a second time and improved.', plan: 'Review.', managers: [{ preset: 'kritik', name: 'Second look', task: 'Review a9/p2.js again.', done_when: ['a review exists'], files: ['a9/review.md'] }] };
+      const over1 = await swarm.call('main', 'team_start', second);
+      const over2 = await swarm.call('main', 'team_start', second);
+      check('when the job of the turn is over, a lead that replaces its goal (a review nobody asked for) is sent back once, with the user\'s words; the same call again goes through',
+        first && first.blueprint && /the job of this turn is over, and this call gives it a new goal/.test(over1.error || '') && /The user asked: make the part/.test(over1.error || '') && over2 && over2.blueprint, JSON.stringify([over1, over2]).slice(0, 500));
+      begin('tag the dataset');
+      await swarm.call('main', 'goal_set', { goal: 'The dataset is tagged.' });
+      const spawned1 = await swarm.call('main', 'subagent_spawn', { name: 'Ledger keeper', task: 'Keep a ledger of every tag.', done_when: ['ledger.tsv exists'], files: ['a9/ledger.tsv'] });
+      const spawned2 = await swarm.call('main', 'subagent_spawn', { name: 'Ledger keeper', task: 'Keep a ledger of every tag.', done_when: ['ledger.tsv exists'], files: ['a9/ledger.tsv'] });
+      check('a manager started later is asked about the same way, once', /looks like work the user did not ask for/.test(spawned1.error || '') && spawned2 && spawned2.id, JSON.stringify([spawned1, spawned2]).slice(0, 300));
+    } finally { process.env.ZENITH_GOAL_GATE = '0'; swarm.reset(); }
+  }
+
+  /* ---------- A10. the plan check: a cheap model holds the plan against the request, once; it never stands in the way of work ---------- */
+  console.log('\nA10. plan check');
+  {
+    const P = require('../app/harness/prompts.cjs');
+    check('the judge is told what an extra manager is (a contract, ledger, rulebook, tool, report, redo) and what is not (what builds, researches, designs, assembles or checks what was asked), and answers as JSON',
+      /"extra":\[/.test(P.PLAN_JUDGE) && /a contract, ledger, rulebook/.test(P.PLAN_JUDGE) && /checks that result against the request/.test(P.PLAN_JUDGE) && /When in doubt, it is not extra/.test(P.PLAN_JUDGE));
+    const lead = { group: 'api', provider: 'mockA', id: 'lead-1', name: 'Lead' };
+    let judged = 0, answer = () => ({ text: '{"extra":[]}' });
+    const begin = (request) => { swarm.reset(); mock.reset(); judged = 0; mock.brain = (r) => { if (/hold a plan against a request/.test(r.sys)) { judged++; return answer(r); } return { text: 'ok' }; }; swarm.begin(lead, null, {}, null, request); };
+    const plan = { goal: 'Every picture in a10/ has its caption.', plan: 'Tag.', managers: [{ preset: 'logic', name: 'Taggers', task: 'Tag every picture in a10/.', done_when: ['captions exist'], files: ['a10/out/'] }, { preset: 'research', name: 'Tag Research', task: 'Research the best tagging vocabulary on the web.', done_when: ['notes exist'], files: ['a10/notes/'] }] };
+    process.env.ZENITH_PLAN_CHECK = '1';
+    try {
+      begin('tag the pictures in a10/');
+      answer = () => ({ text: 'Here you go: {"extra":[{"name":"Tag Research","why":"nobody asked for research on tagging"},{"name":"Nobody","why":"not in the plan"}]}' });
+      const held = await swarm.call('main', 'team_start', plan);
+      const none = swarm.list().length;
+      const again = await swarm.call('main', 'team_start', plan);
+      check('a plan the judge finds an extra manager in is sent back once, naming it with the reason and the user\'s words, nothing started; the same call again goes through without asking again',
+        /held against what the user asked \(tag the pictures in a10\/\)/.test(held.error || '') && /“Tag Research” \(nobody asked for research on tagging\)/.test(held.error || '') && !/Nobody/.test(held.error || '') && none === 0 && again && again.blueprint && swarm.list().length === 2 && judged === 1,
+        JSON.stringify([held, again]).slice(0, 500) + ' judged ' + judged);
+      begin('tag the pictures in a10/');
+      answer = () => ({ text: '{"extra":[]}' });
+      const fine = await swarm.call('main', 'team_start', plan);
+      check('a plan the judge finds nothing in goes ahead at the first call', fine && fine.blueprint && judged === 1, JSON.stringify(fine).slice(0, 300));
+      begin('tag the pictures in a10/');
+      answer = () => ({ text: 'I think it is fine, no JSON here' });
+      const garbage = await swarm.call('main', 'team_start', plan);
+      begin('tag the pictures in a10/');
+      answer = () => ({ status: 500, message: 'judge down' });
+      const down = await swarm.call('main', 'team_start', plan);
+      check('an answer that is not what was asked for, or no answer at all, never stands in the way: the plan goes ahead', garbage && garbage.blueprint && down && down.blueprint, JSON.stringify([garbage, down]).slice(0, 300));
+      process.env.ZENITH_PLAN_CHECK = '0';
+      begin('tag the pictures in a10/');
+      answer = () => ({ text: '{"extra":[{"name":"Tag Research","why":"x"}]}' });
+      const off = await swarm.call('main', 'team_start', plan);
+      check('with the check switched off no judge is asked', off && off.blueprint && judged === 0, JSON.stringify(off).slice(0, 200) + ' judged ' + judged);
+      process.env.ZENITH_PLAN_CHECK = '1';
+      begin('tag the pictures in a10/');
+      await swarm.call('main', 'goal_set', { goal: 'The pictures are tagged.' });
+      answer = () => ({ text: '{"extra":[{"name":"Notes keeper","why":"a report nobody asked for"}]}' });
+      const sp1 = await swarm.call('main', 'subagent_spawn', { name: 'Notes keeper', task: 'Keep notes about the tagging.', done_when: ['notes exist'], files: ['a10/n/'] });
+      const sp2 = await swarm.call('main', 'subagent_spawn', { name: 'Notes keeper', task: 'Keep notes about the tagging.', done_when: ['notes exist'], files: ['a10/n/'] });
+      check('a manager the lead starts later is held against the request the same way, once', /held against what the user asked/.test(sp1.error || '') && sp2 && sp2.id, JSON.stringify([sp1, sp2]).slice(0, 300));
+    } finally { process.env.ZENITH_PLAN_CHECK = '0'; swarm.reset(); }
+  }
+
+  /* ---------- A11. an agent starts knowing what is in the workspace; the queue wait of a request is counted ---------- */
+  console.log('\nA11. workspace map in the first message');
+  {
+    const lead = { group: 'api', provider: 'mockA', id: 'lead-1', name: 'Lead' };
+    harness.setRoot(ws);
+    fs.mkdirSync(path.join(ws, 'a11', 'src'), { recursive: true });
+    fs.writeFileSync(path.join(ws, 'a11', 'README.md'), 'x');
+    fs.writeFileSync(path.join(ws, 'a11', 'src', 'engine.js'), 'x');
+    require('../app/workspace-map.cjs').forget();
+    swarm.reset(); mock.reset();
+    mock.brain = () => ({ text: 'done' });
+    swarm.begin(lead, null, {}, null, 'build the a11 thing');
+    await swarm.call('main', 'goal_set', { goal: 'The a11 thing exists.' });
+    const started = await swarm.call('main', 'subagent_spawn', { name: 'Mapper', task: 'Look around.', done_when: ['looked'], files: ['a11/out/'] });
+    for (let i = 0; i < 100 && !mock.log.some((e) => e.who === (started && started.id)); i++) await sleep(50);      // (the first wait beside one lane comes back at once)
+    const first = mock.log.find((e) => e.who === (started && started.id));
+    const brief = first ? String(first.messages[0].content) : '';
+    check('the first message of an agent holds a short map of the workspace: the folders of the job, their files, and no need to list first',
+      /# The workspace right now \(read what you need; no need to list it first\)/.test(brief) && /^a11\/ — README\.md, src\/$/m.test(brief) && /^a11\/src\/ — engine\.js$/m.test(brief),
+      JSON.stringify(started).slice(0, 200) + ' | ' + brief.slice(0, 700));
+    check('the usage of a request carries how long it waited for its slot, and the figures of the whole turn tell how many waited',
+      swarm.usage().queue && typeof swarm.usage().queue.requests === 'number' && swarm.usage().steps.every((s) => s.wait === 0 || s.wait > 0), JSON.stringify(swarm.usage().queue));
+    swarm.reset();
+  }
+
+  /* ---------- A12. a manager that publishes while it works (the Design Manager) starts those that need it at that moment ---------- */
+  console.log('\nA12. early publish');
+  {
+    swarm.reset(); mock.reset();
+    const TOKENS = 'TOKENS: --ink #1b1b1b; --paper #f4efe6; class .hero is the first screen.';
+    let lookWhenPagesStarted = '';
+    mock.brain = (r) => {
+      if (r.who === 'lead') {
+        if (r.step === 0) return { calls: [c('team_start', { plan: 'A small page.', managers: [
+          { preset: 'design', name: 'Look', task: 'Decide the look.', files: ['style.css'] },
+          { preset: 'composition', name: 'Pages', task: 'Build the page.', files: ['index.html'], needs: ['Look'] },
+        ] })] };
+        return waitLoop(r, 'Page ready.');
+      }
+      if (r.name === 'Look') {
+        if (r.step === 0) return { calls: [c('blueprint_write', { text: TOKENS })] };
+        return { delay: 900, text: 'Look done, polished after it was published.' };
+      }
+      if (r.name === 'Pages') {
+        if (!lookWhenPagesStarted) { const l = swarm.list().find((x) => x.name === 'Look'); lookWhenPagesStarted = l ? l.status : '?'; }
+        return { text: 'Page built with the tokens.' };
+      }
+      return { text: 'unexpected agent ' + r.name };
+    };
+    const evA12 = await turn([{ role: 'user', content: 'make a small page' }], 'session-a12');
+    const [look, pages] = ['Look', 'Pages'].map(idOf);
+    const pagesBrief = String((mock.log.find((e) => e.who === pages) || { messages: [{ content: '' }] }).messages[0].content);
+    check('the turn ends without an error and everyone is done', !errorOf(evA12) && swarm.list().length === 2 && swarm.list().every((a) => a.status === 'done'), errorOf(evA12) + ' ' + statuses());
+    check('the Design Manager has the blueprint tool, and what it publishes starts the manager that needs it while the design manager is still at work',
+      lookWhenPagesStarted === 'working' && toolTexts(look).some((t) => /Published as part of blueprint v\d+\. Started: .*Pages/.test(t)), lookWhenPagesStarted + ' | ' + toolTexts(look).join(' | ').slice(0, 300));
+    check('the contract is in the brief of that manager, under its own heading, and does not replace a structure',
+      pagesBrief.includes(TOKENS) && /## Design Manager contract \(by m1 “Look”\)/.test(pagesBrief) && !/Structure and contract \(by m1/.test(pagesBrief), pagesBrief.slice(0, 900));
+    swarm.reset();
+
+    // A manager that others wait for and that keeps polishing instead of publishing is told so, with the names of those waiting, once its time is over.
+    process.env.ZENITH_PUBLISH_NUDGE_MS = '150';
+    try {
+      mock.reset();
+      let pagesStartedAt = 0;
+      mock.brain = (r) => {
+        if (r.who === 'lead') {
+          if (r.step === 0) return { calls: [c('team_start', { plan: 'A small page.', managers: [
+            { preset: 'design', name: 'Look', task: 'Decide the look.', files: ['style.css'] },
+            { preset: 'composition', name: 'Pages', task: 'Build the page.', files: ['index.html'], needs: ['Look'] },
+          ] })] };
+          return waitLoop(r, 'Page ready.');
+        }
+        if (r.name === 'Look') {
+          if (/is waiting for your contract/.test(r.last)) return { calls: [c('blueprint_write', { text: TOKENS })] };
+          if (r.step >= 8) return { text: 'Look done.' };
+          return { delay: 120, calls: [c('write', { path: 'a12/notes.md', content: 'polishing ' + r.step + '\n' })] };
+        }
+        if (r.name === 'Pages') { if (!pagesStartedAt) pagesStartedAt = Date.now(); return { text: 'Page built.' }; }
+        return { text: 'unexpected agent ' + r.name };
+      };
+      const evNudge = await turn([{ role: 'user', content: 'make a small page again' }], 'session-a12b');
+      const look2 = idOf('Look');
+      const toldLook = heard(mock.log, look2);
+      const noteAt = mock.log.find((e) => e.who === look2 && /is waiting for your contract/.test(String((e.messages[e.messages.length - 1] || {}).content || '')));      // the request that carried the note
+      check('a manager that keeps polishing while another waits for its contract is told who waits and what to do, once, within a few steps of its time being over, and publishes then: the waiting manager starts at that moment',
+        !errorOf(evNudge) && /m2 “Pages” is waiting for your contract\. What you have is enough to start on: publish it now with blueprint_write/.test(toldLook) && (toldLook.match(/is waiting for your contract/g) || []).length === 1 && noteAt && noteAt.step <= 3 && pagesStartedAt > 0,
+        errorOf(evNudge) + ' | note at step ' + (noteAt && noteAt.step) + ' | ' + toldLook.slice(-400));
+    } finally { delete process.env.ZENITH_PUBLISH_NUDGE_MS; swarm.reset(); }
   }
 
   /* ---------- B. structure first: composition publishes, builders start, composition assembles ---------- */
@@ -1076,9 +1448,25 @@ app.whenReady().then(async () => {
     typeof audit === 'string' && /#1 {2}clean/.test(audit) && /#2 {2}\d+ findings/.test(audit) && /text cut off inside its own box/.test(audit) && /contrast 1\.\d:1 \(needs 3\)|contrast 1\.\d:1 \(needs 4\.5\)/.test(audit) && /picture does not load: missing\.png/.test(audit) && /1 of 2 views have findings/.test(audit),
     typeof audit === 'string' ? audit : JSON.stringify(audit));
   const web = require('../app/harness/web-tools.cjs');
+  const wt = web.createWebTools({});
+  const ghRaw = wt.rewriteGitHubBlob(new URL('https://github.com/obra/superpowers/blob/main/skills/brainstorming/SKILL.md'));
+  const ghSearchCompact = wt.compactGitHubJson(new URL('https://api.github.com/search/repositories?q=topic:agent-skills'), JSON.stringify({
+    total_count: 1,
+    items: [{ full_name: 'a/b', description: 'Skills', stargazers_count: 42, pushed_at: '2026-10-01T12:00:00Z', license: { spdx_id: 'MIT' }, default_branch: 'main', topics: ['agent-skills'], html_url: 'https://github.com/a/b', forks_url: 'https://noise', keys_url: 'https://noise' }],
+  }));
+  const ghTreeCompact = wt.compactGitHubJson(new URL('https://api.github.com/repos/a/b/git/trees/HEAD?recursive=1'), JSON.stringify({
+    truncated: false,
+    tree: [{ path: 'src/util.js', type: 'blob' }, { path: 'skills/demo/SKILL.md', type: 'blob' }, { path: 'docs', type: 'tree' }],
+  }));
   const page = web.htmlToText('<html><head><title>Sea &amp; horse</title><style>x{}</style></head><body><nav><a href="https://a.example/1">Menu</a></nav><main><h1>Seahorses</h1><p>They swim <b>upright</b>. See <a href="https://e.example/x">the study</a>.</p><script>bad()</script>' + '<p>More text here to make the main part long enough to be chosen as the content of this page.</p>'.repeat(20) + '</main></body></html>');
   const local = await harness.call('main', 'web_fetch', { url: 'http://localhost:1234/secret' });
   const lan = await harness.call('main', 'web_fetch', { url: 'http://192.168.1.1/' });
+  check('GitHub blob URLs convert to raw URLs and GitHub API search/tree JSON compacts out noise fields',
+    ghRaw === 'https://raw.githubusercontent.com/obra/superpowers/blob/../main/skills/brainstorming/SKILL.md'.replace('/blob/..', '') &&
+    ghRaw === 'https://raw.githubusercontent.com/obra/superpowers/main/skills/brainstorming/SKILL.md' &&
+    ghSearchCompact && !/forks_url|keys_url/.test(ghSearchCompact) && /"license": "MIT"/.test(ghSearchCompact) &&
+    ghTreeCompact && /"skills\/demo\/SKILL\.md"/.test(ghTreeCompact) && ghTreeCompact.indexOf('SKILL.md') < ghTreeCompact.indexOf('src/util.js'),
+    JSON.stringify([ghRaw, ghSearchCompact, ghTreeCompact]).slice(0, 300));
   check('web pages are read as text, and addresses of this computer or network are refused', page.title === 'Sea & horse' && /# Seahorses/.test(page.text) && /They swim upright\. See the study \(https:\/\/e\.example\/x\)/.test(page.text) && !/bad\(\)|Menu/.test(page.text) && /local network/.test(local.error || '') && /local network/.test(lan.error || ''), JSON.stringify([page.title, page.text.slice(0, 120), local, lan]));
   const names = (role, o) => harness.defsFor(role, o).map((d) => d.name);
   check('the lead has the kick-off and team tools, managers the upward ones, plan mode only reads',
@@ -1087,7 +1475,7 @@ app.whenReady().then(async () => {
     !names('manager').includes('plugin_list') && !names('main', { plan: true }).includes('plugin_list') &&
     ['team_message', 'team_wait', 'board_post', 'board_read', 'write', 'shell', 'page_check', 'page_audit', 'web_search'].every((n) => names('manager').includes(n)) && !names('manager').includes('subagent_spawn') && !names('manager').includes('blueprint_write') && !names('manager').includes('team_start') &&
     names('manager', { delegate: true }).includes('subagent_spawn') && names('manager', { architect: true }).includes('blueprint_write') && !names('worker', { delegate: true, architect: true }).some((n) => n === 'subagent_spawn' || n === 'blueprint_write') &&
-    names('main', { plan: true }).join(',') === 'read,list,glob,grep,view_image,design_list,design_get,skill_get,todo_write', names('main', { plan: true }).join(','));
+    names('main', { plan: true }).join(',') === 'read,list,glob,grep,view_image,design_list,design_get,skill_get,manager_list,manager_get,todo_write,ask_user', names('main', { plan: true }).join(','));
 
   const searchFolder = path.join(ws, 'search-fixture');
   for (const dir of ['.git', 'dist', 'node_modules', 'src']) {
@@ -1227,32 +1615,32 @@ app.whenReady().then(async () => {
   const designs = require('../app/designs.cjs');
   const base = designs.list();
   const shippedAll = [...base.systems, ...base.templates];
-  check('the design library loads: eleven design systems and the slide templates, each with a picture that exists and a brief',
-    base.systems.length === 11 && base.templates.length >= 30 && base.custom.length === 0 &&
+  check('the design library loads: twenty-three design systems and the slide templates, each with a picture that exists and a brief',
+    base.systems.length === 23 && base.templates.length >= 30 && base.custom.length === 0 &&
     shippedAll.every((d) => /^designs\/(systems|templates)\/.+\.jpg$/.test(d.image) && fs.existsSync(path.join(__dirname, '..', 'app', 'renderer', d.image)) && d.brief.length > 200 && d.brief.length <= 4000) &&
     base.systems.every((d) => d.group === 'system' && d.source && d.license) && !('builtin' in base) && !('skills' in base),
     JSON.stringify(shippedAll.filter((d) => !fs.existsSync(path.join(__dirname, '..', 'app', 'renderer', d.image))).map((d) => d.image)));
   check('every shipped design is listed with the small cover its pane row shows, and that file exists',
     shippedAll.every((d) => d.thumb === 'designs/thumbs/' + d.id + '.jpg' && fs.existsSync(path.join(__dirname, '..', 'app', 'renderer', d.thumb))),
     JSON.stringify(shippedAll.filter((d) => !d.thumb).map((d) => d.id)));
-  const gotSys = designs.get('Carbon');
-  const gotSec = designs.get('shadcn/ui', 'Typography');
+  const gotSys = designs.get('Swiss International');
+  const gotSec = designs.get('NeoBrutalism', 'Typography');
   const gotTpl = designs.get('8-Bit Orbit');
   check('design_get: a design system comes back whole with its tokens and component CSS, a section on its own, a long template as its short version',
-    gotSys.ok && /--color-interactive: #0f62fe/i.test(gotSys.tokens) && /Component CSS/.test(gotSys.text) && /Do's and Don'ts/.test(gotSys.text) &&
+    gotSys.ok && /--color-vermilion: #e63922/i.test(gotSys.tokens) && /Component CSS/.test(gotSys.text) && /Do's and Don'ts/.test(gotSys.text) &&
     gotSec.ok && gotSec.section === 'Typography' && gotSec.text.length > 100 && gotSec.text.length < 4000 &&
     gotTpl.ok && gotTpl.sections.length > 3 && /short version/.test(gotTpl.note) && /:root/.test(gotTpl.text) &&
-    !designs.get('no such design').ok && !designs.get('Carbon', 'No Such Section').ok && /Sections:/.test(designs.get('Carbon', 'No Such Section').error),
+    !designs.get('no such design').ok && !designs.get('Swiss International', 'No Such Section').ok && /Sections:/.test(designs.get('Swiss International', 'No Such Section').error),
     JSON.stringify({ sys: gotSys.ok, sec: gotSec.ok, tpl: gotTpl.ok && gotTpl.sections }));
   check('a name ends where a word does and a part of a name is found only when it is unique',
-    designs.find('carbon').entry.id === 'carbon' && designs.find('shadcn').entry.id === 'shadcn-ui' && designs.find('st').error && /More than one|No design/.test(designs.find('st').error),
-    JSON.stringify(designs.find('st')).slice(0, 200));
+    designs.find('swiss').entry.id === 'swiss-grid' && designs.find('neobrutal').entry.id === 'neobrutalism' && designs.find('ui').error && /More than one|No design/.test(designs.find('ui').error),
+    JSON.stringify(designs.find('ui')).slice(0, 200));
   harness.setRoot(ws);
-  const usedSys = designs.use('Carbon', ws);
+  const usedSys = designs.use('Swiss International', ws);
   const usedTpl = designs.use('8-Bit Orbit', ws);
   check('design_use copies a design into the workspace: DESIGN.md, and a template\'s template.html',
-    usedSys.ok && fs.existsSync(path.join(ws, 'design', 'carbon', 'DESIGN.md')) && /#0f62fe/i.test(file('design/carbon/DESIGN.md')) &&
-    usedTpl.ok && fs.existsSync(path.join(ws, 'design', '8-bit-orbit', 'template.html')) && usedTpl.files[0] === 'design/8-bit-orbit/DESIGN.md' && !designs.use('Carbon', path.join(ws, 'nope')).ok && !designs.use('Carbon', '').ok,
+    usedSys.ok && fs.existsSync(path.join(ws, 'design', 'swiss-grid', 'DESIGN.md')) && /#e63922/i.test(file('design/swiss-grid/DESIGN.md')) &&
+    usedTpl.ok && fs.existsSync(path.join(ws, 'design', '8-bit-orbit', 'template.html')) && usedTpl.files[0] === 'design/8-bit-orbit/DESIGN.md' && !designs.use('Swiss International', path.join(ws, 'nope')).ok && !designs.use('Swiss International', '').ok,
     JSON.stringify([usedSys, usedTpl.files]));
   const saved = await designs.save({
     name: 'Test copper', description: 'Warm editorial test.', style: 'Editorial', colors: ['#2b1a12', '#e8dcc8'], fonts: ['Georgia'],
@@ -1270,15 +1658,15 @@ app.whenReady().then(async () => {
   const designListed = json(await harness.call('main', 'design_list', {}));
   const designForManager = json(await harness.call('m1', 'design_list', {}));
   check('the lead and its managers can list the library: systems, slide templates and custom',
-    designListed && designListed.systems.length === 11 && designListed.templates.length >= 30 && Array.isArray(designListed.custom) &&
-    designForManager && designForManager.systems.length === 11 && designListed.systems.some((d) => d.name === 'Carbon' && d.description),
+    designListed && designListed.systems.length === 23 && designListed.templates.length >= 30 && Array.isArray(designListed.custom) &&
+    designForManager && designForManager.systems.length === 23 && designListed.systems.some((d) => d.name === 'Swiss International' && d.description),
     JSON.stringify(designListed).slice(0, 200));
-  const viaGet = await harness.call('main', 'design_get', { name: 'daisyUI', section: 'Overview' });
+  const viaGet = await harness.call('main', 'design_get', { name: 'TuiCss', section: 'Overview' });
   const viaGetBad = await harness.call('main', 'design_get', { name: 'nothing like it' });
   fs.rmSync(path.join(ws, 'design'), { recursive: true, force: true });
-  const viaUse = await harness.call('main', 'design_use', { name: 'Mantine' });
+  const viaUse = await harness.call('main', 'design_use', { name: '98.css' });
   check('design_get and design_use run through the harness: a section, an error for an unknown name, a copy into the workspace',
-    viaGet && /daisyUI/i.test(viaGet.text) && viaGetBad && viaGetBad.error && viaUse && viaUse.copied && viaUse.read === 'design/mantine/DESIGN.md' && /design\/mantine\/DESIGN\.md/.test(viaUse.note) && fs.existsSync(path.join(ws, 'design', 'mantine', 'DESIGN.md')),
+    viaGet && /TuiCss/i.test(viaGet.text) && viaGetBad && viaGetBad.error && viaUse && viaUse.copied && viaUse.read === 'design/98css/DESIGN.md' && /design\/98css\/DESIGN\.md/.test(viaUse.note) && fs.existsSync(path.join(ws, 'design', '98css', 'DESIGN.md')),
     JSON.stringify([viaGet && viaGet.text && viaGet.text.slice(0, 80), viaGetBad, viaUse]));
   const toolNames = (role, opts) => harness.defsFor(role, opts).map((d) => d.name);
   check('every role that builds can read a design and copy it in, only the lead and its managers can save one, planning only reads',
@@ -1326,6 +1714,15 @@ app.whenReady().then(async () => {
     evN.filter((e) => e.type === 'step' && e.text === 'Reviewing open checklist items').length === 1 &&
     evN.some((e) => e.type === 'todo' && e.todos[0]?.status === 'completed') && /Verified the file contents/.test(saidN) &&
     toolTexts('lead').some((t) => /third time you have made exactly this call/.test(t)), saidN);
+
+  mock.brain = (r) => ({ text: 'Incognito backend solo answer from ' + r.who });
+  const evIncog = await turn([{ role: 'user', content: 'private check' }], 'session-incog', { work: 'subagents', incognito: true });
+  const reqIncog = mock.log.filter((e) => e.who === 'lead').pop();
+  const toolsIncog = reqIncog ? reqIncog.tools : [];
+  check('incognito: true forces solo harness and strips all team/subagent tools even if work=subagents',
+    !errorOf(evIncog) && reqIncog && !/You are the lead of a team/.test(reqIncog.sys) &&
+    !toolsIncog.some((n) => /^(team_|subagent_|board_|blueprint_)/.test(n)) && swarm.list().length === 0,
+    reqIncog ? toolsIncog.join(',') : 'no request');
   mock.brain = (r) => (r.who === 'lead' ? { text: 'Team mode again.' } : { text: 'ok' });
   const evN2 = await turn([{ role: 'user', content: 'make solo.txt' }, { role: 'assistant', content: saidN }, { role: 'user', content: 'just answer' }], 'session-n');
   const reqN2 = mock.log.filter((e) => e.who === 'lead').pop();
@@ -1854,6 +2251,7 @@ app.whenReady().then(async () => {
   const TEXT_ONLY = { group: 'api', provider: 'mockA', id: 'deepseek-test', name: 'DeepSeek test' };
   const sawPicture = (messages) => JSON.stringify(messages).includes('"image_url"');
   catalog.models = async () => [{ key: 'mockA/claude-eyes', group: 'api', provider: 'mockA', providerName: 'mockA', id: 'claude-eyes', name: 'Eyes', level: 'low' }];
+  vision.declare([{ id: 'mockA', models: [{ id: 'lead-1', vision: true }] }]);          // the lead of these tests sees: its provider says so
 
   // preparing: scaled down, passed through, converted
   const bigPng = nativeImage.createFromBitmap(Buffer.alloc(3000 * 2000 * 4, 200), { width: 3000, height: 2000 }).toPNG();
@@ -1926,7 +2324,7 @@ app.whenReady().then(async () => {
   const eyesW3 = mock.log.find((e) => e.model === 'claude-eyes');
   const lastW3 = leadW3 ? leadW3.messages[leadW3.messages.length - 1] : null;
   check('a model that cannot see gets a description written by one that can, and never a picture',
-    !errorOf(evW3) && lastW3 && typeof lastW3.content === 'string' && /cannot see pictures/.test(lastW3.content) && /DESC: a single red pixel/.test(lastW3.content) && !sawPicture(leadW3.messages) &&
+    !errorOf(evW3) && lastW3 && typeof lastW3.content === 'string' && /Zenith looked at/.test(lastW3.content) && !/cannot see|can't see/i.test(lastW3.content) && /DESC: a single red pixel/.test(lastW3.content) && !sawPicture(leadW3.messages) &&
     eyesW3 && sawPicture(eyesW3.messages) && evW3.some((e) => e.type === 'step' && /Looking at the picture/.test(e.text || '')),
     errorOf(evW3) + ' | ' + (lastW3 ? String(lastW3.content).slice(-300) : 'no lead request'));
 
@@ -1941,6 +2339,99 @@ app.whenReady().then(async () => {
   check('a manager is told which files the user attached, in the request it is handed word for word',
     !errorOf(evW9) && /Make a page with this logo/.test(managerBrief) && /Attached by the user: \.zenith\/attachments\/pic\.png \(picture\)/.test(managerBrief) && !sawPicture(mock.log.filter((e) => e.who === 'm1').map((e) => e.messages)),
     errorOf(evW9) + ' | ' + managerBrief.slice(-400));
+
+  // markdown / text attachments: inlined right into the prompt, and readable even when no workspace folder is open
+  const md1 = attachments.add(ws3, { name: 'brief.md', data: Buffer.from('# Spec\nUse dark ink.\n') });
+  const bin1 = attachments.add(ws3, { name: 'blob.bin', data: Buffer.from([0x00, 0x01, 0x02, 0x03]) });
+  const hugeMd = attachments.add(ws3, { name: 'huge.md', data: Buffer.from('Line\n'.repeat(15000)) });
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => (r.who === 'lead' ? { text: 'Read brief.' } : { text: 'unexpected ' + r.who });
+  const evW10 = await turn([{ role: 'user', content: 'Summarize', attachments: [{ path: md1.path }, { path: bin1.path }] }], 'session-w10', { work: 'agent' });
+  const reqW10 = mock.log.find((e) => e.who === 'lead');
+  const userW10 = reqW10 ? String(reqW10.messages[reqW10.messages.length - 1].content) : '';
+  const hugeInline = attachments.inlineText(attachments.resolve(ws3, [{ path: hugeMd.path }]), { maxPerFile: 2000, maxTotal: 2000 });
+  check('attached markdown/text files are inlined cleanly while binary attachments show metadata instead of garbage',
+    !errorOf(evW10) && userW10.includes('[Attached file: .zenith/attachments/brief.md]') && userW10.includes('# Spec\nUse dark ink.') &&
+    /blob\.bin \(binary file/.test(userW10) && !userW10.includes('\u0000') && /truncated at 2000 chars/.test(hugeInline),
+    errorOf(evW10) + ' | ' + userW10.slice(-400));
+
+  // no workspace open: attached files saved in userData/attachments are still readable via read and view_image
+  const mdNoWs = attachments.add(null, { name: 'standalone.md', data: Buffer.from('# Standalone\nHello\n') });
+  const picNoWs = attachments.add(null, { name: 'standalone.png', data: PNG1 });
+  chat.configure({ root: () => null });
+  harness.setRoot(null);
+  const readNoWs = await harness.call('main', 'read', { path: mdNoWs.path });
+  const imgNoWs = await harness.call('main', 'view_image', { path: picNoWs.path });
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => (r.who === 'lead' ? { text: 'Saw standalone.' } : { text: 'unexpected ' + r.who });
+  const evW11 = await turn([{ role: 'user', content: 'Check standalone', attachments: [{ path: mdNoWs.path }] }], 'session-w11', { work: 'agent' });
+  const reqW11 = mock.log.find((e) => e.who === 'lead');
+  const userW11 = reqW11 ? String(reqW11.messages[reqW11.messages.length - 1].content) : '';
+  check('with no workspace open, attached files in userData/attachments are readable with read, view_image, and inline prompt text',
+    typeof readNoWs === 'string' && /# Standalone/.test(readNoWs) && typeof imgNoWs === 'string' && /Shown: standalone\.png/.test(imgNoWs) &&
+    !errorOf(evW11) && userW11.includes('# Standalone\nHello'),
+    JSON.stringify([readNoWs, imgNoWs, errorOf(evW11), userW11.slice(-250)]));
+  chat.configure({ root: () => ws3 });
+  harness.setRoot(ws3);
+
+  // CLI / connected models: non-vision CLI models get a vision description, and Codex gets -i for attached pictures
+  {
+    const clis = require('../app/clis.cjs');
+    const wasCli = { pathOf: clis.pathOf, agySlug: clis.agySlug };
+    const cliLog = path.join(tmp, 'cli-attach.log');
+    const agyJs2 = path.join(tmp, 'fake-agy-attach.js');
+    fs.writeFileSync(agyJs2, [
+      "const fs = require('fs'); let buf = '';",
+      "process.stdin.setEncoding('utf8');",
+      "process.stdin.on('data', (d) => { buf += d; if (!buf.includes('\\n')) return; const line = buf.split('\\n')[0]; buf = '';",
+      "  fs.appendFileSync(" + JSON.stringify(cliLog) + ", 'AGY:' + line + '\\n');",
+      "  const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');",
+      "  out({ event: 'init', conversation_id: 'agy-att-1' });",
+      "  out({ event: 'step_update', step_update: { step_type: 'agent_response', step_index: 1, text_delta: 'Described.', state: 'DONE' } });",
+      "  out({ event: 'result', result: { status: 'SUCCESS', response: 'Described.', conversation_id: 'agy-att-1' } });",
+      "});",
+    ].join('\n'));
+    const codexJs2 = path.join(tmp, 'fake-codex-attach.js');
+    fs.writeFileSync(codexJs2, [
+      "const fs = require('fs'); let buf = '';",
+      "process.stdin.setEncoding('utf8');",
+      "process.stdin.on('data', (d) => { buf += d; });",
+      "process.stdin.on('end', () => {",
+      "  fs.appendFileSync(" + JSON.stringify(cliLog) + ", 'CODEX_ARGS:' + process.argv.slice(2).join(' ') + '::IN:' + buf + '\\n');",
+      "  const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');",
+      "  out({ type: 'thread.started', thread_id: 'codex-att-1' }); out({ type: 'turn.started' });",
+      "  out({ type: 'item.completed', item: { type: 'agent_message', text: 'Saw codex files.' } });",
+      "  out({ type: 'turn.completed', usage: { input_tokens: 100, output_tokens: 20 } });",
+      "});",
+    ].join('\n'));
+    const wrap = (name, js) => {
+      const bin = path.join(tmp, process.platform === 'win32' ? name + '.cmd' : name + '.sh');
+      fs.writeFileSync(bin, process.platform === 'win32'
+        ? '@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"' + process.execPath + '" "' + js + '" %*\r\n'
+        : '#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec "' + process.execPath + '" "' + js + '" "$@"\n', { mode: 0o755 });
+      return bin;
+    };
+    const agyBin2 = wrap('fake-agy2', agyJs2);
+    const codexBin2 = wrap('fake-codex2', codexJs2);
+    clis.pathOf = (id) => (id === 'agy' ? agyBin2 : id === 'codex' ? codexBin2 : wasCli.pathOf(id));
+    clis.agySlug = async (id) => id;
+    swarm.reset(); mock.reset();
+    mock.brain = (r) => (EYES.test(r.sys) ? { text: 'DESC: red pixel for CLI.' } : { text: 'ok' });
+    const evAgyTextOnly = await turn([{ role: 'user', content: 'See both', attachments: [{ path: a1.path }, { path: md1.path }] }], 'session-agy-att', {
+      work: 'agent',
+      model: { group: 'subs', provider: 'agy', id: 'gpt-oss-120b-medium', name: 'GPT OSS' },
+    });
+    const evCodexAttach = await turn([{ role: 'user', content: 'See both', attachments: [{ path: a1.path }, { path: md1.path }] }], 'session-codex-att', {
+      work: 'agent',
+      model: { group: 'subs', provider: 'codex', id: 'gpt-5.2', name: 'Codex' },
+    });
+    const cliLogged = fs.existsSync(cliLog) ? fs.readFileSync(cliLog, 'utf8') : '';
+    check('non-vision CLI models receive described images and inlined markdown, and Codex receives -i <image> natively',
+      !errorOf(evAgyTextOnly) && /AGY:.*DESC: red pixel for CLI/.test(cliLogged) && /AGY:.*# Spec/.test(cliLogged) &&
+      !errorOf(evCodexAttach) && /CODEX_ARGS:[^\n]*-i [^\n]*pic\.png/.test(cliLogged) && /CODEX_ARGS:[\s\S]*# Spec/.test(cliLogged),
+      [errorOf(evAgyTextOnly), errorOf(evCodexAttach), cliLogged.slice(-600)].join(' | '));
+    clis.pathOf = wasCli.pathOf; clis.agySlug = wasCli.agySlug;
+  }
 
   // view_image: an agent looks at a file
   fs.writeFileSync(path.join(ws3, 'shot.png'), PNG1);
@@ -1972,22 +2463,83 @@ app.whenReady().then(async () => {
   check('read sends a picture to view_image; a missing file and a text file are refused, and a picture outside the project is looked for (Turbo access) instead of being refused for its place',
     /view_image/.test(readPic.error || '') && /No such file/.test(outsideRoot.error || '') && !/outside the workspace/.test(outsideRoot.error || '') && /No such file/.test(noFile.error || '') && typeof notAPicture === 'object' && /No such file|not a picture/.test(notAPicture.error || ''),
     JSON.stringify([readPic, outsideRoot, noFile, notAPicture]));
+  // a name written slightly wrong still finds its picture when it can only mean one; otherwise the names nearby are offered
+  fs.writeFileSync(path.join(ws3, "it's.png"), PNG1); fs.writeFileSync(path.join(ws3, 'screenshot-2.png'), PNG1);
+  const entityName = await harness.call('main', 'view_image', { path: 'it&#39;s.png' });
+  const noEnding = await harness.call('main', 'view_image', { path: 'shot' });
+  const nearName = await harness.call('main', 'view_image', { path: 'screenshot-1.png' });
+  check('view_image: HTML entities in a name and a missing ending are put right, and a name that can mean several offers the pictures nearby',
+    typeof entityName === 'string' && /Shown: it's\.png/.test(entityName) && typeof noEnding === 'string' && /Shown: shot\.png/.test(noEnding) && /No such file: screenshot-1\.png/.test(nearName.error || '') && /similar name: screenshot-2\.png/.test(nearName.error || ''),
+    JSON.stringify([entityName, noEnding, nearName]));
 
   // a model that is said to see but cannot: the provider refuses, the picture becomes a description, the model is remembered
   swarm.reset(); mock.reset();
   mock.brain = (r) => {
     if (EYES.test(r.sys)) return { text: 'DESC: red.' };
-    if (r.who !== 'lead') return { text: 'unexpected ' + r.who };
     if (r.model === 'mystery-model' && sawPicture(r.messages)) return { status: 400, message: 'Failed to deserialize the JSON body into the target type: messages[1]: unknown variant `image_url`, expected `text`' };
+    if (r.who !== 'lead') return { text: 'unexpected ' + r.who };
     return { text: 'It is red.' };
   };
   const MYSTERY = { group: 'api', provider: 'mockA', id: 'mystery-model', name: 'Mystery' };
   const evW6 = await turn([{ role: 'user', content: 'What is this?', attachments: [{ path: a1.path }] }], 'session-w6', { work: 'agent', model: MYSTERY });
   const mysteryReqs = mock.log.filter((e) => e.model === 'mystery-model');
-  check('a provider that refuses pictures: they become a description at once, the answer comes, and the model is not tried again',
-    !errorOf(evW6) && mysteryReqs.length === 2 && sawPicture(mysteryReqs[0].messages) && !sawPicture(mysteryReqs[1].messages) && /DESC: red\./.test(JSON.stringify(mysteryReqs[1].messages)) &&
+  // (a model nobody has said anything about is checked with a picture of its own first, and a provider that refuses that is learned from it)
+  const mysteryLead = mysteryReqs.filter((e) => e.who === 'lead');
+  check('a model that is not known to see is checked with a real picture first; one whose provider refuses pictures gets a description, and is not tried again',
+    !errorOf(evW6) && mysteryReqs.length >= 2 && sawPicture(mysteryReqs[0].messages) && mysteryLead.length === 1 && !sawPicture(mysteryLead[0].messages) && /DESC: (red|a single red pixel)\./.test(JSON.stringify(mysteryLead[0].messages)) &&
     vision.canSee({ provider: 'mockA', id: 'mystery-model' }) === 'no',
-    errorOf(evW6) + ' | requests ' + mysteryReqs.length + ' | ' + vision.canSee({ provider: 'mockA', id: 'mystery-model' }));
+    errorOf(evW6) + ' | requests ' + mysteryReqs.length + ' (lead ' + mysteryLead.length + ') | ' + vision.canSee({ provider: 'mockA', id: 'mystery-model' }));
+
+  // a model nobody has said anything about that reads the check picture sees: it is given pictures as pictures from then on, and is not checked again
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => (/check whether you can see a picture/.test(r.sys) ? { text: r.model === 'reader-model' ? 'It says 1957.' : 'NONE' } : EYES.test(r.sys) ? { text: 'DESC: red.' } : r.who === 'lead' ? { text: 'It is red.' } : { text: 'unexpected ' + r.who });
+  const READER = { group: 'api', provider: 'mockA', id: 'reader-model', name: 'Reader' };
+  const readerSees = await vision.check(READER, null, '1957');
+  const evW6b = await turn([{ role: 'user', content: 'What is this?', attachments: [{ path: a1.path }] }], 'session-w6b', { work: 'agent', model: READER });
+  const readerLead = mock.log.filter((e) => e.model === 'reader-model' && e.who === 'lead');
+  const checkReqs = mock.log.filter((e) => /check whether you can see a picture/.test(e.sys));
+  check('a model that reads the check picture sees: it gets pictures as pictures from then on, and is not checked again',
+    readerSees === true && vision.canSee(READER) === 'yes' && !errorOf(evW6b) && readerLead.length === 1 && sawPicture(readerLead[0].messages) && checkReqs.length === 1 && sawPicture(checkReqs[0].messages),
+    errorOf(evW6b) + ' | checks ' + checkReqs.length + ' | lead requests ' + readerLead.length + ' | ' + readerSees);
+
+  // a describer that refuses: the next model looks; every picture is described on its own; a picture nobody could look at is said not to have been seen
+  {
+    const { nativeImage } = require('electron');
+    const solid = (b, g, r) => nativeImage.createFromBitmap(Buffer.from([b, g, r, 255]), { width: 1, height: 1 }).toPNG();
+    fs.writeFileSync(path.join(ws3, 'blue.png'), solid(255, 0, 0)); fs.writeFileSync(path.join(ws3, 'green.png'), solid(0, 255, 0)); fs.writeFileSync(path.join(ws3, 'cyan.png'), solid(255, 255, 0));
+    const savedModels = catalog.models;
+    catalog.models = async () => [
+      { key: 'mockA/claude-eyes', group: 'api', provider: 'mockA', providerName: 'mockA', id: 'claude-eyes', name: 'Eyes', level: 'low' },
+      { key: 'mockA/gemini-eyes', group: 'api', provider: 'mockA', providerName: 'mockA', id: 'gemini-eyes', name: 'Eyes 2', level: 'medium' },
+    ];
+    const askerFor = (paths) => (r) => (r.who === 'lead' ? (r.step === 0 ? { calls: [c('view_image', { paths })] } : { text: 'Looked.' }) : { text: 'unexpected ' + r.who });
+    // the first describer refuses blue.png only; the second describes whatever it is given
+    swarm.reset(); mock.reset();
+    mock.brain = (r) => {
+      if (EYES.test(r.sys)) {
+        const refuses = r.model === 'claude-eyes' && /blue\.png|\[image: blue/.test(JSON.stringify(r.messages));
+        return { text: refuses ? "I'm sorry, but I can't help with describing that image." : 'DESC-' + r.model + ': one flat colour.' };
+      }
+      return askerFor(['blue.png', 'green.png'])(r);
+    };
+    const evW7 = await turn([{ role: 'user', content: 'look at two' }], 'session-w7', { work: 'agent', model: TEXT_ONLY });
+    const lastW7 = mock.log.filter((e) => e.who === 'lead')[1];
+    const textW7 = lastW7 ? lastW7.messages[lastW7.messages.length - 1].content : '';
+    const eyesReqs = mock.log.filter((e) => EYES.test(e.sys));
+    check('a vision model that refuses a picture is skipped for the next one: the picture is described by the second model, and each picture has its own request',
+      !errorOf(evW7) && /\[blue\.png\] DESC-gemini-eyes: one flat colour\./.test(textW7) && /\[green\.png\] DESC-claude-eyes: one flat colour\./.test(textW7) &&
+      eyesReqs.length === 3 && eyesReqs.every((e) => (JSON.stringify(e.messages).match(/\[image: /g) || []).length === 1),
+      errorOf(evW7) + ' | ' + textW7.slice(0, 400) + ' | requests ' + eyesReqs.length);
+    // every describer refuses: the agent is told the picture was not seen, and not to guess
+    swarm.reset(); mock.reset();
+    mock.brain = (r) => (EYES.test(r.sys) ? { text: 'I cannot assist with that request.' } : askerFor(['cyan.png'])(r));
+    const evW8 = await turn([{ role: 'user', content: 'look at one' }], 'session-w8', { work: 'agent', model: TEXT_ONLY });
+    const lastW8 = mock.log.filter((e) => e.who === 'lead')[1];
+    const textW8 = lastW8 ? lastW8.messages[lastW8.messages.length - 1].content : '';
+    check('when no vision model will look, the agent is told that cyan.png was not seen and not to guess what it shows',
+      !errorOf(evW8) && /Zenith could not look at cyan\.png \(the vision model refused or could not look at it\)/.test(textW8) && /Do not guess what it shows/.test(textW8) && !/DESC/.test(textW8), errorOf(evW8) + ' | ' + textW8.slice(0, 400));
+    catalog.models = savedModels;
+  }
 
   // a page: page_check with screenshot shows it
   swarm.reset(); mock.reset();
@@ -2139,6 +2691,63 @@ app.whenReady().then(async () => {
 
   harness.setBrain(false);
   chat.configure({ root: () => ws });
+
+  /* ---------- Y. ask_user interactive questions & chat prompts ---------- */
+  console.log('\nY. ask_user tool and chat capability prompts');
+  {
+    const P = require('../app/harness/prompts.cjs');
+    const names = (role, o) => harness.defsFor(role, o).map((d) => d.name);
+    check('ask_user is offered to main (default, solo, plan) and never to managers, workers, or hooks',
+      names('main').includes('ask_user') && names('main', { solo: true }).includes('ask_user') && names('main', { plan: true }).includes('ask_user') &&
+      !names('manager').includes('ask_user') && !names('worker').includes('ask_user'),
+      names('main').join(','));
+    check('prompts tell the AI to write compact replies, charts, small scripts, and use ask_user',
+      /compact, and scannable/.test(P.BASE) && /```chart/.test(P.BASE) && /```py:script\.py/.test(P.BASE) &&
+      /call ask_user/.test(P.TEAM) && /call ask_user/.test(P.SOLO) && /call ask_user/.test(P.PLAN));
+
+    swarm.reset(); mock.reset();
+    let askedPayload = null;
+    mock.brain = (r) => {
+      if (r.who === 'lead') {
+        if (r.step === 0) return { calls: [c('ask_user', {
+          title: 'Quick choices',
+          questions: [{ id: 'lang', question: 'Which language?', options: [{ label: 'Python' }, { label: 'Bash' }] }],
+        })] };
+        const ans = json(r.last);
+        return { text: 'Selected: ' + (ans && ans.answers && ans.answers.lang) };
+      }
+      return { text: 'ok' };
+    };
+    const evY = await new Promise((resolve) => {
+      const events = [];
+      const contents = {
+        isDestroyed: () => false,
+        send: (ch, ev) => {
+          if (ch === 'chat:question' && ev && ev.key && !ev.gone) {
+            askedPayload = ev;
+            setTimeout(() => chat.answer(ev.key, { answered: true, answers: { lang: 'Python' } }), 20);
+            return;
+          }
+          events.push(ev);
+          if (ev && (ev.type === 'done' || ev.type === 'error')) resolve(events);
+        },
+      };
+      chat.send(contents, { model: LEAD, messages: [{ role: 'user', content: 'write me a quick cleanup script' }], session: 'session-y1', access: 'turbo', effort: 'medium' });
+    });
+    const outY = evY.filter((e) => e.type === 'delta').map((e) => e.text).join('');
+    check('ask_user sends chat:question, pauses for chat.answer, and returns the chosen option to the model',
+      !errorOf(evY) && askedPayload && askedPayload.title === 'Quick choices' && askedPayload.questions.length === 1 && outY.includes('Selected: Python'),
+      errorOf(evY) + ' | ' + outY);
+
+    // Forgiving normalization: string options, single question object, or yes/no fallback when options are omitted.
+    let askedNorm = null;
+    harness.setQuestioner(async (p) => { askedNorm = p; return { answered: true, answers: { q1: 'Yes' } }; });
+    const normRes = json(await harness.call('main', 'ask_user', { question: 'Proceed with cleanup?' }));
+    check('ask_user normalizes top-level yes/no question without options into clickable Yes/No choices',
+      askedNorm && askedNorm.questions.length === 1 && askedNorm.questions[0].options.map((o) => o.label).join(',') === 'Yes,No' && normRes && normRes.answers && normRes.answers.q1 === 'Yes',
+      JSON.stringify(askedNorm));
+    harness.setQuestioner(null);
+  }
 
   console.log('\n' + passed + ' passed, ' + failed + ' failed');
   await mock.close();

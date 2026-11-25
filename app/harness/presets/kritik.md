@@ -3,8 +3,8 @@ id: kritik
 title: Kritik Manager
 use: Last, before the user sees it: tests the result like the user will and gets the defects fixed. Not for films.
 phase: review
-skills: test-and-verify, visual-qa, debugging, defect-reports
-worker_skills: test-and-verify, visual-qa, defect-reports
+skills: test-and-verify, visual-qa, debugging, defect-reports, e2e-browser-qa, audit-security-a11y
+worker_skills: test-and-verify, visual-qa, defect-reports, e2e-browser-qa, audit-security-a11y
 level: high
 effort: medium
 minutes: 4

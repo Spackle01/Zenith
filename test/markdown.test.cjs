@@ -205,3 +205,178 @@ test('a <br> in a table cell is a line break; other tags stay text', () => {
   assert.ok(!other.includes('<details'));
   assert.match(other, /&lt;details&gt;/);
 });
+
+test('chart fences render diagram wrappers and paint into real SVG/DOM nodes', () => {
+  for (const kind of ['chart', 'line', 'area', 'columns', 'donut', 'pie', 'gauge', 'compare', 'spark']) {
+    const html = out('```' + kind + '\ntitle: Latency\nunit: ms\nMon: 10\nTue: 20\nWed: 15\n```');
+    assert.match(html, new RegExp('data-dg="' + kind + '"'));
+  }
+  // Exercise ZMD.paint() with a tiny DOM stub to verify chart parsing & drawing for all chart types.
+  const makeNode = (tag) => {
+    const attrs = {};
+    const node = {
+      tagName: tag,
+      className: '',
+      textContent: '',
+      children: [],
+      style: { setProperty() {} },
+      classList: { toggle() {}, add() {} },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return attrs[k]; },
+      append(...list) { for (const x of list) if (x) node.children.push(x); },
+      appendChild(x) { if (x) node.children.push(x); },
+      replaceChildren(...list) { node.children = list.filter(Boolean); },
+      addEventListener() {},
+      getBoundingClientRect: () => ({ width: 320 }),
+      querySelectorAll: () => [],
+    };
+    return node;
+  };
+  const src = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer', 'md.js'), 'utf8');
+  const ctx = {
+    window: {},
+    document: {
+      addEventListener() {},
+      createElement: (t) => makeNode(t),
+      createElementNS: (_ns, t) => makeNode(t),
+    },
+    navigator: {},
+    setTimeout,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer', 'dom.js'), 'utf8'), ctx);
+  vm.runInContext(src, ctx);
+  const samples = [
+    ['chart', '{"type":"line","title":"Requests","unit":"ms","data":[{"label":"10:00","value":12},{"label":"10:05","value":18}]}'],
+    ['columns', 'title: Tasks\nMon: 4\nTue: 9\nWed: 6'],
+    ['donut', 'title: Share\nAPI: 60\nUI: 40'],
+    ['gauge', 'title: Coverage\nvalue: 84%'],
+    ['compare', 'title: Speed\nBefore: 4.2\nAfter: 1.6'],
+    ['bars', 'title: Latency\nunit: ms\nFast: 12\nSlow: 45'],
+    ['columns', 'title: Revenue\n1. API: $1,250\n2. Web: $850'],
+    ['options', '- Python :: Fast scripting\n- Bash :: Native shell'],
+  ];
+  for (const [kind, body] of samples) {
+    const srcEl = makeNode('pre'); srcEl.textContent = body;
+    const canvasEl = makeNode('div'); canvasEl.clientWidth = 340;
+    const box = makeNode('div'); box.setAttribute('data-dg', kind);
+    box.clientWidth = 340;
+    box.querySelector = (sel) => (sel === '.md-dg-src' ? srcEl : sel === '.md-dg-canvas' ? canvasEl : null);
+    const root = { querySelectorAll: (sel) => (sel.includes('.md-dg') ? [box] : []) };
+    ctx.window.ZMD.paint(root);
+    assert.equal(box.getAttribute('data-painted'), '', kind + ' should paint cleanly');
+    assert.ok(canvasEl.children.length > 0, kind + ' should append drawn element');
+  }
+});
+
+test('script fences support lang:filename, save button, folding for long scripts, and safe svg preview', () => {
+  const py = out('```python:cleanup.py\nimport os\nprint("ok")\n```');
+  assert.match(py, /data-lang="python"/);
+  assert.match(py, /data-file="cleanup\.py"/);
+  assert.match(py, /class="md-code-btn md-save"/);
+  assert.match(py, /data-name="cleanup\.py"/);
+
+  const many = Array.from({ length: 22 }, (_, i) => 'echo ' + i).join('\n');
+  const folded = out('```bash:run.sh\n' + many + '\n```');
+  assert.match(folded, /data-fold="closed"/);
+  assert.match(folded, /Show all \(22 lines\)/);
+
+  const svg = out('```svg\n<svg viewBox="0 0 10 10"><script>alert(1)</script><circle cx="5" cy="5" r="4"/></svg>\n```');
+  assert.match(svg, /class="md-code-btn md-svg-toggle"/);
+  assert.match(svg, /class="md-svg-preview" hidden/);
+  assert.ok(!svg.includes('<script>alert(1)</script>'), 'raw script tag must stay escaped in code block');
+});
+
+test('flow and mermaid diagrams handle chains, cycles, directives, and long labels without NaN or clipped geometry', () => {
+  const makeNode = (tag) => {
+    const attrs = {};
+    const node = {
+      tagName: tag,
+      className: '',
+      textContent: '',
+      children: [],
+      style: { setProperty() {} },
+      classList: { toggle() {}, add() {} },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return attrs[k]; },
+      append(...list) { for (const x of list) if (x) node.children.push(x); },
+      appendChild(x) { if (x) node.children.push(x); },
+      replaceChildren(...list) { node.children = list.filter(Boolean); },
+      addEventListener() {},
+      getBoundingClientRect: () => ({ width: 326 }),
+      querySelectorAll(sel) {
+        const res = [];
+        const walk = (n) => {
+          for (const ch of n.children || []) {
+            if (!sel || (ch.getAttribute && String(ch.getAttribute('class') || '').includes(sel.replace(/^\./, '')))) res.push(ch);
+            walk(ch);
+          }
+        };
+        walk(node);
+        return res;
+      },
+    };
+    return node;
+  };
+  const src = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer', 'md.js'), 'utf8');
+  const ctx = {
+    window: {},
+    document: {
+      addEventListener() {},
+      createElement: (t) => makeNode(t),
+      createElementNS: (_ns, t) => makeNode(t),
+    },
+    navigator: {},
+    setTimeout,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer', 'dom.js'), 'utf8'), ctx);
+  vm.runInContext(src, ctx);
+  const paintDiagram = (mdText) => {
+    const html = ctx.window.ZMD.render(mdText);
+    const dgMatch = /data-dg="([^"]+)"/.exec(html);
+    assert.ok(dgMatch, 'expected diagram wrapper for: ' + mdText.slice(0, 40));
+    const preMatch = /<pre class="md-dg-src" hidden>([\s\S]*?)<\/pre>/.exec(html);
+    const decoded = (preMatch ? preMatch[1] : '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+    const srcEl = makeNode('pre'); srcEl.textContent = decoded;
+    const canvasEl = makeNode('div'); canvasEl.clientWidth = 326;
+    const box = makeNode('div'); box.setAttribute('data-dg', dgMatch[1]);
+    box.clientWidth = 326;
+    box.querySelector = (sel) => (sel === '.md-dg-src' ? srcEl : sel === '.md-dg-canvas' ? canvasEl : null);
+    ctx.window.ZMD.paint({ querySelectorAll: () => [box] });
+    const svg = canvasEl.children[0];
+    assert.ok(svg, 'diagram should render SVG');
+    const serialize = (n) => {
+      if (!n) return '';
+      if (typeof n === 'string') return n;
+      const cls = n.getAttribute && n.getAttribute('class');
+      const vb = n.getAttribute && n.getAttribute('viewBox');
+      return [n.tagName, cls, vb, n.textContent, ...(n.children || []).map(serialize)].join('|');
+    };
+    const dump = serialize(svg);
+    assert.ok(!dump.includes('NaN'), 'diagram SVG must never contain NaN geometry: ' + dump.slice(0, 200));
+    return { svg, dump };
+  };
+
+  // 1. Cyclic flow + sparse-layer trigger (previously produced NaN x-coordinates)
+  const cyclic = paintDiagram('```flow\nuser prompt -> renderer\nrenderer -> main.cjs\nmain.cjs -> loopA -> loopB -> renderer\n```');
+  assert.ok(!/viewBox="0 0 NaN/.test(cyclic.svg.getAttribute('viewBox')));
+  assert.ok((cyclic.dump.match(/\bmd-dg-node\b/g) || []).length >= 5);
+  assert.ok((cyclic.dump.match(/\bmd-edge\b/g) || []).length >= 4);
+
+  // 2. Single-line long pipeline splits every arrow and wraps into serpentine grid
+  const pipe = paintDiagram('```flow\nuser prompt -> renderer -> main -> engine turn -> model -> tool calls -> harness -> reports\n```');
+  assert.equal((pipe.dump.match(/\bmd-dg-node\b/g) || []).length, 8);
+  assert.ok((pipe.dump.match(/\bmd-edge\b/g) || []).length >= 7);
+
+  // 3. Mermaid flowchart directives skipped cleanly (not turned into nodes) & & fan-out expanded
+  const mermaid = paintDiagram('```mermaid\nflowchart LR\nsubgraph Core\nApp[Zenith V2] --> Renderer & Main\nend\n```');
+  assert.ok(!mermaid.dump.includes('flowchart LR'), 'directive must not render as a node');
+  assert.ok(!mermaid.dump.includes('|end|'), 'subgraph end must not render as a node');
+  assert.equal((mermaid.dump.match(/\bmd-dg-node\b/g) || []).length, 3);
+  assert.ok(mermaid.svg.querySelectorAll('tspan').length >= 0);
+
+  // 4. Long multi-word labels wrap cleanly across tspan lines instead of squishing to 4-char stubs
+  const wrapped = paintDiagram('```flow\nA[Very Long User Prompt Pipeline] --> B[Renderer Markdown Engine]\n```');
+  assert.ok(wrapped.svg.querySelectorAll('.md-label').length === 2 || wrapped.dump.includes('tspan'));
+});

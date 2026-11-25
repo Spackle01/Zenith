@@ -29,29 +29,15 @@
 
 const brain = require('./brain.cjs');
 const tasks = require('./brain-tasks.cjs');
+const rust = require('./rust-bridge.cjs');
 
 const FOLDER = 'Plan';
 const KEEP_CHANGES = 40;
-
 const state = { ref: null, changes: [], version: 0, last: '' };
-
 const { oneLine, clock, nameOf } = require('./textutil.cjs');
-const SECTIONS = ['Plan', 'Structure', 'Shared files', 'Changes'];
 
-function render(o) {
-  const out = ['Goal: ' + oneLine(o.goal || o.request || o.plan, 600)];
-  if (o.success && o.success.length) out.push('Done when: ' + o.success.map((s) => oneLine(s, 200)).join(' · '));
-  out.push('Version: ' + o.version);
-  if (o.master) out.push('- tasks [[' + o.master + ']]');
-  out.push('', '## Plan', String(o.plan || '(not written yet)').trim());
-  if (o.structure) out.push('', '## Structure', '> By ' + (o.structureBy || 'a manager'), '', String(o.structure).trim());
-  if (o.shared && o.shared.length) out.push('', '## Shared files', ...o.shared.map((s) => '- `' + s.path + '` (' + s.owner + ')'));
-  out.push('', '## Changes', ...state.changes.slice(-(o.keep || KEEP_CHANGES)).map((c) => '- ' + c));
-  return out.join('\n');
-}
+const render = (o) => rust.callSync('knowledge.talk.render_plan', { o, changes: state.changes });
 
-// o: { request, goal, success: [string], version, plan, structure, structureBy, shared: [{path, owner}], change, by }. Makes the note on the first
-// call, rewrites it after that. The change line is the reason the plan is what it is now.
 function save(o) {
   const b = tasks.brainName();
   if (!b) return null;
@@ -64,7 +50,6 @@ function save(o) {
     const base = tasks.uniqueName(b, (masterName || oneLine(o.request || o.plan, 40) || 'Job') + ' plan');
     state.ref = { brain: b, path: FOLDER + '/' + base + '.md' };
   }
-  // A plan with a long structure may leave no room for the whole log: the oldest changes go first.
   let r = null, body = '';
   for (const keep of [KEEP_CHANGES, 12, 3]) {
     body = render({ ...o, master: masterName, keep });
@@ -79,27 +64,7 @@ function save(o) {
 
 const name = () => (state.ref ? nameOf(state.ref.path) : '');
 const isPlan = (b, p) => Boolean(state.ref && state.ref.brain === b && state.ref.path === p);
-
-// What a hand-made change to the note says: the plan and the structure as the note has them now.
-function parse(body) {
-  const lines = String(body || '').replace(/\r\n?/g, '\n').split('\n');
-  const at = {};
-  let from = 0;
-  for (const s of SECTIONS) {
-    const re = new RegExp('^##\\s+' + s.replace(' ', '\\s+') + '\\s*$', 'i');
-    const i = lines.findIndex((l, k) => k >= from && re.test(l));
-    if (i >= 0) { at[s] = i; from = i + 1; }
-  }
-  const text = (s) => {
-    if (at[s] === undefined) return '';
-    const next = SECTIONS.map((n) => at[n]).filter((i) => i !== undefined && i > at[s]).sort((x, y) => x - y)[0];
-    return lines.slice(at[s] + 1, next === undefined ? lines.length : next).join('\n').trim();
-  };
-  const structure = text('Structure').replace(/^>\s*By [^\n]*\n?/, '').trim();
-  let plan = text('Plan');
-  if (plan === '(not written yet)') plan = '';
-  return { plan, structure };
-}
+const parse = (body) => rust.callSync('knowledge.talk.parse_plan', { body: String(body || '') });
 
 function read() {
   if (!state.ref) return null;

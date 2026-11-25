@@ -2,40 +2,6 @@
  "version": 2,
  "systems": [
   {
-   "id": "zag",
-   "name": "Zag",
-   "family": "Headless behaviour",
-   "kind": "State machines for accessible components",
-   "scheme": "unstyled",
-   "description": "Behaviour without a look: dialogs, menus, tabs, comboboxes and 47 more as state machines. You style them with data attributes.",
-   "use": "Any interactive component that has to be accessible: dialogs, menus, selects, tabs, accordions, tooltips, date pickers; paired with any visual system",
-   "tags": [
-    "headless",
-    "accessibility",
-    "state machines",
-    "aria",
-    "behaviour"
-   ],
-   "colors": [
-    "#ffffff",
-    "#f4f4f5",
-    "#e4e4e7",
-    "#18181b",
-    "#2563eb",
-    "#dc2626"
-   ],
-   "fonts": [
-    "Inter",
-    "system-ui"
-   ],
-   "image": "designs/systems/zag.jpg",
-   "source": "https://github.com/chakra-ui/zag",
-   "license": "MIT",
-   "credit": "Chakra UI team",
-   "doc": "systems/zag/design.md",
-   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-background: #ffffff;\n  --color-foreground: #18181b;\n  --color-muted: #71717a;\n  --color-surface: #f4f4f5;\n  --color-border: #e4e4e7;\n  --color-accent: #2563eb;\n  --color-accent-foreground: #ffffff;\n  --color-ring: #93c5fd;\n  --color-danger: #dc2626;\n  /* type body: Inter, ui-sans-serif, system-ui, sans-serif 14px 400 /20px */\n  /* type label: inherit 13px 500 /16px */\n  /* type heading: inherit 28px 700 /34px tracking -0.02em */\n  --radius-sm: 4px;\n  --radius-md: 6px;\n  --radius-lg: 10px;\n  --radius-full: 9999px;\n  --space-1: 4px;\n  --space-2: 8px;\n  --space-3: 12px;\n  --space-4: 16px;\n  --space-6: 24px;\n  --shadow-popover: 0 8px 24px rgb(0 0 0 / 0.12), 0 0 0 1px rgb(0 0 0 / 0.06);\n}\n\nThe idea: Zag is not a visual design system: it is the behaviour of 51 components (accordion, dialog, menu, combobox, select, tabs, tooltip, date-picker, slider, toast, tour ...) written as finite state machines, with keyboard navigation, focus management and ARIA done to the WAI-ARIA practices. It renders nothing. Every element is yours, and Zag only tells you which attributes it needs: a data-scope (the component), a data-part (the element inside it) and state attributes such as data-state=\"open\", data-highlighted, data-selected, data-disabled, data-focus. In Zenith use it as a contract for accessible, interactive components and pair it with a visua…\n\nDo:\n- Mark every element with its data-scope and data-part and style through those attributes and the state attributes.\n- Wire the ARIA relationships Zag lists: trigger aria-expanded / aria-controls, content role and labelled-by.\n- Support the keyboard of each pattern: Escape closes, arrows move, Enter and Space activate, Tab leaves the widget.\n- Keep a visible focus style (2px outline) and do not rely on colour alone for state.\n- Animate open and close with CSS on [data-state], not with timers.\n\nDon't:\n- build dialogs, menus or selects from plain divs with click handlers.\n- hide focus outlines or trap focus without a way out.\n- style by index or class names that depend on the markup order; use the data attributes.\n- put visual decisions in the behaviour layer.\n- forget to restore focus to the trigger when a dialog or menu closes."
-  },
-  {
    "id": "arwes",
    "name": "Arwes",
    "family": "Sci-fi",
@@ -70,173 +36,205 @@
    "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-background: hsl(180, 20%, 4%);\n  --color-primary-low: hsl(180, 24.61%, 37.45%);\n  --color-primary-main: hsl(180, 68.14%, 44.31%);\n  --color-primary-high: hsl(180, 89.92%, 53.33%);\n  --color-primary-text: hsl(180, 88.24%, 90%);\n  --color-secondary-main: hsl(60, 68.85%, 47.84%);\n  --color-secondary-high: hsl(60, 90.16%, 47.84%);\n  --color-neutral: hsl(0, 0%, 74.12%);\n  --color-neutral-low: hsl(0, 0%, 37.25%);\n  /* type body: 'Titillium Web', 'Segoe UI', sans-serif 16px 300 /1.6 */\n  /* type header: 'Titillium Web', 'Segoe UI', sans-serif 36px 300 /1.15 tracking 0.04em */\n  /* type cta: 'Titillium Web', 'Segoe UI', sans-serif 14px 600 /1 tracking 0.18em */\n  /* type code: 'Source Code Pro', Consolas, monospace 13px 400 /1.6 */\n  --radius-none: 0;\n  --space-unit: 0.25rem;\n  --space-pad-x: 24px;\n  --space-gap: 16px;\n  --shadow-glow-small: 0 0 8px hsla(180, 90%, 53%, 0.5);\n  --shadow-glow-large: 0 0 24px hsla(180, 90%, 53%, 0.35);\n  --shadow-text-glow: 0 0 10px hsla(180, 90%, 60%, 0.7);\n}\n\nThe idea: Arwes is a web framework for futuristic science-fiction interfaces, influenced by cyberpunk and sci-fi HUDs. The signature is a near-black teal background (hsl(180, 20%, 4%)) with bright cyan (hsl(180, 90%, 53%)) used for lines, frames and text, a rare yellow for warnings and secondary actions, thin frames whose corners are cut or bracketed, subtle dot-grid and line backgrounds, glow on active things, uppercase letter-spaced labels in Titillium Web, and animation: frames draw themselves, text assembles (or deciphers) character by character, and elements enter in sequence.\n\nDo:\n- Use the near-black teal background and cyan for lines, frames and key text.\n- Frame every container with a hairline and brighter corner brackets (or cut corners).\n- Set labels and headings in UPPERCASE with wide letter-spacing.\n- Add glow (box-shadow / text-shadow in the primary colour) to active and hovered things.\n- Reveal things in sequence: frame first, then text, then content.\n\nDon't:\n- round corners or use soft, grey drop shadows.\n- use more than one accent besides the cyan; yellow is for warnings and secondary actions only.\n- set long paragraphs in glowing or uppercase text.\n- use pure white backgrounds or light themes.\n- animate everything at once or ignore reduced-motion."
   },
   {
-   "id": "mantine",
-   "name": "Mantine",
-   "family": "Component library",
-   "kind": "React component library",
-   "scheme": "light and dark",
-   "description": "A friendly, complete component library: blue filled buttons, 8px radius, generous spacing and a calm grey scale.",
-   "use": "Web apps, dashboards, admin panels, forms, internal tools, SaaS products",
+   "id": "neobrutalism",
+   "name": "NeoBrutalism",
+   "family": "Print / Zine",
+   "kind": "Bold neo-brutalist CSS system",
+   "scheme": "light",
+   "description": "High-voltage zine brutalism: acid lime, hot coral, thick 3px black borders and hard unblurred offset slabs.",
+   "use": "Creative drops, indie SaaS launches, music platforms, event posters, bold portfolios and expressive dashboards",
    "tags": [
-    "saas",
-    "dashboard",
-    "friendly",
-    "blue",
-    "forms"
+    "brutalist",
+    "high-contrast",
+    "zine",
+    "slabs",
+    "bold"
    ],
    "colors": [
-    "#ffffff",
-    "#e9ecef",
-    "#212529",
-    "#228be6",
-    "#40c057",
-    "#7950f2"
+    "#fffdf5",
+    "#b8ff57",
+    "#ff5c8a",
+    "#ffe600",
+    "#62b6ff",
+    "#000000"
    ],
    "fonts": [
-    "system-ui"
+    "Space Grotesk",
+    "Space Mono"
    ],
-   "image": "designs/systems/mantine.jpg",
-   "source": "https://github.com/mantinedev/mantine",
+   "image": "designs/systems/neobrutalism.jpg",
+   "source": "https://github.com/matifandy8/NeoBrutalismCSS",
    "license": "MIT",
-   "credit": "Vitaly Rtishchev and contributors",
-   "doc": "systems/mantine/design.md",
-   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-white: #ffffff;\n  --color-gray-0: #f8f9fa;\n  --color-gray-2: #e9ecef;\n  --color-gray-4: #ced4da;\n  --color-gray-6: #868e96;\n  --color-gray-9: #212529;\n  --color-blue-0: #e7f5ff;\n  --color-blue-6: #228be6;\n  --color-blue-7: #1c7ed6;\n  --color-red-6: #fa5252;\n  --color-green-6: #40c057;\n  --color-yellow-6: #fab005;\n  --color-violet-6: #7950f2;\n  --color-dark-7: #242424;\n  --color-dark-9: #141414;\n  /* type body: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif 16px 400 /1.55 */\n  /* type h1: inherit 34px 700 /1.3 */\n  /* type h2: inherit 26px 700 /1.35 */\n  /* type h3: inherit 22px 700 /1.4 */\n  /* type h4: inherit 18px 700 /1.45 */\n  /* type small: inherit 14px 400 /1.45 */\n  --radius-xs: 2px;\n  --radius-sm: 4px;\n  --radius-md: 8px;\n  --radius-lg: 16px;\n  --radius-xl: 32px;\n  --space-xs: 10px;\n  --space-sm: 12px;\n  --space-md: 16px;\n  --space-lg: 20px;\n}\n\nThe idea: Mantine is a complete React component library with a friendly, neutral look. Its defaults are a blue primary colour, an 8px radius, a 16px body and a grey scale that runs from #f8f9fa to #212529. Everything is driven by a theme (colours with ten shades each, spacing and radius sizes xs to xl, fixed font sizes), so a page built from these tokens feels consistent without any custom design work.\n\nDo:\n- Use the primary blue (shade 6) for filled buttons and the light variant for secondary actions.\n- Keep an 8px radius on controls and cards; use the xl radius only for badges and pills.\n- Space with the named sizes (10, 12, 16, 20, 32) rather than arbitrary pixels.\n- Use the grey scale for text: gray-9 body, gray-6 dimmed, gray-4 for input borders.\n- Give inputs a visible label above them and use the 36px control height.\n\nDon't:\n- invent new blues; use the ten-shade scale.\n- set headings below 700 weight or text below 14px.\n- use heavy shadows on cards; the sm shadow is the maximum for resting surfaces.\n- mix several radii in one component.\n- use pure black for body text; use #212529."
+   "credit": "NeoBrutalismCSS contributors",
+   "doc": "systems/neobrutalism/design.md",
+   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-cream: #fffdf5;\n  --color-lime: #b8ff57;\n  --color-coral: #ff5c8a;\n  --color-yellow: #ffe600;\n  --color-sky: #62b6ff;\n  --color-ink: #000000;\n  --color-white: #ffffff;\n  /* type display: 'Space Grotesk', 'Syne', 'Arial Black', sans-serif 42px 800 /0.98 tracking -0.03em */\n  /* type body: 'Space Grotesk', 'DM Sans', system-ui, sans-serif 15px 500 /1.45 */\n  /* type mono: 'Space Mono', ui-monospace, monospace 12px 700 /1.3 */\n  --radius-sharp: 0px;\n  --radius-chip: 6px;\n  --radius-pill: 999px;\n  --space-unit: 8px;\n  --space-pad: 20px;\n  --space-gap: 16px;\n  --shadow-slab-sm: 3px 3px 0 #000000;\n  --shadow-slab-md: 6px 6px 0 #000000;\n  --shadow-slab-lg: 10px 10px 0 #000000;\n}\n\nThe idea: NeoBrutalism rejects timid gray SaaS design with unapologetic high contrast: bold geometric shapes wrapped in thick 3px solid #000 ink frames, unblurred hard offset slabs (6px 6px 0 #000), punchy acid-lime (#b8ff57), coral (#ff5c8a) and safety-yellow (#ffe600) fills on warm paper #fffdf5, and heavy compressed headings.\n\nDo:\n- Frame interactive cards, buttons and inputs with crisp 2–3px solid #000 black borders.\n- Offset every raised block with an unblurred black slab shadow (4px 4px 0 #000 or 6px 6px 0 #000).\n- Anchor copy on pure #000000 so bright fills (#b8ff57, #ffe600, #ff5c8a) hit maximum readability.\n- Slam buttons flat into their shadow on :active for tactile click feedback.\n\nDon't:\n- use blurred drop shadows (rgba(0,0,0,0.12)), frosted blur or subtle 1px light-gray SaaS borders.\n- write pale white text on acid lime or yellow fills.\n- pair NeoBrutalism shapes with delicate thin serif hairlines everywhere.\n- use gradients when bold flat color blocks carry higher impact."
   },
   {
-   "id": "carbon",
-   "name": "Carbon",
-   "family": "Enterprise",
-   "kind": "Design system (IBM)",
-   "scheme": "light and dark",
-   "description": "IBM's design system: square corners, a strict 2x grid, IBM Plex type and one electric blue for everything interactive.",
-   "use": "Dashboards, admin and data products, enterprise software, forms and tables",
+   "id": "swiss-grid",
+   "name": "Swiss International",
+   "family": "Editorial",
+   "kind": "Editorial Swiss grid system",
+   "scheme": "light",
+   "description": "Zürich modernist grid & poster typography: bone paper, vermilion red, obsidian ink, hairline rules and zero shadows.",
+   "use": "Editorial magazines, architecture studios, museums, technical specs, design portfolios and typographic landing pages",
    "tags": [
-    "enterprise",
-    "dashboard",
-    "square",
-    "ibm plex",
-    "accessible"
+    "swiss",
+    "editorial",
+    "grid",
+    "typography",
+    "minimal"
    ],
    "colors": [
-    "#ffffff",
-    "#f4f4f4",
-    "#161616",
-    "#0f62fe",
-    "#24a148",
-    "#f1c21b"
+    "#f2efe9",
+    "#111111",
+    "#e63922",
+    "#cfcac0",
+    "#65615a"
    ],
    "fonts": [
-    "IBM Plex Sans",
+    "Helvetica Neue",
     "IBM Plex Mono"
    ],
-   "image": "designs/systems/carbon.jpg",
-   "source": "https://github.com/carbon-design-system/carbon",
-   "license": "Apache-2.0",
-   "credit": "IBM",
-   "doc": "systems/carbon/design.md",
-   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-background: #ffffff;\n  --color-layer-01: #f4f4f4;\n  --color-layer-accent: #e0e0e0;\n  --color-border-subtle: #c6c6c6;\n  --color-border-strong: #8d8d8d;\n  --color-text-primary: #161616;\n  --color-text-secondary: #525252;\n  --color-text-helper: #6f6f6f;\n  --color-interactive: #0f62fe;\n  --color-interactive-hover: #0353e9;\n  --color-interactive-active: #002d9c;\n  --color-support-error: #da1e28;\n  --color-support-success: #24a148;\n  --color-support-warning: #f1c21b;\n  --color-support-info: #0043ce;\n  --color-highlight: #d0e2ff;\n  --color-dark-background: #161616;\n  --color-dark-layer-01: #262626;\n  --color-dark-layer-02: #393939;\n  --color-dark-text-primary: #f4f4f4;\n  --color-dark-interactive: #4589ff;\n  /* type body-compact: 'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif 14px 400 /18px tracking 0.16px */\n  /* type body: 'IBM Plex Sans', 'Helvetica Neue', Arial, sans-serif 14px 400 /20px tracking 0.16px */\n  /* type label: 'IBM Plex Sans', sans-serif 12px 400 /16px tracking 0.32px */\n  /* type heading-03: 'IBM Plex Sans', sans-serif 20px 400 /28px */\n  /* type heading-04: 'IBM Plex Sans', sans-serif 28px 400 /36px */\n  /* type heading-05: 'IBM Plex Sans', sans-serif 32px 400 /40px */\n  --radius-none: 0;\n  --radius-tag: 24px;\n  --space-10: 64px;\n}\n\nThe idea: Carbon is IBM's open source design system. It is built for products where people work with a lot of data for a long time: tables, forms, dashboards. Everything is rectangular, aligned to a strict grid, set in IBM Plex, with a single blue (#0f62fe) reserved for interactive things. The calm comes from restraint: neutral greys for surfaces, one accent, no decoration.\n\nDo:\n- Use the layer tokens to separate surfaces: page, then layer-01, then layer-02.\n- Keep one blue for every interactive element, and nothing else blue.\n- Align everything to the 8px grid; controls are 48, 40 or 32px tall.\n- Left-align text and labels; buttons put their label on the left and an optional icon on the right.\n- Draw focus as a 2px blue outline inside the control.\n\nDon't:\n- round corners, except tags.\n- use shadows to separate surfaces; use the next layer colour.\n- add a second accent colour or gradients.\n- centre button labels or use bold for body text.\n- set body text below 14px or labels below 12px."
+   "image": "designs/systems/swiss-grid.jpg",
+   "source": "https://github.com/Spackle01/Zenith",
+   "license": "MIT",
+   "credit": "Zürich International Typographic tradition",
+   "doc": "systems/swiss-grid/design.md",
+   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-bone: #f2efe9;\n  --color-paper: #faf8f4;\n  --color-ink: #111111;\n  --color-muted: #65615a;\n  --color-rule: #cfcac0;\n  --color-vermilion: #e63922;\n  --color-charcoal: #1b1b1b;\n  /* type poster: 'Helvetica Neue', 'DM Sans', 'Inter', Arial, sans-serif 56px 700 /0.94 tracking -0.04em */\n  /* type heading: 'Helvetica Neue', 'DM Sans', sans-serif 22px 700 /1.1 tracking -0.02em */\n  /* type body: 'Helvetica Neue', 'DM Sans', sans-serif 14px 400 /1.45 */\n  /* type index: 'IBM Plex Mono', ui-monospace, monospace 11px 500 /1.3 tracking 0.08em */\n  --radius-none: 0px;\n  --space-grid: 20px;\n  --space-gutter: 1px;\n  --space-pad: 24px;\n  --shadow-none: none;\n}\n\nThe idea: Inspired by Josef Müller-Brockmann's Zürich poster grids and Dieter Rams's Braun hardware manuals, Swiss International builds clarity purely from mathematical column tension, scale contrast and stark ink restraint. There are zero rounded corners, zero drop shadows and zero decorative boxes: content sits inside hairline-divided architectural cells on warm bone paper (#f2efe9) punctuated by one International vermilion red (#e63922).\n\nDo:\n- Let an exposed 1px mathematical grid and flush-left grotesque typography organize the entire screen.\n- Pair oversized tight-tracked display headings with small tabular monospace index codes (01 / 04).\n- Leave whole grid cells empty on purpose so asymmetric negative space shapes the layout.\n- Use International vermilion #e63922 with surgical discipline for one focal signal at a time.\n\nDon't:\n- add rounded corners, box shadows, gradients or decorative stickers.\n- center headlines inside cards or wrap everything in floating soft-gray rounded boxes.\n- add a second vivid hue alongside vermilion red.\n- pack cells tight without breathing margins."
   },
   {
-   "id": "primer",
-   "name": "Primer",
-   "family": "Developer tools",
-   "kind": "Design system (GitHub)",
-   "scheme": "light and dark",
-   "description": "GitHub's design system: quiet greys, a 6px radius, 14px type and green for the one action that matters.",
-   "use": "Developer tools, repositories, dashboards, settings, documentation, issue trackers",
+   "id": "liquid-glass",
+   "name": "Liquid Glass",
+   "family": "Spatial",
+   "kind": "Spatial frosted glass system",
+   "scheme": "dark",
+   "description": "Spatial dark glassmorphism: obsidian aurora depth, frosted blur membranes, specular light-catching rims and bento layers.",
+   "use": "AI studio controls, audio/media players, spatial dashboards, creative tools and atmospheric dark web apps",
    "tags": [
-    "developer tools",
-    "github",
-    "neutral",
-    "compact",
-    "accessible"
+    "glassmorphism",
+    "spatial",
+    "dark",
+    "blur",
+    "bento"
    ],
    "colors": [
+    "#070913",
+    "#7c6cff",
+    "#2ee6d6",
+    "#f4f6ff",
+    "rgba(255,255,255,0.12)"
+   ],
+   "fonts": [
+    "Plus Jakarta Sans",
+    "IBM Plex Mono"
+   ],
+   "image": "designs/systems/liquid-glass.jpg",
+   "source": "https://github.com/Spackle01/Zenith",
+   "license": "MIT",
+   "credit": "Spatial Glass CSS principles",
+   "doc": "systems/liquid-glass/design.md",
+   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-cosmos: #070913;\n  --color-surface: rgba(255, 255, 255, 0.06);\n  --color-surface-hi: rgba(255, 255, 255, 0.11);\n  --color-rim: rgba(255, 255, 255, 0.22);\n  --color-iris: #7c6cff;\n  --color-aurora: #2ee6d6;\n  --color-ink: #f4f6ff;\n  --color-muted: rgba(244, 246, 255, 0.58);\n  /* type display: 'Plus Jakarta Sans', 'SF Pro Display', 'DM Sans', sans-serif 38px 600 /1.1 tracking -0.025em */\n  /* type body: 'Plus Jakarta Sans', 'DM Sans', system-ui, sans-serif 14px 400 /1.5 */\n  /* type mono: 'IBM Plex Mono', ui-monospace, monospace 12px 500 /1.3 */\n  --radius-sm: 12px;\n  --radius-md: 20px;\n  --radius-lg: 28px;\n  --radius-pill: 999px;\n  --space-gap: 14px;\n  --space-pad: 22px;\n  --shadow-glass: 0 20px 50px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.24);\n  --shadow-glow: 0 8px 28px rgba(124, 108, 255, 0.38);\n}\n\nThe idea: Liquid Glass renders translucent spatial surfaces floating over luminous deep-cosmos (#070913) color fields. Rather than flat gray cards or opaque white sheets, each pane refracts ambient iris (#7c6cff) and aurora (#2ee6d6) light through backdrop-filter: blur(22px) saturate(170%) and catches an overhead light source via 1px bright top inset highlights.\n\nDo:\n- Always place soft atmospheric light pools behind glass panels so backdrop-filter: blur(...) visibly refracts color.\n- Add bright top-edge inset highlights (inset 0 1px 0 rgba(255,255,255,0.25)) to simulate curved specular rim light.\n- Pair generous smooth pill corners (20–28px cards, 999px buttons) with crisp #f4f6ff type and tabular numerals.\n- Keep opaque ink legible (>= 7:1 contrast) inside every translucent layer.\n\nDon't:\n- float glass cards over a flat uniform gray void with nothing to blur behind them.\n- drop opaque white cards or sharp 0px square boxes inside a spatial glass layout.\n- stack heavy opaque borders around frosted panes; rely on subtle light rims.\n- overuse neon glow everywhere; keep ambient color pools soft and deep."
+  },
+  {
+   "id": "98css",
+   "name": "98.css",
+   "family": "Retro Desktop",
+   "kind": "Retro desktop CSS system",
+   "scheme": "light",
+   "description": "Classic Windows 98 desktop chrome: silver bevels, navy gradient title bars, inset 3D pixel frames and crisp 11px UI.",
+   "use": "Desktop nostalgia tools, retro utilities, audio/synth controllers, developer playgrounds and characterful OS-style apps",
+   "tags": [
+    "win98",
+    "retro",
+    "bevel",
+    "desktop",
+    "pixel"
+   ],
+   "colors": [
+    "#008080",
+    "#c0c0c0",
+    "#000080",
+    "#1084d0",
     "#ffffff",
-    "#f6f8fa",
-    "#1f2328",
-    "#0969da",
-    "#1f883d",
-    "#cf222e"
+    "#0a0a0a"
    ],
    "fonts": [
-    "Mona Sans",
-    "system-ui"
+    "Tahoma",
+    "MS Sans Serif"
    ],
-   "image": "designs/systems/primer.jpg",
-   "source": "https://github.com/primer/react",
+   "image": "designs/systems/98css.jpg",
+   "source": "https://github.com/jdan/98.css",
    "license": "MIT",
-   "credit": "GitHub",
-   "doc": "systems/primer/design.md",
-   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-canvas: #ffffff;\n  --color-canvas-subtle: #f6f8fa;\n  --color-canvas-inset: #f6f8fa;\n  --color-fg-default: #1f2328;\n  --color-fg-muted: #59636e;\n  --color-border: #d1d9e0;\n  --color-border-emphasis: #818b98;\n  --color-accent: #0969da;\n  --color-success: #1f883d;\n  --color-danger: #cf222e;\n  --color-attention: #9a6700;\n  --color-done: #8250df;\n  --color-dark-canvas: #0d1117;\n  --color-dark-canvas-subtle: #151b23;\n  --color-dark-fg-default: #f0f6fc;\n  --color-dark-accent: #4493f8;\n  --color-dark-border: #3d444d;\n  /* type body: 'Mona Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif 14px 400 /1.5 */\n  /* type title-large: inherit 32px 600 /1.25 */\n  /* type title-medium: inherit 20px 600 /1.25 */\n  /* type caption: inherit 12px 400 /1.5 */\n  /* type code: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace 13px 400 /1.5 */\n  --radius-small: 3px;\n  --radius-medium: 6px;\n  --radius-large: 12px;\n  --radius-full: 9999px;\n  --space-1: 4px;\n  --space-2: 8px;\n  --space-3: 16px;\n  --space-4: 24px;\n}\n\nThe idea: Primer is the design system behind GitHub. It is made for tools people use all day: dense but readable, neutral so the content (code, issues, diffs) carries the colour. Almost everything is a 14px label in a 32px control with a 1px border and a 6px radius. Colour is functional: blue for links and selection, green for the primary call to action and \"success\", red for danger, purple for \"done\".\n\nDo:\n- Use the green button once per view, for the primary action.\n- Keep controls at 32px and 14px type; use borders, not shadows, to group.\n- Let content carry the colour: code, labels and status chips are the colourful parts.\n- Show counts and states in small pill labels (20px tall, 12px text).\n- Keep the 6px radius on every control and box.\n\nDon't:\n- make the primary button blue; blue is for links and selection.\n- use large shadows or gradients on regular surfaces.\n- mix radii; stay at 6px (3px small, 12px large).\n- set body text above 16px in tool views.\n- remove the focus outline."
+   "credit": "Jordan Scales",
+   "doc": "systems/98css/design.md",
+   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-desktop: #008080;\n  --color-surface: #c0c0c0;\n  --color-highlight: #ffffff;\n  --color-bevel-light: #dfdfdf;\n  --color-shadow: #808080;\n  --color-ink: #0a0a0a;\n  --color-titlebar: #000080;\n  --color-titlebar-end: #1084d0;\n  --color-field: #ffffff;\n  --color-muted: #5f5f5f;\n  /* type body: 'Pixelated MS Sans Serif', 'Tahoma', 'Arial', sans-serif 11px 400 /1.35 */\n  /* type title: 'Pixelated MS Sans Serif', 'Tahoma', sans-serif 11px 700 /1.2 */\n  /* type heading: 'Tahoma', 'Arial', sans-serif 18px 700 /1.2 */\n  --radius-none: 0px;\n  --space-gap: 8px;\n  --space-pad: 10px;\n  --space-frame: 3px;\n  --shadow-window: inset -1px -1px #0a0a0a, inset 1px 1px #dfdfdf, inset -2px -2px #808080, inset 2px 2px #ffffff;\n  --shadow-raised: inset -1px -1px #0a0a0a, inset 1px 1px #ffffff, inset -2px -2px #808080, inset 2px 2px #dfdfdf;\n  --shadow-sunken: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a;\n}\n\nThe idea: 98.css recreates classic Windows 98 desktop interfaces without JavaScript: square-corner #c0c0c0 windows framed by four-edge 3D pixel bevels, deep #000080 title-bar gradients, sunken white inputs and crisp 11px bitmap-style controls. Depth comes strictly from directional light/shadow edges (#ffffff top-left, #808080 and #0a0a0a bottom-right), never from blur or border radius.\n\nDo:\n- Build every window, button and panel bevel from exact 4-edge inset pixel shadows (#ffffff, #dfdfdf, #808080, #0a0a0a).\n- Use classic #000080 to #1084d0 horizontal title-bar gradients with crisp white bold text.\n- Invert bevels on inputs, list wells, progress tracks and pressed buttons (sunken shadow).\n- Keep controls compact (21–24px tall) with 11–12px sans-serif labels and crisp 0px corners.\n\nDon't:\n- round corners (border-radius > 0) or add blurred modern drop shadows.\n- swap #c0c0c0 silver panels for pure white cards or translucent glass.\n- animate transitions slowly; desktop chrome snaps instantly on click.\n- add modern pill tags or minimalist thin gray hairlines."
   },
   {
-   "id": "shadcn-ui",
-   "name": "shadcn/ui",
-   "family": "Component library",
-   "kind": "Copy-paste components (Tailwind)",
+   "id": "nes-css",
+   "name": "NES.css",
+   "family": "8-Bit Arcade",
+   "kind": "8-bit pixel CSS framework",
    "scheme": "light and dark",
-   "description": "Neutral, quiet and crisp: near-black on white, hairline borders, 10px radius and a 3px focus ring. The look of modern SaaS.",
-   "use": "SaaS products, dashboards, marketing sites, documentation, AI apps, anything that should look current and clean",
+   "description": "8-bit Nintendo cartridge interface: stepped pixel corners, chunky black frames, coin yellow, 1-up green and bitmap UI.",
+   "use": "Indie games, interactive quizzes, retro portfolios, arcade dashboards, gamified trackers and hackathon demos",
    "tags": [
-    "saas",
-    "neutral",
-    "minimal",
-    "tailwind",
-    "modern"
+    "8-bit",
+    "pixel",
+    "arcade",
+    "retro",
+    "game"
    ],
    "colors": [
-    "oklch(1 0 0)",
-    "oklch(0.97 0 0)",
-    "oklch(0.922 0 0)",
-    "oklch(0.556 0 0)",
-    "oklch(0.145 0 0)",
-    "oklch(0.577 0.245 27.325)"
+    "#212529",
+    "#ffffff",
+    "#209cee",
+    "#92cc41",
+    "#f7d51d",
+    "#e76e55"
    ],
    "fonts": [
-    "Geist",
-    "Inter",
-    "system-ui"
+    "Press Start 2P"
    ],
-   "image": "designs/systems/shadcn-ui.jpg",
-   "source": "https://github.com/shadcn-ui/ui",
+   "image": "designs/systems/nes-css.jpg",
+   "source": "https://github.com/nostalgic-css/NES.css",
    "license": "MIT",
-   "credit": "shadcn",
-   "doc": "systems/shadcn-ui/design.md",
-   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-background: oklch(1 0 0);\n  --color-foreground: oklch(0.145 0 0);\n  --color-card: oklch(1 0 0);\n  --color-primary: oklch(0.205 0 0);\n  --color-primary-foreground: oklch(0.985 0 0);\n  --color-secondary: oklch(0.97 0 0);\n  --color-muted: oklch(0.97 0 0);\n  --color-muted-foreground: oklch(0.556 0 0);\n  --color-accent: oklch(0.97 0 0);\n  --color-border: oklch(0.922 0 0);\n  --color-input: oklch(0.922 0 0);\n  --color-ring: oklch(0.708 0 0);\n  --color-destructive: oklch(0.577 0.245 27.325);\n  --color-dark-background: oklch(0.145 0 0);\n  --color-dark-card: oklch(0.205 0 0);\n  --color-dark-border: oklch(1 0 0 / 10%);\n  /* type body: Geist, Inter, ui-sans-serif, system-ui, sans-serif 14px 400 /20px */\n  /* type h1: inherit 36px 800 /40px tracking -0.025em */\n  /* type h2: inherit 30px 600 /36px tracking -0.025em */\n  /* type h3: inherit 24px 600 /32px tracking -0.025em */\n  /* type lead: inherit 20px 400 /28px */\n  /* type small: inherit 12px 500 /16px */\n  --radius-sm: 6px;\n  --radius-md: 8px;\n  --radius-lg: 10px;\n  --radius-xl: 14px;\n  --radius-full: 9999px;\n  --space-1: 4px;\n  --space-2: 8px;\n  --space-3: 12px;\n}\n\nThe idea: shadcn/ui is not a library you install but a set of well-made components you copy into your project and own, built on Radix UI primitives and Tailwind CSS. Its look has become the default of modern SaaS: white or near-black surfaces, almost-black primary buttons, 1px hairline borders in a light grey, a 10px base radius, tight tracking on headings, and a 3px translucent focus ring. Everything is driven by a handful of CSS variables.\n\nDo:\n- Use the semantic variables (background, foreground, primary, muted, border) and never raw hex values.\n- Keep surfaces white or near-black with 1px hairline borders; let content provide the colour.\n- Use h-9 controls, 14px text, 8px radius, and a 3px translucent focus ring.\n- Give headings tight tracking (-0.025em) and weight 600 to 800.\n- Group related controls in a card (p-6, gap-6, rounded-xl, shadow-sm).\n\nDon't:\n- add a brand colour to buttons; the primary button is near-black (or near-white in dark mode).\n- use heavy shadows, gradients or thick borders.\n- mix radii: derive them from --radius.\n- use pure black (#000) on pure white; use the .145 / .985 pair.\n- remove the focus ring."
+   "credit": "B.C.Rikko",
+   "doc": "systems/nes-css/design.md",
+   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-canvas: #ffffff;\n  --color-dark-canvas: #212529;\n  --color-ink: #212529;\n  --color-dark-ink: #ffffff;\n  --color-primary: #209cee;\n  --color-success: #92cc41;\n  --color-warning: #f7d51d;\n  --color-error: #e76e55;\n  --color-shadow: #000000;\n  /* type display: 'Press Start 2P', ui-monospace, monospace 18px 400 /1.5 */\n  /* type body: 'Press Start 2P', 'VT323', ui-monospace, monospace 12px 400 /1.7 */\n  /* type small: 'Press Start 2P', monospace 10px 400 /1.4 */\n  --radius-none: 0px;\n  --space-pixel: 4px;\n  --space-pad: 16px;\n  --space-gap: 16px;\n  --shadow-pixel: 0 -4px #000, 4px 0 #000, 0 4px #000, -4px 0 #000;\n  --shadow-btn-inset: inset -4px -4px #adafbc;\n}\n\nThe idea: NES.css brings classic 8-bit console RPG menus, dialog balloons and inventory screens to HTML using stepped pixel borders, hard 4px bitmap shadows and saturated arcade accents (#209cee coin blue, #92cc41 1-up green, #f7d51d gold, #e76e55 brick red). Every corner notches inward by 4px rather than curving cleanly.\n\nDo:\n- Snap every border, shadow, margin and progress notch strictly to multiples of 4px.\n- Give buttons the bottom-right inset -4px -4px darker shade strip and flip it on :active.\n- Use RPG dialogue frames with floating titles on the top border line (margin-top: -1.6rem).\n- Reserve saturated primary hues (#209cee, #92cc41, #f7d51d, #e76e55) for arcade state indicators.\n\nDon't:\n- round corners (border-radius: 0), blur shadows or use gradients on UI containers.\n- mix sans-serif body text like Inter or Arial inside an 8-bit screen.\n- make font sizes tiny (< 9px); bitmap glyphs become illegible.\n- soften hard black outlines with subtle transparent grays."
   },
   {
-   "id": "daisyui",
-   "name": "daisyUI",
-   "family": "CSS framework",
-   "kind": "Tailwind CSS component classes",
-   "scheme": "35 themes",
-   "description": "Semantic component classes and 35 ready themes: one class name per component and every colour named by its role.",
-   "use": "Quick, themeable interfaces: landing pages, dashboards, prototypes, anything that should switch theme with one attribute",
+   "id": "tuicss",
+   "name": "TuiCss",
+   "family": "DOS / BIOS",
+   "kind": "Text-mode DOS CSS system",
+   "scheme": "dark",
+   "description": "MS-DOS and BIOS text-mode interface: deep cobalt screen, cyan dialogs, bright yellow hotkeys and hard black slabs.",
+   "use": "System monitors, retro IDEs, CLI companions, hacker tools, telemetry consoles and keyboard-driven utilities",
    "tags": [
-    "themes",
-    "tailwind",
-    "semantic",
-    "colourful",
-    "rounded"
+    "dos",
+    "tui",
+    "bios",
+    "terminal",
+    "vga"
    ],
    "colors": [
-    "oklch(100% 0 0)",
-    "oklch(21% 0.006 285.885)",
-    "oklch(45% 0.24 277.023)",
-    "oklch(65% 0.241 354.308)",
-    "oklch(77% 0.152 181.912)",
-    "oklch(76% 0.177 163.223)"
+    "#0000a8",
+    "#00aaaa",
+    "#a8a8a8",
+    "#ffff55",
+    "#ffffff",
+    "#000000"
    ],
    "fonts": [
-    "system-ui"
+    "IBM Plex Mono",
+    "Consolas"
    ],
-   "image": "designs/systems/daisyui.jpg",
-   "source": "https://github.com/saadeghi/daisyui",
+   "image": "designs/systems/tuicss.jpg",
+   "source": "https://github.com/vinibiavatti1/TuiCss",
    "license": "MIT",
-   "credit": "Pouya Saadeghi",
-   "doc": "systems/daisyui/design.md",
-   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-base-100: oklch(100% 0 0);\n  --color-base-200: oklch(98% 0 0);\n  --color-base-300: oklch(95% 0 0);\n  --color-base-content: oklch(21% 0.006 285.885);\n  --color-primary: oklch(45% 0.24 277.023);\n  --color-primary-content: oklch(93% 0.034 272.788);\n  --color-secondary: oklch(65% 0.241 354.308);\n  --color-accent: oklch(77% 0.152 181.912);\n  --color-neutral: oklch(14% 0.005 285.823);\n  --color-info: oklch(74% 0.16 232.661);\n  --color-success: oklch(76% 0.177 163.223);\n  --color-warning: oklch(82% 0.189 84.429);\n  --color-error: oklch(71% 0.194 13.428);\n  /* type body: ui-sans-serif, system-ui, sans-serif 16px 400 /1.5 */\n  /* type btn: inherit 14px 600 /1 */\n  /* type badge: inherit 12px 400 /1 */\n  /* type h1: inherit 48px 900 /1 */\n  /* type h2: inherit 30px 700 /36px */\n  --radius-selector: 0.5rem;\n  --radius-field: 0.25rem;\n  --radius-box: 0.5rem;\n  --space-size-selector: 0.25rem;\n  --space-size-field: 0.25rem;\n  --space-border: 1px;\n  --space-depth: 1;\n  --shadow-card: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);\n}\n\nThe idea: daisyUI is a Tailwind CSS plugin that gives every component a single semantic class (btn, card, badge, navbar, hero, stats, menu, modal) and names every colour by its role instead of its hue. Because the whole interface only refers to roles (primary, base-100, base-content ...), switching data-theme re-skins the entire page. It ships 35 themes, from the crisp default light to cupcake, retro, cyberpunk, synthwave, nord and dracula.\n\nDo:\n- Use the role colours (primary, secondary, accent, base-100/200/300) and never hard-coded hex values.\n- Put text on coloured surfaces in the matching -content colour (primary with primary-content).\n- Pick one theme for the page and set it once on the html element: <html data-theme=\"light\">.\n- Use one class per component, with size and colour modifiers: btn btn-primary btn-sm.\n- Keep controls at the default 40px height and let --size-field scale them.\n\nDon't:\n- mix hard-coded colours with theme colours; the page will not switch themes.\n- stack many accent colours in one view; one primary and at most one secondary.\n- override radius per component; change the theme variables instead.\n- write long utility lists where a component class exists.\n- use primary-content text on a base-100 background."
+   "credit": "Vinicius Biavatti",
+   "doc": "systems/tuicss/design.md",
+   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-cobalt: #0000a8;\n  --color-cyan: #00aaaa;\n  --color-silver: #a8a8a8;\n  --color-ink: #000000;\n  --color-white: #ffffff;\n  --color-yellow: #ffff55;\n  --color-green: #00a800;\n  --color-red: #a80000;\n  /* type body: 'Lucida Console', 'IBM Plex Mono', 'Consolas', monospace 15px 400 /1.35 */\n  /* type title: 'IBM Plex Mono', 'Consolas', monospace 16px 700 /1.2 */\n  --radius-none: 0px;\n  --space-cell-x: 9px;\n  --space-cell-y: 20px;\n  --space-pad: 16px;\n  --shadow-dos: 10px 12px 0 #000000;\n  --shadow-btn: 4px 5px 0 #000000;\n}\n\nThe idea: TuiCss faithfully brings the 16-color VGA text-mode UI of Norton Commander, Turbo Pascal and classic BIOS setups to the web. Windows float over #0000a8 cobalt or textured shade patterns in solid #a8a8a8 silver and #00aaaa cyan panels, cast crisp zero-blur black block shadows (10px 12px 0 #000), and highlight shortcut characters in vivid #ffff55 yellow.\n\nDo:\n- Restrict the palette strictly to CGA/VGA console hues (#0000a8, #00aaaa, #a8a8a8, #ffff55, #000000, #ffffff).\n- Draw window frames with double rules (border: 3px double) or inset box borders (fieldset legends).\n- Cast solid, hard-edged 10px 12px 0 #000 shadows beneath every overlapping window and button.\n- Include keyboard function-key hints (F1, Esc, Alt+X) in the bottom bar and highlight hotkey letters in yellow.\n\nDon't:\n- round corners, soften shadows with blur, or use subtle modern UI grays.\n- use proportional sans-serif fonts; keep everything strictly monospaced.\n- fade dialogs in; TUI windows snap onto the grid instantly.\n- pastel colors or gradient backgrounds."
   },
   {
    "id": "wired-elements",
@@ -371,6 +369,399 @@
    "credit": "Zara Zhang",
    "doc": "systems/frontend-slides/design.md",
    "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-stage-bg: #000000;\n  --color-slide-bg: #1a1a1a;\n  --color-bg-primary: #1a1a1a;\n  --color-card-bg: #ff5722;\n  --color-text-primary: #ffffff;\n  --color-text-secondary: #9ca3af;\n  --color-text-on-card: #1a1a1a;\n  --color-accent: #ff5722;\n  /* type title: 'Archivo Black', sans-serif 112px 900 /1.0 */\n  /* type subtitle: 'Space Grotesk', sans-serif 34px 500 /1.3 */\n  /* type body: 'Space Grotesk', sans-serif 28px 400 /1.45 */\n  --radius-card: 24px;\n  --space-slide-padding: 72px;\n  --space-content-gap: 32px;\n  --space-stage-width: 1920px;\n  --space-stage-height: 1080px;\n  --shadow-card: 0 24px 60px rgba(0, 0, 0, 0.45);\n}\n\nThe idea: Frontend Slides builds a presentation as one self-contained HTML file with no dependencies. The central rule is a fixed 16:9 stage: every slide is authored at 1920x1080 and the whole stage is scaled uniformly (transform: translate + scale) to fit the browser window, letterboxed rather than re-laid-out, so a deck looks the same on a laptop, a projector and a phone. On top of that come two density modes (speaker-led and reading-first), a no-scroll no-overflow rule, curated style presets (12) with real font pairings, and animation patterns triggered by a .visible / .active class on the current slide.\n\nDo:\n- Author at 1920x1080 and scale the whole stage uniformly to the window.\n- Choose a density mode first and keep to its limits; split slides instead of shrinking text.\n- Pair a distinctive display font with a readable body font, loaded from Google Fonts or Fontshare.\n- Switch slides with visibility/opacity/pointer-events and the .active class, never display.\n- Use abstract CSS shapes, strong hierarchy and purposeful motion; respect reduced-motion.\n\nDon't:\n- reflow slide content per device, or let it scroll or overflow the stage.\n- use Inter, Roboto, Arial or system fonts as the display face.\n- fill slides with long paragraphs or more than 4-6 bullets.\n- use stock illustrations, generic indigo gradients or identical card grids.\n- negate CSS functions (-clamp(), -min()); wrap them in calc(-1 * ...)."
+  },
+  {
+   "id": "system-css",
+   "name": "System.css",
+   "family": "Retro OS",
+   "kind": "Monochrome 1-bit desktop system",
+   "scheme": "light",
+   "description": "Classic Macintosh System 6 monochrome UI: pure #fff/#000 bitmaps, 1-bit checkerboard dithers, pinstriped titlebars and crisp rectangular bevels.",
+   "use": "Retro computer apps, playful notebooks, music toys, utilities and nostalgic OS demos",
+   "tags": [
+    "retro",
+    "1-bit",
+    "monochrome",
+    "mac",
+    "dither"
+   ],
+   "colors": [
+    "#ffffff",
+    "#000000",
+    "#dfdfdf",
+    "#595959"
+   ],
+   "fonts": [
+    "Chicago",
+    "Monaco"
+   ],
+   "image": "designs/systems/system-css.jpg",
+   "source": "https://github.com/sakofchit/system.css",
+   "license": "MIT",
+   "credit": "Sakun Acharige (system.css)",
+   "doc": "systems/system-css/design.md",
+   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-white: #ffffff;\n  --color-black: #000000;\n  --color-dither: #dfdfdf;\n  --color-slate: #595959;\n  /* type display: 'Chicago', 'Geneva', 'Courier New', monospace 18px 700 /1.2 tracking 0em */\n  /* type body: 'Geneva', 'Monaco', 'Courier New', sans-serif 13px 400 /1.4 */\n  /* type mono: 'Monaco', 'IBM Plex Mono', monospace 12px 400 /1.35 */\n  --radius-none: 0px;\n  --radius-pill: 6px;\n  --space-unit: 4px;\n  --space-pad: 12px;\n  --space-gap: 8px;\n  --shadow-window: 2px 2px 0 #000000;\n  --shadow-btn: inset 0 0 0 1px #000000;\n}\n\nThe idea: Modeled after Apple's classic System 6 desktop (and sakofchit/system.css), System.css builds an entire graphical workspace from two values—pure #ffffff paper and crisp #000000 ink—plus repeating 1-bit bitmap checkerboard dithers (1px alternating pixels), 6-line horizontal pinstripes on active window title bars, chunky 2px drop shadows, and zero color gradients or blur.\n\nDo:\n- Build windows, dialogs and desktop canvases strictly out of #ffffff, #000000 and 1-bit pixel checkerboard patterns.\n- Frame active title bars with alternating 1px horizontal pinstripes behind a solid #ffffff title badge.\n- Invert #000 and #fff cleanly on selected menu items and :active buttons.\n- Put a double outer border (box-shadow: 0 0 0 2px #fff, 0 0 0 4px #000) around the default primary button.\n\nDon't:\n- introduce colored gradients, blur, rounded 16px modern SaaS cards, or multi-step cubic-bezier bounce.\n- fade text colors into soft #888 greys for primary controls.\n- omit the crisp unblurred 2px 2px 0 #000 window shadow."
+  },
+  {
+   "id": "braun-te",
+   "name": "Field Hardware",
+   "family": "Industrial",
+   "kind": "Industrial hardware & synth UI",
+   "scheme": "light",
+   "description": "Dieter Rams & Teenage Engineering industrial hardware: anodized warm stone chassis, matte charcoal wells, tactile switches and Signal Orange accents.",
+   "use": "Audio/MIDI synthesizers, studio controllers, calculators, telemetry panels and hardware tools",
+   "tags": [
+    "hardware",
+    "industrial",
+    "synth",
+    "orange",
+    "tactile"
+   ],
+   "colors": [
+    "#eae7e0",
+    "#dcd8cf",
+    "#1b1c1f",
+    "#ff4d00",
+    "#16a34a"
+   ],
+   "fonts": [
+    "Space Grotesk",
+    "IBM Plex Mono"
+   ],
+   "image": "designs/systems/braun-te.jpg",
+   "source": "https://github.com/Spackle01/Zenith",
+   "license": "MIT",
+   "credit": "Braun / Teenage Engineering industrial tradition",
+   "doc": "systems/braun-te/design.md",
+   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-chassis: #eae7e0;\n  --color-well: #dcd8cf;\n  --color-console: #1b1c1f;\n  --color-ink: #16171a;\n  --color-muted: #6b6963;\n  --color-orange: #ff4d00;\n  --color-led: #16a34a;\n  /* type display: 'Space Grotesk', 'Helvetica Neue', system-ui, sans-serif 28px 600 /1.08 tracking -0.02em */\n  /* type body: 'DM Sans', system-ui, sans-serif 13.5px 500 /1.4 */\n  /* type mono: 'IBM Plex Mono', ui-monospace, monospace 11px 500 /1.2 tracking 0.06em */\n  --radius-housing: 14px;\n  --radius-key: 6px;\n  --radius-cap: 999px;\n  --space-unit: 4px;\n  --space-pad: 16px;\n  --space-gap: 10px;\n  --shadow-key: 0 2px 0 rgba(0,0,0,0.22), inset 0 1px 0 rgba(255,255,255,0.65);\n  --shadow-recess: inset 0 2px 4px rgba(0,0,0,0.14);\n}\n\nThe idea: Drawing directly from Dieter Rams's Braun instruments and Teenage Engineering's field synthesizers, Field Hardware turns software interfaces into machined aluminum and matte polycarbonate hardware. Every surface alternates deliberately between warm stone aluminum (#eae7e0), recessed mechanical channels (#dcd8cf), high-contrast OLED instrument readouts (#1b1c1f), and surgical Signal Orange (#ff4d00) triggers.\n\nDo:\n- Contrast warm stone anodized panels (#eae7e0) against recessed key wells (#dcd8cf) and dark OLED readout strips (#1b1c1f).\n- Reserve Signal Orange (#ff4d00) strictly for the single primary trigger, playhead, or active detent.\n- Label controls with etched micro-monospace abbreviations and align numerals with tabular-nums.\n- Give physical buttons a tactile downward press (translateY(2px)) clearing their bottom shadow.\n\nDon't:\n- turn controls into puffy translucent glass pills or pastel SaaS gradients.\n- decorate every headline with glowing LED shadows.\n- scatter five bright accent colors across keys—stick to aluminum stone, black OLED, and Signal Orange.\n- let numeric readouts shift width as values tick."
+  },
+  {
+   "id": "eink-paper",
+   "name": "Monograph E-Ink",
+   "family": "E-Paper",
+   "kind": "E-paper monochrome reader system",
+   "scheme": "light",
+   "description": "Calm e-paper reader aesthetic: warm matte parchment, pure carbon ink, sharp 1px rules, literary serif prose and zero drop shadows or motion.",
+   "use": "Longform readers, digital gardens, quiet note apps, manuals and distraction-free journals",
+   "tags": [
+    "e-ink",
+    "paper",
+    "reader",
+    "minimal",
+    "monochrome"
+   ],
+   "colors": [
+    "#f2efe4",
+    "#141412",
+    "#5d5a50",
+    "#cbc5b5",
+    "#e6e1d3"
+   ],
+   "fonts": [
+    "Newsreader",
+    "IBM Plex Mono"
+   ],
+   "image": "designs/systems/eink-paper.jpg",
+   "source": "https://github.com/Spackle01/Zenith",
+   "license": "MIT",
+   "credit": "Boox / reMarkable e-paper craft",
+   "doc": "systems/eink-paper/design.md",
+   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-paper: #f2efe4;\n  --color-ink: #141412;\n  --color-graphite: #5d5a50;\n  --color-hairline: #cbc5b5;\n  --color-tint: #e6e1d3;\n  /* type display: 'Newsreader', 'Iowan Old Style', Georgia, serif 36px 500 /1.12 tracking -0.02em */\n  /* type body: 'Newsreader', Georgia, serif 17px 400 /1.65 */\n  /* type mono: 'IBM Plex Mono', ui-monospace, monospace 11px 500 /1.3 tracking 0.05em */\n  --radius-none: 0px;\n  --radius-tab: 3px;\n  --space-unit: 8px;\n  --space-pad: 24px;\n  --space-gap: 16px;\n  --shadow-none: none;\n}\n\nThe idea: Built around reflective matte e-paper readers (reMarkable / Kindle Oasis), Monograph E-Ink eliminates light glare, motion, gradients, and blurred elevation completely. Content reads like crisp ink pressed into unbleached archival stock (#f2efe4), organized strictly by generous reading margins, 1px graphite divider rules (#cbc5b5), and inverted solid ink selection pills.\n\nDo:\n- Keep surfaces completely matte (box-shadow: none), organized with 1px hairlines and quiet whitespace.\n- Pair warm archival #f2efe4 ground with sharp #141412 serif typography (60–68ch comfortable line width).\n- Indicate primary focus cleanly via solid #141412 inverted ink fills or crisp borders.\n- Keep animation instant without blurs, glows, or parallax drift.\n\nDon't:\n- add neon accents, drop shadows, glass blur, or bouncy entrance animations.\n- wrap every paragraph or metric inside shadowed white floating SaaS cards.\n- cram text wider than 75ch across full ultra-wide screens.\n- use gradients on backgrounds or buttons."
+  },
+  {
+   "id": "editorial-serif",
+   "name": "Broadsheet",
+   "family": "Editorial",
+   "kind": "Archival serif editorial system",
+   "scheme": "light",
+   "description": "Archival museum & print editorial: warm cream vellum, oversized high-contrast serif headlines, oxblood ink accent and razor-thin rules.",
+   "use": "Design studios, architecture showcases, museums, editorial magazines and gallery catalogs",
+   "tags": [
+    "editorial",
+    "serif",
+    "magazine",
+    "warm",
+    "luxury"
+   ],
+   "colors": [
+    "#faf7f0",
+    "#f0ebe0",
+    "#1b1815",
+    "#8b261d",
+    "#ddd5c7"
+   ],
+   "fonts": [
+    "Instrument Serif",
+    "DM Sans"
+   ],
+   "image": "designs/systems/editorial-serif.jpg",
+   "source": "https://github.com/Spackle01/Zenith",
+   "license": "MIT",
+   "credit": "Print Broadsheet & Museum Catalog tradition",
+   "doc": "systems/editorial-serif/design.md",
+   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-vellum: #faf7f0;\n  --color-stone: #f0ebe0;\n  --color-ink: #1b1815;\n  --color-muted: #6d665c;\n  --color-rule: #ddd5c7;\n  --color-oxblood: #8b261d;\n  /* type display: 'Instrument Serif', 'Playfair Display', Georgia, serif 56px 400 /0.96 tracking -0.025em */\n  /* type body: 'DM Sans', system-ui, sans-serif 15px 400 /1.55 */\n  /* type caption: 'IBM Plex Mono', ui-monospace, monospace 11px 500 /1.3 tracking 0.08em */\n  --radius-none: 0px;\n  --radius-pill: 999px;\n  --space-unit: 8px;\n  --space-pad: 32px;\n  --space-gap: 24px;\n  --shadow-none: none;\n}\n\nThe idea: Broadsheet brings magazine and gallery monograph poise to web pages and catalogs: sunlit vellum paper (#faf7f0), dramatic 5:1 scale jump between delicate 400-weight display serifs and quiet sans-serif prose, asymmetric editorial splits divided cleanly by hairline #ddd5c7 rules, and deep oxblood (#8b261d) reserved purely for edition numbers, active links, and primary buttons.\n\nDo:\n- Let oversized light-weight serif display titles sit beside crisp sans prose over sunlit vellum (#faf7f0).\n- Use 1px rules (#ddd5c7) and generous blank margins instead of shadowed cards.\n- Reserve oxblood (#8b261d) for one accent signal per view.\n- Leave uneven editorial column ratios (4/8 or 5/7) intact with intentional empty space.\n\nDon't:\n- apply drop shadows, glass blur, neon gradients, or bubbly rounded white cards.\n- make every display headline extra-bold 800 weight or set everything in uppercase sans.\n- add five pastel category pills onto every article entry.\n- shrink margins tight against viewport edges."
+  },
+  {
+   "id": "bauhaus",
+   "name": "Bauhaus Dessau",
+   "family": "Geometric",
+   "kind": "Bauhaus geometric constructivism",
+   "scheme": "light",
+   "description": "Modernist constructivist geometry: warm parchment, stark black structural bars, ultramarine blue, cadmium yellow and crimson primary forms.",
+   "use": "Design exhibitions, creative festivals, interactive portfolios, art publications and posters",
+   "tags": [
+    "bauhaus",
+    "geometric",
+    "primary",
+    "poster",
+    "constructivist"
+   ],
+   "colors": [
+    "#f4efe2",
+    "#121212",
+    "#1d4ed8",
+    "#eab308",
+    "#dc2626"
+   ],
+   "fonts": [
+    "Futura",
+    "DM Sans"
+   ],
+   "image": "designs/systems/bauhaus.jpg",
+   "source": "https://github.com/Spackle01/Zenith",
+   "license": "MIT",
+   "credit": "Dessau Bauhaus modernist school",
+   "doc": "systems/bauhaus/design.md",
+   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-parchment: #f4efe2;\n  --color-ink: #121212;\n  --color-ultramarine: #1d4ed8;\n  --color-yellow: #eab308;\n  --color-crimson: #dc2626;\n  /* type display: 'Futura', 'Space Grotesk', 'DM Sans', sans-serif 44px 800 /0.96 tracking -0.02em */\n  /* type body: 'DM Sans', 'Helvetica Neue', sans-serif 14.5px 500 /1.45 */\n  /* type mono: 'IBM Plex Mono', ui-monospace, monospace 11px 600 /1.25 tracking 0.08em */\n  --radius-none: 0px;\n  --radius-circle: 9999px;\n  --space-unit: 8px;\n  --space-pad: 24px;\n  --space-gap: 0px;\n  --shadow-hard: 4px 4px 0 #121212;\n}\n\nThe idea: Rooted in 1920s Dessau workshop typography and poster geometry (Herbert Bayer / Joost Schmidt), Bauhaus Dessau constructs interfaces from pure primary blocks—ultramarine #1d4ed8, cadmium yellow #eab308, crimson #dc2626, and carbon black #121212—locked tightly inside a 3px-ruled warm archival parchment (#f4efe2) grid with pure geometric discs and quarter-arcs.\n\nDo:\n- Divide canvases cleanly with thick #121212 structural lines into primary ultramarine, cadmium yellow, crimson, and parchment cells.\n- Enforce #121212 ink on cadmium #eab308 yellow (and #f4efe2 ink on blue/crimson/black) for high contrast.\n- Contrast strict 0px grids with pure circles (border-radius: 9999px) and clean SVG quarter-arcs.\n- Keep backgrounds flat and solid—no gradients, noise overlays, or blurs.\n\nDon't:\n- set white text on #eab308 cadmium yellow.\n- round standard card corners to 12px or apply soft grey diffused SaaS shadows.\n- introduce extra neon magentas, purples, or mint greens outside the primary triad.\n- overcrowd every single geometric tile with paragraphs of tiny copy."
+  },
+  {
+   "id": "oled-workstation",
+   "name": "Precision Studio",
+   "family": "Dark Studio",
+   "kind": "Matte dark command studio",
+   "scheme": "dark",
+   "description": "Matte dark OLED workbench: layered obsidian planes, subtle specular top rims, cobalt focus rings, ⌘K keycaps and tabular precision.",
+   "use": "Developer consoles, linear-style trackers, deployment control planes and keyboard-first web apps",
+   "tags": [
+    "dark",
+    "studio",
+    "oled",
+    "keyboard",
+    "precision"
+   ],
+   "colors": [
+    "#090a0d",
+    "#111318",
+    "#181b22",
+    "#4c8bf5",
+    "#f3f4f6"
+   ],
+   "fonts": [
+    "Plus Jakarta Sans",
+    "IBM Plex Mono"
+   ],
+   "image": "designs/systems/oled-workstation.jpg",
+   "source": "https://github.com/Spackle01/Zenith",
+   "license": "MIT",
+   "credit": "Precision developer studio craft",
+   "doc": "systems/oled-workstation/design.md",
+   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-void: #090a0d;\n  --color-panel: #111318;\n  --color-raised: #181b22;\n  --color-rim: rgba(255,255,255,0.08);\n  --color-ink: #f3f4f6;\n  --color-muted: #8a919e;\n  --color-cobalt: #4c8bf5;\n  /* type display: 'Plus Jakarta Sans', 'DM Sans', system-ui, sans-serif 32px 600 /1.1 tracking -0.025em */\n  /* type body: 'DM Sans', system-ui, sans-serif 13.5px 400 /1.45 */\n  /* type mono: 'IBM Plex Mono', ui-monospace, monospace 11.5px 500 /1.3 */\n  --radius-sm: 6px;\n  --radius-md: 10px;\n  --radius-lg: 14px;\n  --space-unit: 4px;\n  --space-pad: 16px;\n  --space-gap: 8px;\n  --shadow-rim: inset 0 1px 0 rgba(255,255,255,0.08), 0 8px 24px -10px rgba(0,0,0,0.7);\n}\n\nThe idea: Built for serious dark developer workstations and fast keyboard-driven web apps without neon cyberpunk kitsch or aurora blur blobs. Precision Studio steps surfaces deliberately across three close matte dark planes (#090a0d void → #111318 panel → #181b22 raised control) separated by subtle inset 0 1px 0 rgba(255,255,255,0.08) overhead specular hairlines, cobalt #4c8bf5 active focus rings, crisp ⌘K keycaps, and tabular metrics.\n\nDo:\n- Step dark surfaces strictly between matte obsidian #090a0d, #111318, and #181b22 with top-rim specular highlights.\n- Maintain concentric border radii across every shell (14px → 10px → 6px).\n- Set numbers and timings in tabular-nums and enable -webkit-font-smoothing: antialiased.\n- Support fast keyboard navigation with clear :focus-visible cobalt #4c8bf5 rings.\n\nDon't:\n- add purple-to-cyan neon glow halos, floating aurora gradients, or glassmorphism noise everywhere.\n- drop stark bright white borders around dark cards.\n- make buttons giant rounded 999px capsules when tight 6–7px tool geometry fits the studio.\n- block fast input behind slow entrance animations."
+  },
+  {
+   "id": "void-minimal",
+   "name": "Void & Silk",
+   "family": "Ultra-Minimal",
+   "kind": "Extreme simplistic monochrome UI",
+   "scheme": "dark",
+   "description": "Extreme simplistic monochrome: pitch #000000 void, zero boxes or shadows, hairlines, huge empty space and bare typographic links.",
+   "use": "Experimental portfolios, manifestos, personal homepages, essays and ultra-minimal calm web tools",
+   "tags": [
+    "ultra-minimal",
+    "monochrome",
+    "dark",
+    "void",
+    "hairline"
+   ],
+   "colors": [
+    "#000000",
+    "#f5f5f5",
+    "#6b6b6b",
+    "#1f1f1f"
+   ],
+   "fonts": [
+    "DM Sans",
+    "IBM Plex Mono"
+   ],
+   "image": "designs/systems/void-minimal.jpg",
+   "source": "https://github.com/Spackle01/Zenith",
+   "license": "MIT",
+   "credit": "Extreme minimalism tradition",
+   "doc": "systems/void-minimal/design.md",
+   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-void: #000000;\n  --color-hairline: #1f1f1f;\n  --color-muted: #6b6b6b;\n  --color-ink: #f5f5f5;\n  /* type display: 'DM Sans', 'Helvetica Neue', sans-serif 40px 400 /1.12 tracking -0.03em */\n  /* type body: 'DM Sans', system-ui, sans-serif 15px 400 /1.6 */\n  /* type mono: 'IBM Plex Mono', ui-monospace, monospace 11px 400 /1.3 */\n  --radius-none: 0px;\n  --space-unit: 8px;\n  --space-pad: 40px;\n  --space-gap: 32px;\n  --shadow-none: none;\n}\n\nThe idea: Void & Silk strips an interface down to absolute essentials: zero cards, zero background containers, zero rounded pills, zero shadows, and zero color accents. Pure light-weight type floats across an endless #000000 void with 50%+ empty breathing room, structured solely by typography scale, single 1px solid #1f1f1f divider hairlines, and crisp underlined links.\n\nDo:\n- Leave at least half the viewport bare #000000 emptiness so every word reads deliberately.\n- Separate items strictly with spacing and rare 1px solid #1f1f1f horizontal hairlines.\n- Rely cleanly on 100% #f5f5f5 vs #6b6b6b opacity hierarchy instead of wrapping content in boxes.\n- Strip decorative badges, icons, counters, and shadows completely.\n\nDon't:\n- add cards, surface fills, rounded corners, drop shadows, or colored accents.\n- pack dense multi-column widgets across the full width.\n- paint borders around list rows or text paragraphs.\n- use gradients, blur, or bouncy animations."
+  },
+  {
+   "id": "modern-nordic",
+   "name": "Nordic Paper",
+   "family": "Simplistic",
+   "kind": "Modern simplistic light system",
+   "scheme": "light",
+   "description": "Modern simplistic Scandinavian UI: pale mist stone ground, whisper-soft white cards without borders, calm spacing and subtle sage accent.",
+   "use": "Calm productivity apps, personal trackers, studios, notebooks and serene consumer dashboards",
+   "tags": [
+    "simplistic",
+    "scandinavian",
+    "light",
+    "calm",
+    "sage"
+   ],
+   "colors": [
+    "#f6f6f3",
+    "#ffffff",
+    "#1c1e1b",
+    "#3f6212",
+    "#ededeb"
+   ],
+   "fonts": [
+    "Plus Jakarta Sans",
+    "DM Sans"
+   ],
+   "image": "designs/systems/modern-nordic.jpg",
+   "source": "https://github.com/Spackle01/Zenith",
+   "license": "MIT",
+   "credit": "Scandinavian serene product craft",
+   "doc": "systems/modern-nordic/design.md",
+   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-mist: #f6f6f3;\n  --color-white: #ffffff;\n  --color-wash: #ededeb;\n  --color-ink: #1c1e1b;\n  --color-muted: #6e726b;\n  --color-sage: #3f6212;\n  /* type display: 'Plus Jakarta Sans', 'DM Sans', system-ui, sans-serif 32px 500 /1.15 tracking -0.025em */\n  /* type body: 'DM Sans', system-ui, sans-serif 14.5px 400 /1.5 */\n  /* type mono: 'IBM Plex Mono', ui-monospace, monospace 11.5px 500 /1.3 */\n  --radius-card: 16px;\n  --radius-control: 10px;\n  --radius-pill: 999px;\n  --space-unit: 8px;\n  --space-pad: 24px;\n  --space-gap: 12px;\n  --shadow-whisper: 0 1px 3px rgba(28,30,27,0.04), 0 8px 24px -12px rgba(28,30,27,0.06);\n}\n\nThe idea: Nordic Paper is modern Scandinavian minimalism built for calm everyday tools: warm pale mist (#f6f6f3) replaces sterile #f8fafc, borderless pure #ffffff islands lift gently on barely-there ambient shadows (0 1px 3px rgba(0,0,0,0.04)), muted forest sage (#3f6212) replaces flashy electric blue, and generous padding keeps every screen unhurried.\n\nDo:\n- Separate pure #ffffff borderless cards from pale #f6f6f3 ground with whisper-soft shadows and generous padding.\n- Keep font weights gentle (400–500) and use botanical sage #3f6212 strictly for primary actions.\n- Keep corners concentric (16px card outer, 10px inner chips/inputs).\n- Trim redundant labels so screens breathe like calm paper tools.\n\nDon't:\n- add thick black outlines, crisp drop shadows, neon electric colors, or dark chrome chrome.\n- cover cards with hard 1px solid #d1d5db lines.\n- bounce or scale cards dramatically on hover.\n- overload screens with saturated gradient badges."
+  },
+  {
+   "id": "kinetic-type",
+   "name": "Poster Giant",
+   "family": "Typographic",
+   "kind": "Kinetic typographic brutal minimalism",
+   "scheme": "light",
+   "description": "High-impact modern simplistic typography: crisp white ground, towering tight-tracked black headlines, electric cobalt strip and zero cards.",
+   "use": "Agency homepages, product announcements, conferences, creative indexes and bold interactive essays",
+   "tags": [
+    "typography",
+    "simplistic",
+    "kinetic",
+    "bold",
+    "cobalt"
+   ],
+   "colors": [
+    "#ffffff",
+    "#09090b",
+    "#3b28ff",
+    "#71717a"
+   ],
+   "fonts": [
+    "Archivo",
+    "IBM Plex Mono"
+   ],
+   "image": "designs/systems/kinetic-type.jpg",
+   "source": "https://github.com/Spackle01/Zenith",
+   "license": "MIT",
+   "credit": "Contemporary kinetic type studio style",
+   "doc": "systems/kinetic-type/design.md",
+   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-paper: #ffffff;\n  --color-ink: #09090b;\n  --color-muted: #71717a;\n  --color-cobalt: #3b28ff;\n  --color-wash: #f4f4f5;\n  /* type giant: 'Archivo', 'Helvetica Neue', 'Arial Black', sans-serif 64px 700 /0.9 tracking -0.04em */\n  /* type body: 'DM Sans', system-ui, sans-serif 14px 500 /1.4 */\n  /* type index: 'IBM Plex Mono', ui-monospace, monospace 12px 600 /1 */\n  --radius-none: 0px;\n  --radius-pill: 999px;\n  --space-unit: 8px;\n  --space-pad: 24px;\n  --space-gap: 8px;\n  --shadow-none: none;\n}\n\nThe idea: Poster Giant eliminates cards, illustrations, icons, and grid chrome completely—replacing them with sheer architectural scale. Headlines set at 64px–120px fill wide pure #ffffff space with crisp negative tracking (-0.04em), punctuated strictly by flush-left tabular numerals (01, 02, 03) and one electric cobalt-indigo (#3b28ff) active pill or inverted interactive strip.\n\nDo:\n- Let giant (64px+) tight-tracked sans typography act as the sole hero visual.\n- Anchor rows cleanly on aligned tabular numbers (01, 02, 03) with generous white ground.\n- Reserve electric cobalt #3b28ff strictly for the active item and primary trigger.\n- Keep backgrounds flat pure #ffffff with zero cards or boxes.\n\nDon't:\n- enclose rows inside shadowed cards, rounded rectangles, or heavy black borders.\n- add decorative illustrations, mesh gradients, or glowing blurs behind type.\n- scatter five small badges on every item.\n- stretch line lengths or dilute the stark display contrast with medium-sized subheadings everywhere."
+  },
+  {
+   "id": "cyber-phosphor",
+   "name": "Amber CRT",
+   "family": "Terminal",
+   "kind": "Monochrome phosphor CRT system",
+   "scheme": "dark",
+   "description": "Vintage P3 amber phosphor hardware display: deep warm tube obsidian, crisp #ffb000 glowing phosphor vectors, scanlines and monospace grids.",
+   "use": "Hardware telemetry, synth interfaces, retro sci-fi displays, CLI monitors and diagnostic consoles",
+   "tags": [
+    "crt",
+    "amber",
+    "phosphor",
+    "terminal",
+    "retro"
+   ],
+   "colors": [
+    "#0d0902",
+    "#ffb000",
+    "#8c5f00",
+    "#181104"
+   ],
+   "fonts": [
+    "IBM Plex Mono"
+   ],
+   "image": "designs/systems/cyber-phosphor.jpg",
+   "source": "https://github.com/Spackle01/Zenith",
+   "license": "MIT",
+   "credit": "Vintage P3 amber phosphor terminal craft",
+   "doc": "systems/cyber-phosphor/design.md",
+   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-tube: #0d0902;\n  --color-bezel: #181104;\n  --color-phosphor: #ffb000;\n  --color-dim: #8c5f00;\n  --color-faint: rgba(255,176,0,0.18);\n  /* type display: 'IBM Plex Mono', 'Courier New', monospace 28px 600 /1.1 tracking 0.02em */\n  /* type body: 'IBM Plex Mono', 'Courier New', monospace 13.5px 400 /1.5 */\n  /* type micro: 'IBM Plex Mono', monospace 11px 600 /1.2 */\n  --radius-none: 0px;\n  --space-unit: 8px;\n  --space-pad: 20px;\n  --space-gap: 12px;\n  --shadow-phosphor: 0 0 10px rgba(255,176,0,0.28);\n}\n\nThe idea: Modeled after monochrome P3 amber phosphor hardware monitors (DEC VT220 / IBM InfoWindow), Amber CRT renders the entire interface inside a single hue spectrum: deep soot tube glass (#0d0902), half-bright phosphor borders (rgba(255,176,0,0.32)), subtle 2px horizontal raster scanlines, and razor-sharp #ffb000 vector blocks and tabular-nums data tables.\n\nDo:\n- Keep every single pixel strictly inside the P3 amber phosphor spectrum (#0d0902, #8c5f00, #ffb000).\n- Use pure monospace typography, tabular-nums, and inverted amber-bar cursor highlights.\n- Frame panels at exact 0px corners with crisp 1px amber vector rules.\n- Keep scanlines subtle (opacity <= 0.08) so text legibility exceeds 10:1.\n\nDon't:\n- introduce cyan, green, pink, white rounded pills, or modern sans-serif fonts.\n- smear text paragraphs in blurry neon text-shadow.\n- turn square vector containers into 16px glass cards.\n- place heavy animations that jitter readable monospace tables."
+  },
+  {
+   "id": "terracotta-warm",
+   "name": "Atelier Stone",
+   "family": "Organic",
+   "kind": "Organic flat earthen minimalism",
+   "scheme": "light",
+   "description": "Warm organic limewash & terracotta minimalism: chalky limestone ground, travertine surfaces, burnt sienna ink, architectural arches and zero shadows.",
+   "use": "Hospitality brands, ceramics & craft studios, galleries, artisanal dining and warm editorial sites",
+   "tags": [
+    "organic",
+    "terracotta",
+    "warm",
+    "arches",
+    "flat"
+   ],
+   "colors": [
+    "#f3ede2",
+    "#e7dece",
+    "#241e19",
+    "#c2410c",
+    "#7c6f63"
+   ],
+   "fonts": [
+    "Fraunces",
+    "DM Sans"
+   ],
+   "image": "designs/systems/terracotta-warm.jpg",
+   "source": "https://github.com/Spackle01/Zenith",
+   "license": "MIT",
+   "credit": "Mediterranean plaster & pottery studio craft",
+   "doc": "systems/terracotta-warm/design.md",
+   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-plaster: #f3ede2;\n  --color-travertine: #e7dece;\n  --color-espresso: #241e19;\n  --color-clay: #7c6f63;\n  --color-terracotta: #c2410c;\n  /* type display: 'Fraunces', 'Newsreader', Georgia, serif 44px 400 /1.02 tracking -0.02em */\n  /* type body: 'DM Sans', system-ui, sans-serif 15px 400 /1.55 */\n  /* type mono: 'IBM Plex Mono', ui-monospace, monospace 11px 500 /1.3 tracking 0.06em */\n  --radius-arch: 999px 999px 0 0;\n  --radius-soft: 20px;\n  --radius-pill: 999px;\n  --space-unit: 8px;\n  --space-pad: 28px;\n  --space-gap: 16px;\n  --shadow-none: none;\n}\n\nThe idea: Atelier Stone pairs tactile Mediterranean earth tones with sunlit completely flat geometry: warm matte limewash plaster (#f3ede2), soft travertine containers (#e7dece), zero borders and zero shadows (box-shadow: none), warm dark espresso ink (#241e19), burnt terracotta (#c2410c) clay highlights, and architectural semicircular arch crops (border-radius: 999px 999px 0 0).\n\nDo:\n- Contrast flat chalky limewash (#f3ede2) with warm travertine blocks (#e7dece) and burnt terracotta (#c2410c).\n- Sculpt featured visual containers as classical plaster arches (border-radius: 999px 999px 0 0).\n- Keep surfaces 100% shadow-free and borderless.\n- Anchor copy in warm espresso (#241e19) rather than cold digital #000000.\n\nDon't:\n- apply blurred grey drop shadows, cold #ffffff stark backgrounds, or dark borders.\n- introduce synthetic neon cyan/purple colors or futuristic HUD grids.\n- over-fill warm organic negative space with tiny technical chrome.\n- stack glass blur over textured limewash tones."
+  },
+  {
+   "id": "dose",
+   "name": "Dose",
+   "family": "Daylight Plastic",
+   "kind": "Warm paper & translucent plastic UI",
+   "scheme": "light",
+   "description": "Morning paper with subtle fibre grain, translucent organizer-tinted plastic trays, deep green-black ink and one pharmacy green.",
+   "use": "Health & routine tools, family care trackers, calm consumer utilities, daylight web apps and schedules",
+   "tags": [
+    "daylight",
+    "plastic",
+    "tactile",
+    "clean",
+    "calm"
+   ],
+   "colors": [
+    "#f9f6ee",
+    "#eef6f2",
+    "#121c19",
+    "#0c7c59",
+    "#bfe8d6",
+    "#58635e"
+   ],
+   "fonts": [
+    "Schibsted Grotesk",
+    "Instrument Sans",
+    "DM Mono"
+   ],
+   "image": "designs/systems/dose.jpg",
+   "source": "https://www.usehallmark.com/themes/dose/",
+   "license": "MIT",
+   "credit": "Hallmark — Dose theme",
+   "doc": "systems/dose/design.md",
+   "brief": "Tokens (put these in :root and use the variables, do not invent values):\n:root {\n  --color-paper: #f9f6ee;\n  --color-paper-2: #eef6f2;\n  --color-paper-3: #e2ece6;\n  --color-ink: #121c19;\n  --color-ink-2: #273430;\n  --color-muted: #58635e;\n  --color-rule: #cdd5cc;\n  --color-accent: #0c7c59;\n  --color-accent-deep: #096246;\n  --color-accent-soft: #bfe8d6;\n  /* type display: 'Schibsted Grotesk', ui-sans-serif, sans-serif 48px 700 /1.02 tracking -0.03em */\n  /* type body: 'Instrument Sans', ui-sans-serif, sans-serif 16px 400 /1.5 */\n  /* type mono: 'DM Mono', ui-monospace, monospace 13px 500 /1.35 */\n  --radius-card: 14px;\n  --radius-input: 10px;\n  --radius-pill: 999px;\n  --shadow-card: 0 1px 2px rgba(24,42,36,0.08), 0 24px 48px -24px rgba(14,76,58,0.28);\n}\n\nThe idea: Dose blends warm morning paper (#f9f6ee) with translucent organizer-tinted plastic surfaces, frosted top edge glints, moulded 52px plastic buttons with 3px sink lips, deep green-black ink (#121c19), Schibsted Grotesk display headings, Instrument Sans prose, and DM Mono labels for times and doses. One committed pharmacy green (#0c7c59) does every signal while missed states stay quiet neutral grey.\n\nDo:\n- Keep warm grained paper (#f9f6ee) as the dominant daylight ground and pair with translucent tinted plastic bands.\n- Reserve pharmacy green (#0c7c59) + mint (#bfe8d6) cleanly for active confirmations and primary buttons.\n- Use DM Mono with tabular-nums for times, dosages, counts and tear-off label stubs.\n- Give controls tangible moulded bevels with 1px top glint and a 3px sink press state.\n\nDon't:\n- use red or amber warning badges on missed states, or glossy multi-color neons.\n- fall back to clinical hospital portal blues or bland sterile SaaS gray.\n- round corners past 14px on cards or lose contrast against green-black #121c19 ink."
   }
  ],
  "templates": [

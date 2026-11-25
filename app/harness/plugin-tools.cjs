@@ -4,65 +4,11 @@
 // plugin's files, reload it, or connect an MCP server the user asked for. The host is main.cjs,
 // which owns the plugin store; nothing here touches the disk directly.
 
+const rust = require('../rust-bridge.cjs');
 let host = null;
 function setHost(next) { host = next || null; }
 
-const str = (description) => ({ type: 'string', description });
-const defs = [
-  {
-    name: 'plugin_list',
-    description: 'List installed plugins and MCP servers (ids, versions, capabilities); check before editing or /plugin.',
-    parameters: { type: 'object', properties: {}, additionalProperties: false },
-  },
-  {
-    name: 'plugin_read',
-    description: 'Read a file inside an installed plugin before editing.',
-    parameters: {
-      type: 'object', additionalProperties: false, required: ['id', 'path'],
-      properties: { id: str('Plugin id.'), path: str('Plugin-relative path, e.g. package.json.') },
-    },
-  },
-  {
-    name: 'plugin_write',
-    description: 'Write a file in an installed plugin (manifest must still declare skills/tools). Call plugin_reload afterwards.',
-    parameters: {
-      type: 'object', additionalProperties: false, required: ['id', 'path', 'content'],
-      properties: {
-        id: str('Plugin id.'),
-        path: str('Plugin-relative path.'),
-        content: str('Full new file content.'),
-      },
-    },
-  },
-  {
-    name: 'plugin_reload',
-    description: 'Reload an edited plugin to apply changes after plugin_write.',
-    parameters: {
-      type: 'object', additionalProperties: false, required: ['id'],
-      properties: { id: str('Plugin id.') },
-    },
-  },
-  {
-    name: 'connect_mcp',
-    description: 'Connect an MCP server the user asked for, after reading its docs: GitHub url (repo with server.json), npm package + args, a program on this computer (command and args, with env and cwd), or a hosted server (endpoint + sign-in headers). Read its README first (outside the workspace is fine), install dependencies via shell. The user approves it.',
-    parameters: {
-      type: 'object', additionalProperties: false,
-      properties: {
-        url: str('GitHub repo URL (with plugin for a marketplace).'),
-        plugin: str('Marketplace plugin name.'),
-        package: str('npm package name.'),
-        version: str('Exact version, optional.'),
-        command: str('Program on this computer: PATH name or full path.'),
-        args: { type: 'array', items: { type: 'string' }, description: 'Arguments from the docs.' },
-        env: { type: 'object', additionalProperties: { type: 'string' }, description: 'Environment variables the docs or user name.' },
-        cwd: str('Working folder, full path.'),
-        endpoint: str('Hosted server: its https address (http only for this computer).'),
-        headers: { type: 'object', additionalProperties: { type: 'string' }, description: 'With endpoint: sign-in headers, e.g. {"Authorization":"Bearer <token>"}.' },
-        title: str('Display name.'),
-      },
-    },
-  },
-];
+const defs = rust.callSync('tools.defs.get', { group: 'plugin' });
 
 async function call(name, args) {
   if (!host) return { error: 'Plugins are not ready yet.' };

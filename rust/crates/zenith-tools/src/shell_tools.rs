@@ -1,0 +1,520 @@
+//! Background-capable cross-platform shell runner with ANSI cleaning, bounded output,
+//! process-tree cleanup, interactive stdin writing, and lock-free async scheduling.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::Mutex;
+use tokio::time::{Duration, timeout};
+use zenith_codex::truncation::{clean_terminal, truncate_head_tail};
+
+const MAX_MEM_BYTES: usize = 4 * 1024 * 1024;
+const MAX_OUT_CHARS: usize = 30_000;
+
+/// Public snapshot of a tracked shell job.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellJobInfo {
+    pub id: String,
+    pub agent_id: String,
+    pub command: String,
+    pub status: String,
+    pub exit_code: Option<i32>,
+    pub started_at: u64,
+}
+
+#[derive(Debug, Default)]
+struct JobOutput {
+    base_offset: usize,
+    buf: String,
+}
+
+impl JobOutput {
+    fn append(&mut self, chunk: &str) {
+        self.buf.push_str(chunk);
+        if self.buf.len() > MAX_MEM_BYTES {
+            let mut cut = self.buf.len() - MAX_MEM_BYTES;
+            while cut < self.buf.len() && !self.buf.is_char_boundary(cut) {
+                cut += 1;
+            }
+            self.buf.drain(..cut);
+            self.base_offset = self.base_offset.saturating_add(cut);
+        }
+    }
+
+    fn end_cursor(&self) -> usize {
+        self.base_offset.saturating_add(self.buf.len())
+    }
+
+    fn read_since(&self, cursor: usize) -> (String, usize) {
+        let mut rel = cursor.saturating_sub(self.base_offset).min(self.buf.len());
+        while rel < self.buf.len() && !self.buf.is_char_boundary(rel) {
+            rel += 1;
+        }
+        (self.buf[rel..].to_string(), self.end_cursor())
+    }
+
+    fn snapshot_all(&self) -> (String, usize) {
+        (self.buf.clone(), self.end_cursor())
+    }
+}
+
+#[derive(Debug)]
+struct ShellJob {
+    id: String,
+    agent_id: String,
+    command: String,
+    started_at: u64,
+    output: Arc<Mutex<JobOutput>>,
+    read_cursor: usize,
+    exit_code: Option<i32>,
+    killed: bool,
+    settled: bool,
+    stdin: Option<ChildStdin>,
+    child: Option<Child>,
+}
+
+#[derive(Debug, Default)]
+struct ShellRegistry {
+    seq: u64,
+    jobs: BTreeMap<String, Arc<Mutex<ShellJob>>>,
+    foreground_pids: BTreeMap<String, u32>,
+}
+
+/// Asynchronous shell job manager matching `shell`, `job_output`, `job_input`, and `job_kill`.
+///
+/// The internal registry mutex is never held across `.await` points so polling or killing one job
+/// cannot block other concurrent shell invocations.
+#[derive(Debug, Default)]
+pub struct ShellManager {
+    registry: StdMutex<ShellRegistry>,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0))
+}
+
+async fn kill_process_tree(child: &mut Child) {
+    if cfg!(windows)
+        && let Some(pid) = child.id()
+    {
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+    }
+    let _ = child.kill().await;
+}
+
+fn kill_pid_sync(pid: u32) {
+    if cfg!(windows) {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+fn spawn_stream_reader<R>(reader: Option<R>, out: Arc<Mutex<JobOutput>>)
+where
+    R: AsyncRead + Unpin + Send + 'static,
+{
+    let Some(mut stream) = reader else {
+        return;
+    };
+    tokio::spawn(async move {
+        let mut tmp = [0u8; 4096];
+        while let Ok(n) = stream.read(&mut tmp).await {
+            if n == 0 {
+                break;
+            }
+            let chunk = String::from_utf8_lossy(&tmp[..n]);
+            let mut guard = out.lock().await;
+            guard.append(&chunk);
+        }
+    });
+}
+
+impl ShellManager {
+    fn next_job_id(&self) -> Result<String, String> {
+        let mut reg = self
+            .registry
+            .lock()
+            .map_err(|_| "Shell registry lock poisoned.".to_string())?;
+        reg.seq += 1;
+        Ok(format!("j{}", reg.seq))
+    }
+
+    fn get_job(&self, id: &str) -> Result<Arc<Mutex<ShellJob>>, String> {
+        let reg = self
+            .registry
+            .lock()
+            .map_err(|_| "Shell registry lock poisoned.".to_string())?;
+        reg.jobs
+            .get(id)
+            .cloned()
+            .ok_or_else(|| format!("Unknown job: {id}"))
+    }
+
+    fn insert_job(&self, job: ShellJob) -> Result<(), String> {
+        let mut reg = self
+            .registry
+            .lock()
+            .map_err(|_| "Shell registry lock poisoned.".to_string())?;
+        reg.jobs.insert(job.id.clone(), Arc::new(Mutex::new(job)));
+        Ok(())
+    }
+
+    fn track_fg(&self, key: String, pid: u32) {
+        if let Ok(mut reg) = self.registry.lock() {
+            reg.foreground_pids.insert(key, pid);
+        }
+    }
+
+    fn untrack_fg(&self, key: &str) {
+        if let Ok(mut reg) = self.registry.lock() {
+            reg.foreground_pids.remove(key);
+        }
+    }
+
+    /// Snapshot all tracked jobs for diagnostics and team save state.
+    pub async fn jobs_snapshot(&self) -> Vec<ShellJobInfo> {
+        let arcs: Vec<Arc<Mutex<ShellJob>>> = match self.registry.lock() {
+            Ok(reg) => reg.jobs.values().cloned().collect(),
+            Err(_) => Vec::new(),
+        };
+        let mut out = Vec::with_capacity(arcs.len());
+        for job_arc in arcs {
+            let job = job_arc.lock().await;
+            let status = if !job.settled {
+                "running".to_string()
+            } else if job.killed {
+                "killed".to_string()
+            } else if job.exit_code.unwrap_or(0) != 0 {
+                "failed".to_string()
+            } else {
+                "done".to_string()
+            };
+            out.push(ShellJobInfo {
+                id: job.id.clone(),
+                agent_id: job.agent_id.clone(),
+                command: job.command.clone(),
+                status,
+                exit_code: job.exit_code,
+                started_at: job.started_at,
+            });
+        }
+        out
+    }
+
+    /// Kill every active background and foreground job belonging to `agent_id`.
+    pub async fn kill_agent(&self, agent_id: &str) -> usize {
+        let (jobs, fg_pids): (Vec<Arc<Mutex<ShellJob>>>, Vec<u32>) = match self.registry.lock() {
+            Ok(mut reg) => {
+                let prefix = format!("{agent_id}:");
+                let matching_fg: Vec<String> = reg
+                    .foreground_pids
+                    .keys()
+                    .filter(|k| k.starts_with(&prefix))
+                    .cloned()
+                    .collect();
+                let pids: Vec<u32> = matching_fg
+                    .iter()
+                    .filter_map(|k| reg.foreground_pids.remove(k))
+                    .collect();
+                (reg.jobs.values().cloned().collect(), pids)
+            }
+            Err(_) => (Vec::new(), Vec::new()),
+        };
+        let mut killed = 0usize;
+        for pid in fg_pids {
+            kill_pid_sync(pid);
+            killed += 1;
+        }
+        for job_arc in jobs {
+            let mut job = job_arc.lock().await;
+            if (job.agent_id == agent_id || agent_id == "main") && !job.settled {
+                job.killed = true;
+                job.settled = true;
+                job.stdin.take();
+                if let Some(mut ch) = job.child.take() {
+                    kill_process_tree(&mut ch).await;
+                    killed += 1;
+                }
+            }
+        }
+        killed
+    }
+
+    /// Kill and reap every registered job (called on daemon shutdown or `killAll`).
+    pub async fn kill_all(&self) -> usize {
+        let (jobs, fg_pids): (Vec<Arc<Mutex<ShellJob>>>, Vec<u32>) = match self.registry.lock() {
+            Ok(mut reg) => (
+                std::mem::take(&mut reg.jobs).into_values().collect(),
+                std::mem::take(&mut reg.foreground_pids)
+                    .into_values()
+                    .collect(),
+            ),
+            Err(_) => (Vec::new(), Vec::new()),
+        };
+        let mut killed = 0usize;
+        for pid in fg_pids {
+            kill_pid_sync(pid);
+            killed += 1;
+        }
+        for job_arc in jobs {
+            let mut job = job_arc.lock().await;
+            if !job.settled {
+                job.killed = true;
+                job.settled = true;
+                job.stdin.take();
+                if let Some(mut ch) = job.child.take() {
+                    kill_process_tree(&mut ch).await;
+                    killed += 1;
+                }
+            }
+        }
+        killed
+    }
+
+    /// Start a shell command in `cwd` without blocking on background output beyond `wait_ms`.
+    pub async fn run_shell(
+        &self,
+        agent_id: &str,
+        command: &str,
+        cwd: &std::path::Path,
+        timeout_ms: u64,
+        background: bool,
+    ) -> Result<String, String> {
+        if command.trim().is_empty() {
+            return Err("Missing command.".to_string());
+        }
+        if !cwd.is_dir() {
+            return Err(format!("Workdir does not exist: {}", cwd.display()));
+        }
+        let id = self.next_job_id()?;
+        let started_at = now_ms();
+
+        let mut cmd = if cfg!(windows) {
+            let mut c = Command::new("powershell.exe");
+            let full = format!(
+                "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; {command}"
+            );
+            c.args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &full,
+            ]);
+            c
+        } else {
+            let mut c = Command::new("bash");
+            c.args(["-lc", command]);
+            c
+        };
+        cmd.current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Could not start the command: {e}"))?;
+        let pid = child.id();
+        let stdin = child.stdin.take();
+        let out_buf = Arc::new(Mutex::new(JobOutput::default()));
+        spawn_stream_reader(child.stdout.take(), Arc::clone(&out_buf));
+        spawn_stream_reader(child.stderr.take(), Arc::clone(&out_buf));
+
+        if background {
+            self.insert_job(ShellJob {
+                id: id.clone(),
+                agent_id: agent_id.to_string(),
+                command: command.to_string(),
+                started_at,
+                output: out_buf,
+                read_cursor: 0,
+                exit_code: None,
+                killed: false,
+                settled: false,
+                stdin,
+                child: Some(child),
+            })?;
+            return Ok(format!("Started job {id}."));
+        }
+
+        let fg_key = format!("{agent_id}:{id}");
+        if let Some(p) = pid {
+            self.track_fg(fg_key.clone(), p);
+        }
+        let wait_dur = Duration::from_millis(timeout_ms.clamp(1, 600_000));
+        let outcome = timeout(wait_dur, child.wait()).await;
+        self.untrack_fg(&fg_key);
+
+        match outcome {
+            Ok(Ok(status)) => {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+                let (text, _) = out_buf.lock().await.snapshot_all();
+                let cleaned = format_output(&text);
+                let code = status.code().unwrap_or(0);
+                Ok(format!("Exit code {code}\n\n{cleaned}"))
+            }
+            Ok(Err(e)) => Err(format!("Command wait failed: {e}")),
+            Err(_) => {
+                let (text, read_cursor) = out_buf.lock().await.snapshot_all();
+                let cleaned = format_output(&text);
+                self.insert_job(ShellJob {
+                    id: id.clone(),
+                    agent_id: agent_id.to_string(),
+                    command: command.to_string(),
+                    started_at,
+                    output: out_buf,
+                    read_cursor,
+                    exit_code: None,
+                    killed: false,
+                    settled: false,
+                    stdin,
+                    child: Some(child),
+                })?;
+                Ok(format!(
+                    "Still running after {}s; it continues as job {id}. Use job_output to collect it or job_kill to stop it.\n\n{cleaned}",
+                    timeout_ms / 1000
+                ))
+            }
+        }
+    }
+
+    /// Poll a job's output and completion state.
+    pub async fn job_output(
+        &self,
+        agent_id: &str,
+        id: &str,
+        wait_ms: u64,
+    ) -> Result<String, String> {
+        self.poll_internal(agent_id, id, wait_ms.min(600_000)).await
+    }
+
+    /// Write stdin to an interactive running job and yield `wait_ms` for output.
+    pub async fn job_input(
+        &self,
+        agent_id: &str,
+        id: &str,
+        chars: &str,
+        wait_ms: u64,
+    ) -> Result<String, String> {
+        let job_arc = self.get_job(id)?;
+        {
+            let mut job = job_arc.lock().await;
+            if job.agent_id != agent_id && agent_id != "main" {
+                return Err(format!("Job {id} belongs to another agent."));
+            }
+            let Some(stdin) = job.stdin.as_mut() else {
+                return Err(format!("Job {id} has no writable stdin."));
+            };
+            stdin
+                .write_all(chars.as_bytes())
+                .await
+                .map_err(|e| format!("Could not write to stdin of job {id}: {e}"))?;
+            let _ = stdin.flush().await;
+        }
+        self.poll_internal(agent_id, id, wait_ms.min(30_000)).await
+    }
+
+    /// Stop a background job cleanly.
+    pub async fn job_kill(&self, agent_id: &str, id: &str) -> Result<String, String> {
+        let job_arc = self.get_job(id)?;
+        let mut job = job_arc.lock().await;
+        if job.agent_id != agent_id && agent_id != "main" {
+            return Err(format!("Job {id} belongs to another agent."));
+        }
+        if job.killed {
+            return Ok(format!("Job {id} was already killed."));
+        }
+        if job.settled {
+            return Ok(format!(
+                "Job {id} had already finished (exit code {}).",
+                job.exit_code.unwrap_or(0)
+            ));
+        }
+        job.killed = true;
+        job.settled = true;
+        job.stdin.take();
+        if let Some(mut ch) = job.child.take() {
+            kill_process_tree(&mut ch).await;
+        }
+        Ok(format!("Killed job {id}."))
+    }
+
+    async fn poll_internal(
+        &self,
+        agent_id: &str,
+        id: &str,
+        wait_ms: u64,
+    ) -> Result<String, String> {
+        let job_arc = self.get_job(id)?;
+        let mut job = job_arc.lock().await;
+        if job.agent_id != agent_id && agent_id != "main" {
+            return Err(format!("Job {id} belongs to another agent."));
+        }
+        if !job.settled
+            && let Some(ch) = job.child.as_mut()
+        {
+            if wait_ms > 0 {
+                if let Ok(Ok(st)) = timeout(Duration::from_millis(wait_ms), ch.wait()).await {
+                    job.settled = true;
+                    job.exit_code = st.code();
+                    job.stdin.take();
+                    job.child.take();
+                }
+            } else if let Ok(Some(st)) = ch.try_wait() {
+                job.settled = true;
+                job.exit_code = st.code();
+                job.stdin.take();
+                job.child.take();
+            }
+        }
+        let cursor = job.read_cursor;
+        let (delta, next_cursor) = job.output.lock().await.read_since(cursor);
+        job.read_cursor = next_cursor;
+
+        let status = if !job.settled {
+            "running".to_string()
+        } else if job.killed {
+            "killed".to_string()
+        } else {
+            format!("exit code {}", job.exit_code.unwrap_or(0))
+        };
+        let body = if delta.is_empty() {
+            "(no new output)".to_string()
+        } else {
+            format_output(&delta)
+        };
+        Ok(format!("Job {}: {status}\n\n{body}", job.id))
+    }
+}
+
+fn format_output(raw: &str) -> String {
+    let cleaned = clean_terminal(raw);
+    if cleaned.is_empty() {
+        "(no output)".to_string()
+    } else if cleaned.len() > MAX_OUT_CHARS {
+        truncate_head_tail(&cleaned, 0, MAX_OUT_CHARS, "\n[output cut]\n")
+    } else {
+        cleaned
+    }
+}

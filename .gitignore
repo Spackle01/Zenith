@@ -5,7 +5,12 @@ out/
 .DS_Store
 Thumbs.db
 
+# Rust build output
+rust/target/
+
 # local scratch output
+/managers/
+/presets/
 harness-out.txt
 decision-*.png
 preview/

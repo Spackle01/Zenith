@@ -18,12 +18,18 @@ use it without the command: a manager or a worker that is asked to make a skill 
 
 | Tool | Does | Roles |
 |---|---|---|
-| `skill_get` | no id: the skills, one line each (`id [where]: use`); with an id: that skill in full | lead, managers, workers, the one-agent mode, plan mode |
+| `skill_get` | no arguments: the skills, one line each (`id [where]: use`); `query`: the best matches for some words; `id`: that skill in full (an id that does not exist names the close ones) | lead, managers, workers, the one-agent mode, plan mode |
 | `skill_save` | writes a skill of the user's own; it is in the library at once | lead, managers, workers, the one-agent mode |
 
 Both are in `app/harness/skill-tools.cjs`; the file format, the limits and the write are `saveSkill()` in `library.cjs`.
 In Ask access `skill_save` waits for the user's Allow, like a shell command, because a skill changes how every later agent
 works. CLI models (Claude Code, Codex, Antigravity) get the tools through the same bridge as every other tool.
+
+**Finding a skill by words.** A worker has no list of skills in its prompt, and a manager's list grows with every skill saved. `skill_get` with `query` ("slides that look right", "fix a bug") returns the best
+matches, best first: each word is weighed by how few skills have it (look and right say little, slides says a lot), an id or title hit counts most, then the use line, then the start of the body; a word
+matches another with the same first five letters (typography, typographic); what scores under a third of the best match is left out, at most eight. Nothing found says so and how to go on. It is
+`library.searchSkills` (`app/harness/library.cjs`), with no model and no index to keep; `test/skill-search.test.cjs` pins it with plain questions against the real library. Skills that exist
+outside the library (GitHub, docs) are the Efficiency Manager's job (`skill-scouting`), which saves what it finds with `skill_save`.
 
 ## Compact by rule
 

@@ -10,89 +10,23 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const rust = require('./rust-bridge.cjs');
 
+let _compat = null;
+const compat = () => (_compat ||= rust.callSync('plugins.runtime.dsh_compat_specs', {}));
 const COMPAT_VERSION = '1';
 
-// Schemastery is only used to declare a Config schema; plugins resolve their own defaults, so the
-// shim has to chain without throwing, keep a usable default and stay inspectable.
-const SCHEMASTERY = `'use strict';
-const DEFAULT = Symbol('zenith.default');
-function make(kind, meta) {
-  const schema = {
-    kind, meta,
-    default(value) { return make(kind, { ...meta, [DEFAULT]: value }); },
-    min() { return schema; }, max() { return schema; }, step() { return schema; },
-    description() { return schema; }, role() { return schema; }, pattern() { return schema; },
-    required() { return schema; }, optional() { return schema; }, hidden() { return schema; },
-    defaultOf() { return meta[DEFAULT]; },
-    toString() { return '[schemastery ' + kind + ']'; },
-  };
-  return schema;
-}
-const z = {
-  object(shape) { return make('object', { shape: shape || {} }); },
-  number() { return make('number', {}); },
-  string() { return make('string', {}); },
-  boolean() { return make('boolean', {}); },
-  array(inner) { return make('array', { inner }); },
-  dict(inner) { return make('dict', { inner }); },
-  tuple(...items) { return make('tuple', { items }); },
-  union(...items) { return make('union', { items }); },
-  intersect(...items) { return make('intersect', { items }); },
-  any() { return make('any', {}); },
-  never() { return make('never', {}); },
-  const(value) { return make('const', { value }); },
-  literal(value) { return make('literal', { value }); },
-  lazy(fn) { return make('lazy', { fn }); },
-};
-module.exports = z;
-module.exports.default = z;
-module.exports.object = z.object;
-module.exports.number = z.number;
-module.exports.string = z.string;
-module.exports.boolean = z.boolean;
-module.exports.array = z.array;
-module.exports.dict = z.dict;
-module.exports.tuple = z.tuple;
-module.exports.union = z.union;
-module.exports.intersect = z.intersect;
-module.exports.any = z.any;
-module.exports.never = z.never;
-module.exports.const = z.const;
-module.exports.literal = z.literal;
-module.exports.lazy = z.lazy;
-`;
-
-// dsh's defineTool builds a tool definition; Zenith registers the same shape, so keep it as it is.
-const DSH_TOOLS = `'use strict';
-function defineTool(definition) {
-  if (!definition || typeof definition !== 'object' || Array.isArray(definition)) throw new TypeError('defineTool expects a tool definition object.');
-  return { ...definition };
-}
-module.exports = { defineTool };
-module.exports.default = { defineTool };
-module.exports.defineTool = defineTool;
-`;
-
-const PACKAGES = {
-  '@deepseek-ai/schemastery': SCHEMASTERY,
-  '@deepseek-ai/dsh-tools': DSH_TOOLS,
-};
-
-// Written once per plugins folder. A plugin's own node_modules still wins, because Node looks there
-// first; this only fills the gap for plugins that leave host packages out of their dependencies.
 function ensureHostModules(pluginsRoot) {
+  const { version, packages } = compat();
   const modules = path.join(pluginsRoot, 'node_modules');
-  for (const [name, body] of Object.entries(PACKAGES)) {
-    const dir = path.join(modules, ...name.split('/'));
+  for (const pkg of packages || []) {
+    const dir = path.join(modules, ...pkg.parts);
     const marker = path.join(dir, '.zenith-compat');
-    try { if (fs.readFileSync(marker, 'utf8').trim() === COMPAT_VERSION) continue; } catch (e) { /* write it */ }
+    try { if (fs.readFileSync(marker, 'utf8').trim() === version) continue; } catch (e) { /* write it */ }
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
-      name, version: '0.0.0-zenith', private: true, main: 'index.cjs', exports: { '.': './index.cjs' },
-    }, null, 2));
-    fs.writeFileSync(path.join(dir, 'index.cjs'), body);
-    fs.writeFileSync(marker, COMPAT_VERSION + '\n');
+    fs.writeFileSync(path.join(dir, 'package.json'), pkg.pkgJson);
+    fs.writeFileSync(path.join(dir, 'index.cjs'), pkg.indexCjs);
+    fs.writeFileSync(marker, version + '\n');
   }
 }
 

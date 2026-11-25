@@ -257,3 +257,45 @@ test('a gauge may be given as "72%", a stat carries a change and a unit', () => 
   assert.equal(get('s').delta, '+3');
   assert.equal(get('s').unit, 'x');
 });
+
+test('the shelf: a skill or a file handed over lands in one files block of its author, newest first, and never fails a call', () => {
+  fresh();
+  news.configure({ file: (p) => (/missing/.test(p) ? null : { path: p, name: p.split('/').pop(), size: 2048 }) });
+  const first = news.shelf('m1', 'Maker', [{ path: 'skills/release-notes.md', label: 'Release notes', note: 'skill' }]);
+  assert.ok(first && first.created && first.template === 'files', JSON.stringify(first));
+  let b = news.list().find((x) => x.id === 'm1/shelf');
+  assert.equal(b.tag, 'Files');
+  assert.equal(b.title, 'Ready to open');
+  assert.deepEqual(b.items, [{ path: 'skills/release-notes.md', name: 'release-notes.md', size: 2048, label: 'Release notes', note: 'skill' }]);
+  // a second file goes in front; the same file again moves to the front instead of twice
+  news.shelf('m1', 'Maker', ['out/deck.html']);
+  news.shelf('m1', 'Maker', [{ path: 'skills/release-notes.md', label: 'Release notes', note: 'skill' }]);
+  b = news.list().find((x) => x.id === 'm1/shelf');
+  assert.deepEqual(b.items.map((i) => i.name), ['release-notes.md', 'deck.html']);
+  assert.equal(news.count(), 1, 'one block, updated in place');
+  // the shelf holds the last six
+  for (let i = 1; i <= 8; i++) news.shelf('m1', 'Maker', ['out/f' + i + '.md']);
+  b = news.list().find((x) => x.id === 'm1/shelf');
+  assert.deepEqual(b.items.map((i) => i.name), ['f8.md', 'f7.md', 'f6.md', 'f5.md', 'f4.md', 'f3.md']);
+  // a file that is not there is not shelved, and nothing throws
+  assert.equal(news.shelf('m1', 'Maker', ['out/missing.md']), null);
+  assert.equal(news.shelf('m1', 'Maker', []), null);
+  assert.equal(news.shelf('m1', 'Maker', null), null);
+  // the lead's shelf is its own; a label that only repeats the name is not kept
+  news.shelf('main', 'Lead', [{ path: 'a/report.md', label: 'report.md' }]);
+  const lead = news.list().find((x) => x.id === 'lead/shelf');
+  assert.deepEqual(lead.items, [{ path: 'a/report.md', name: 'report.md', size: 2048 }]);
+});
+
+test('a column that cannot take one more files block does not break the shelf, and the shelf is not a second files block once it exists', () => {
+  fresh();
+  news.post('main', 'Lead', { key: 'a', template: 'files', items: ['x/a.md'] });
+  news.post('m1', 'Maker', { key: 'b', template: 'files', items: ['x/b.md'] });
+  assert.equal(news.shelf('m2', 'Other', ['x/c.md']), null, 'two files blocks are the most: refused quietly');
+  assert.equal(news.count(), 2);
+  fresh();
+  news.shelf('m1', 'Maker', ['x/one.md']);
+  news.post('main', 'Lead', { key: 'a', template: 'files', items: ['x/a.md'] });
+  assert.ok(news.shelf('m1', 'Maker', ['x/two.md']), 'its own block is updated, not counted again');
+  assert.equal(news.list().find((x) => x.id === 'm1/shelf').items.length, 2);
+});
