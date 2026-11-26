@@ -554,8 +554,9 @@ impl FsToolEngine {
         let notes = root
             .map(|r| self.folder_notes(r, agent_id, abs))
             .unwrap_or_default();
+        let syntax_note = post_edit_syntax_note(abs, &updated);
         Ok(format!(
-            "Edited {rel} ({} replacement(s)){notes}",
+            "Edited {rel} ({} replacement(s)){syntax_note}{notes}",
             to_apply.len()
         ))
     }
@@ -1038,6 +1039,20 @@ where
         }
     }
     true
+}
+
+// Lightweight zero-subprocess post-edit syntax check (inspired by `OpenCode` `formatter.ts`, MIT).
+fn post_edit_syntax_note(abs: &Path, text: &str) -> String {
+    let ext = abs
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    if matches!(ext.as_deref(), Some("json"))
+        && let Err(err) = serde_json::from_str::<serde_json::Value>(text)
+    {
+        return format!("\n[syntax error in JSON: {err}]");
+    }
+    String::new()
 }
 
 // 3-tier edit matching, LCS line-ending preservation, and whitespace-voting missHint
