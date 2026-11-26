@@ -3280,7 +3280,10 @@ fn dispatch_harness(op: &str, p: &Value) -> Result<Value> {
             opt_str(p, "agent").unwrap_or(""),
             p.get("args").unwrap_or(&Value::Null),
         )),
-        "harness.skill_tool_defs" => Ok(harness_runtime::skill_tool_defs()),
+        "harness.skill_tool_defs" => Ok(json!({
+            "defs": zenith_tools::tool_defs::defs_for("skill_all"),
+            "readDefs": zenith_tools::tool_defs::defs_for("skill_read"),
+        })),
         "harness.format_skill_save" => Ok(harness_runtime::format_skill_save(
             p.get("result").unwrap_or(&Value::Null),
         )),

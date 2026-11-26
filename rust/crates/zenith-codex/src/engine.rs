@@ -6,6 +6,211 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+mod cli_output;
+pub use cli_output::{CliOutput, CliOutputConfig, filter_agy_text};
+
+const CUT_OFF_TOOL_CALL: &str = "Your output was cut off at the provider's length limit before this call was complete, so it was not carried out. Send it again in smaller pieces: for a long file, write the first part, then add the rest with write and append: true.";
+
+/// Build the assistant transcript entry and parse arguments before invoking any host tools.
+pub fn prepare_tool_round(response: &Value, round: u64) -> Value {
+    let invalid = if response["finish"].as_str() == Some("length") {
+        CUT_OFF_TOOL_CALL
+    } else {
+        "The arguments were not valid JSON; nothing was done. Send the call again."
+    };
+    let mut calls = Vec::new();
+    let mut inputs = Vec::new();
+    for (index, call) in response["calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let supplied_id = call["id"].as_str().filter(|s| !s.is_empty());
+        let id = supplied_id.map_or_else(|| format!("call_{round}_{index}"), String::from);
+        let raw = call["args"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("{}");
+        let parsed = serde_json::from_str::<Value>(raw)
+            .ok()
+            .filter(|v| v.is_object() || v.is_array());
+        calls.push(json!({
+            "id": id,
+            "type": "function",
+            "function": { "name": call["name"], "arguments": if parsed.is_some() { raw } else { "{}" } },
+        }));
+        inputs.push(parsed);
+    }
+    let content = response["text"].as_str().filter(|s| !s.is_empty());
+    let mut assistant = json!({ "role": "assistant", "content": content, "tool_calls": calls });
+    if let Some(reasoning) = response["reasoning"].as_str().filter(|s| !s.is_empty()) {
+        assistant["reasoning_content"] = json!(reasoning);
+    }
+    json!({ "assistant": assistant, "inputs": inputs, "invalid": { "error": invalid } })
+}
+
+// Large JSON Schema compaction adapted from `openai/codex`
+// (`codex-rs/tools/src/json_schema/compaction.rs`, Apache-2.0).
+const DEFAULT_COMPACT_TOOL_SCHEMA_BYTES: usize = 5_000;
+const MAX_COMPACT_TOOL_SCHEMA_DEPTH: usize = 3;
+const DEFINITION_TABLE_KEYS: &[&str] = &["$defs", "definitions"];
+const COMPOSITION_KEYS: &[&str] = &["anyOf", "oneOf", "allOf"];
+
+fn for_each_schema_child_mut(
+    map: &mut serde_json::Map<String, Value>,
+    include_defs: bool,
+    f: &mut impl FnMut(&mut Value),
+) {
+    if let Some(props) = map.get_mut("properties").and_then(Value::as_object_mut) {
+        for v in props.values_mut() {
+            f(v);
+        }
+    }
+    for key in ["items", "additionalProperties", "not", "if", "then", "else"] {
+        if let Some(v) = map.get_mut(key) {
+            f(v);
+        }
+    }
+    for key in ["anyOf", "oneOf", "allOf", "prefixItems"] {
+        if let Some(arr) = map.get_mut(key).and_then(Value::as_array_mut) {
+            for v in arr {
+                f(v);
+            }
+        }
+    }
+    if include_defs {
+        for key in DEFINITION_TABLE_KEYS {
+            if let Some(defs) = map.get_mut(*key).and_then(Value::as_object_mut) {
+                for v in defs.values_mut() {
+                    f(v);
+                }
+            }
+        }
+    }
+}
+
+fn strip_schema_descriptions(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(strip_schema_descriptions),
+        Value::Object(map) => {
+            map.remove("description");
+            for_each_schema_child_mut(map, true, &mut strip_schema_descriptions);
+        }
+        _ => {}
+    }
+}
+
+fn rewrite_local_refs(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(rewrite_local_refs),
+        Value::Object(map) => {
+            if map.get("$ref").and_then(Value::as_str).is_some_and(|r| {
+                r.starts_with("#/$defs/") || r.starts_with("#/definitions/")
+            }) {
+                *value = json!({});
+                return;
+            }
+            for_each_schema_child_mut(map, false, &mut rewrite_local_refs);
+        }
+        _ => {}
+    }
+}
+
+fn drop_schema_definitions(value: &mut Value) {
+    rewrite_local_refs(value);
+    if let Value::Object(map) = value {
+        for key in DEFINITION_TABLE_KEYS {
+            map.remove(*key);
+        }
+    }
+}
+
+fn collapse_deep_schema_objects(value: &mut Value, depth: usize) {
+    match value {
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|v| collapse_deep_schema_objects(v, depth)),
+        Value::Object(map) => {
+            let complex = map.contains_key("properties")
+                || map.contains_key("additionalProperties")
+                || map.contains_key("$ref")
+                || map.contains_key("items")
+                || COMPOSITION_KEYS.iter().any(|k| map.contains_key(*k));
+            if depth >= MAX_COMPACT_TOOL_SCHEMA_DEPTH && complex {
+                *value = json!({});
+                return;
+            }
+            for_each_schema_child_mut(map, false, &mut |v| {
+                collapse_deep_schema_objects(v, depth + 1);
+            });
+        }
+        _ => {}
+    }
+}
+
+fn collapse_deep_from_root(value: &mut Value) {
+    collapse_deep_schema_objects(value, 0);
+}
+
+fn prune_schema_compositions(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(prune_schema_compositions),
+        Value::Object(map) => {
+            if COMPOSITION_KEYS.iter().any(|k| map.contains_key(*k)) {
+                *value = json!({});
+                return;
+            }
+            for_each_schema_child_mut(map, false, &mut prune_schema_compositions);
+        }
+        _ => {}
+    }
+}
+
+/// Shrink unusually large tool parameter schemas (e.g. verbose MCP tools) in up to 4
+/// increasingly lossy passes while preserving the top-level argument surface.
+#[must_use]
+pub fn compact_tool_schema(mut value: Value, max_bytes: usize) -> Value {
+    let passes: &[fn(&mut Value)] = &[
+        strip_schema_descriptions,
+        drop_schema_definitions,
+        collapse_deep_from_root,
+        prune_schema_compositions,
+    ];
+    for pass in passes {
+        if serde_json::to_string(&value).map_or(0, |s| s.len()) <= max_bytes {
+            return value;
+        }
+        pass(&mut value);
+    }
+    value
+}
+
+/// Wrap tool specifications in the function envelope used by model providers.
+pub fn function_schemas(definitions: &[Value]) -> Option<Vec<Value>> {
+    (!definitions.is_empty()).then(|| {
+        definitions
+            .iter()
+            .map(|def| {
+                let mut fields = serde_json::Map::with_capacity(3);
+                if let Some(v) = def.get("name") {
+                    fields.insert("name".to_owned(), v.clone());
+                }
+                if let Some(v) = def.get("description") {
+                    fields.insert("description".to_owned(), v.clone());
+                }
+                if let Some(v) = def.get("parameters") {
+                    fields.insert(
+                        "parameters".to_owned(),
+                        compact_tool_schema(v.clone(), DEFAULT_COMPACT_TOOL_SCHEMA_BYTES),
+                    );
+                }
+                json!({ "type": "function", "function": fields })
+            })
+            .collect()
+    })
+}
+
 const LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const TOOL_TIMEOUT_S: u64 = 1900;
 const AGY_SERVER: &str = "zenith";
@@ -798,4 +1003,223 @@ pub fn build_claude_spec(p: &Value) -> Value {
         "mcpJson": mcp_json,
         "prependSys": prepend_sys,
     })
+}
+
+/// Build CLI args, agent file markdown, optional MCP config JSON, and stdin line for `runAgy`.
+#[must_use]
+pub fn build_agy_spec(p: &Value) -> Value {
+    let slug = p.get("slug").and_then(Value::as_str).unwrap_or("");
+    let resume = p.get("resume").and_then(Value::as_str).unwrap_or("");
+    let sys_raw = p.get("sys").and_then(Value::as_str).unwrap_or("");
+    let can_delegate = p.get("canDelegate").and_then(Value::as_bool).unwrap_or(false);
+    let with_tools = p.get("withTools").and_then(Value::as_bool).unwrap_or(false);
+    let timeout_seconds = p.get("timeoutSeconds").and_then(Value::as_u64).unwrap_or(1900);
+    let input = p.get("input").and_then(Value::as_str).unwrap_or("");
+
+    let sys = if with_tools {
+        let mut s = format!(
+            "{sys_raw}\n\nUse only the tools listed by Zenith's MCP server. Use Zenith's file, shell and browser tools when listed."
+        );
+        if can_delegate {
+            s.push_str(" Use Zenith's tools to delegate.");
+        }
+        s
+    } else {
+        sys_raw.to_string()
+    };
+
+    let agent_md = agy_agent_file(&sys);
+    let mcp_json = if with_tools
+        && let (Some(node), Some(script), Some(run)) = (
+            p.get("bridgeNode").and_then(Value::as_str),
+            p.get("bridgeScript").and_then(Value::as_str),
+            p.get("bridgeRun").and_then(Value::as_str),
+        ) {
+        let tools = p.get("toolNames").cloned().unwrap_or_else(|| json!([]));
+        Value::String(
+            agy_mcp_config(&json!({
+                "command": node,
+                "args": [script, run],
+                "tools": tools,
+                "timeoutSeconds": timeout_seconds,
+            }))
+            .to_string(),
+        )
+    } else {
+        Value::Null
+    };
+
+    let mut args = vec![
+        "--input-format".to_string(),
+        "stream-json".to_string(),
+        "--output-format".to_string(),
+        "stream-json".to_string(),
+        "--model".to_string(),
+        slug.to_string(),
+        "--agent".to_string(),
+        AGY_AGENT.to_string(),
+        "--disable-slash-commands".to_string(),
+        "--settings".to_string(),
+        agy_settings().to_string(),
+    ];
+    if !resume.is_empty() {
+        args.push("--conversation".to_string());
+        args.push(resume.to_string());
+    }
+    let stdin_line = format!(
+        "{}\n",
+        json!({ "event": "user", "message": { "content": input } })
+    );
+    json!({
+        "agentFileName": format!("{AGY_AGENT}.md"),
+        "agentMd": agent_md,
+        "mcpJson": mcp_json,
+        "args": args,
+        "stdinLine": stdin_line,
+        "sysLen": sys_raw.len(),
+    })
+}
+
+/// Estimate input/output tokens from character counts and tool call payloads.
+#[must_use]
+pub fn estimate_usage(p: &Value) -> Value {
+    let chars = p
+        .get("chars")
+        .and_then(Value::as_u64)
+        .unwrap_or_else(|| {
+            let msgs = p
+                .get("messages")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            crate::history::history_size_chars(msgs) as u64
+        });
+    let text_len = p
+        .get("text")
+        .and_then(Value::as_str)
+        .map_or(0, str::len);
+    let calls_len: usize = p
+        .get("calls")
+        .and_then(Value::as_array)
+        .map_or(0, |arr| {
+            arr.iter()
+                .map(|c| {
+                    c.get("args").and_then(Value::as_str).map_or(0, str::len)
+                        + c.get("name").and_then(Value::as_str).map_or(0, str::len)
+                })
+                .sum()
+        });
+    let est = |n: u64| n.div_ceil(4);
+    json!({
+        "in": est(chars),
+        "out": est((text_len + calls_len) as u64),
+    })
+}
+
+/// Normalize effort, append plugin instructions, and update CLI resume input on plugin revision change.
+#[must_use]
+pub fn prepare_turn_cli(p: &Value) -> Value {
+    let effort_raw = p.get("effort").and_then(Value::as_str).unwrap_or("");
+    let effort = match effort_raw {
+        "low" | "medium" | "high" | "xhigh" | "max" => Value::String(effort_raw.to_string()),
+        _ => Value::Null,
+    };
+    let mut sys = p.get("sys").and_then(Value::as_str).unwrap_or("").to_string();
+    let instructions = p.get("instructions").and_then(Value::as_str).unwrap_or("");
+    if !instructions.is_empty() {
+        sys.push_str("\n\n");
+        sys.push_str(instructions);
+    }
+    let mut resume_input = p
+        .get("resumeInput")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let rev = p.get("pluginRev").and_then(Value::as_i64).unwrap_or(0);
+    let cli_rev = p.get("cliPluginRev").and_then(Value::as_i64);
+    let has_cli = p.get("hasCli").and_then(Value::as_bool).unwrap_or(false);
+    if has_cli && cli_rev != Some(rev) && (rev > 0 || cli_rev.is_some()) {
+        resume_input.push_str("\n\nInstalled plugins changed. Use the current Zenith tool list.\n");
+        resume_input.push_str(if instructions.is_empty() {
+            "No plugin instructions are active."
+        } else {
+            instructions
+        });
+    }
+    json!({
+        "effort": effort,
+        "sys": sys,
+        "resumeInput": resume_input,
+    })
+}
+
+/// Format MCP bridge `/call` response payload with optional vision descriptions or images.
+#[must_use]
+pub fn format_bridge_call(p: &Value) -> Value {
+    let result = p.get("result").cloned().unwrap_or(Value::Null);
+    if let Some(words) = p.get("words").and_then(Value::as_str) {
+        let wrapped = match result {
+            Value::String(s) => Value::String(format!("{s}\n\n{words}")),
+            Value::Object(mut map) => {
+                map.insert("pictures".to_string(), Value::String(words.to_string()));
+                Value::Object(map)
+            }
+            _ => json!({ "pictures": words }),
+        };
+        return json!({ "result": wrapped, "images": [] });
+    }
+    let images: Vec<Value> = p
+        .get("shown")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|i| {
+            json!({
+                "name": i.get("name").cloned().unwrap_or(Value::Null),
+                "mediaType": i.get("mediaType").cloned().unwrap_or(Value::Null),
+                "data": i.get("data").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    json!({ "result": result, "images": images })
+}
+
+/// Format vision descriptions returned by `vision.describeEach` for `lookedAt`.
+#[must_use]
+pub fn format_looked_at(p: &Value) -> String {
+    let names = p.get("names").and_then(Value::as_str).unwrap_or("");
+    let got = p
+        .get("got")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let any_text = got
+        .iter()
+        .any(|g| g.get("text").and_then(Value::as_str).is_some_and(|s| !s.is_empty()));
+    if !any_text {
+        let why = got
+            .first()
+            .and_then(|g| g.get("why"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("no connected model can see pictures");
+        return format!(
+            "Zenith could not look at {names} ({why}). Do not guess what it shows and do not try other ways of reading it (OCR, scripts, pixel counting): tell the user that this picture could not be looked at, and why."
+        );
+    }
+    let body = if got.len() == 1 {
+        got[0].get("text").and_then(Value::as_str).unwrap_or("").to_string()
+    } else {
+        got.iter()
+            .map(|g| {
+                let name = g.get("name").and_then(Value::as_str).unwrap_or("");
+                if let Some(t) = g.get("text").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    format!("[{name}] {t}")
+                } else {
+                    let why = g.get("why").and_then(Value::as_str).unwrap_or("failed");
+                    format!("[{name}] NOT DESCRIBED: {why}. Do not guess what it shows.")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    };
+    format!("Zenith looked at {names} for you. This is what it shows:\n{body}\nAnswer from it as what the picture shows.")
 }
