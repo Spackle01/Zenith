@@ -345,6 +345,19 @@ impl BackendState {
                 })
                 .await?
             }
+            "vcs.changes.track.revert" => {
+                let paths = opt_str_vec(p, "paths");
+                tokio::task::spawn_blocking(move || {
+                    let filter = (!paths.is_empty()).then_some(paths.as_slice());
+                    let reverted = tracker
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("Change tracker unavailable"))?
+                        .revert_last_turn(filter)
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    Ok(json!({ "reverted": reverted }))
+                })
+                .await?
+            }
             _ => bail!("Unknown change tracking operation: {op}"),
         }
     }
@@ -1708,6 +1721,11 @@ impl BackendState {
                     )
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
                 Ok(json!({ "output": out }))
+            }
+            "tools.shell.classify" => {
+                let command = opt_str(p, "command").unwrap_or("");
+                let (risk, reason) = zenith_tools::shell_tools::classify_command_risk(command);
+                Ok(json!({ "risk": risk, "reason": reason }))
             }
             "tools.shell.run" => {
                 let agent_id = opt_str(p, "agentId").unwrap_or("main");

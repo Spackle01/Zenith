@@ -409,6 +409,128 @@ fn read_text_opt(abs: &Path) -> (bool, Option<String>) {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(tag = "kind", content = "text", rename_all = "camelCase")]
+pub enum BeforeFile {
+    Missing,
+    Opaque,
+    Text(String),
+}
+
+impl BeforeFile {
+    pub fn read(path: &Path) -> Self {
+        match read_text_opt(path) {
+            (true, Some(text)) => Self::Text(text),
+            (true, None) => Self::Opaque,
+            (false, _) => Self::Missing,
+        }
+    }
+}
+
+const MAX_TURN_HISTORY: usize = 8;
+
+type WrittenFiles = BTreeMap<String, (PathBuf, BeforeFile)>;
+
+#[derive(Debug)]
+pub struct TurnTracker {
+    root: Option<PathBuf>,
+    before_scan: Option<BTreeMap<String, FileStamp>>,
+    written: WrittenFiles,
+    history: Vec<WrittenFiles>,
+}
+
+impl TurnTracker {
+    pub fn new(root: Option<PathBuf>) -> Self {
+        Self {
+            root,
+            before_scan: None,
+            written: BTreeMap::new(),
+            history: Vec::new(),
+        }
+    }
+
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    pub fn set_baseline(&mut self, files: Option<BTreeMap<String, FileStamp>>) {
+        self.before_scan = files;
+    }
+
+    pub fn record(&mut self, path: PathBuf, before: Option<BeforeFile>) {
+        self.written.entry(path_key(&path)).or_insert_with(|| {
+            let before = before.unwrap_or_else(|| BeforeFile::read(&path));
+            (path, before)
+        });
+    }
+
+    pub fn finish(&mut self) -> ChangesSummary {
+        let written = std::mem::take(&mut self.written);
+        if !written.is_empty() {
+            self.history.push(written.clone());
+            if self.history.len() > MAX_TURN_HISTORY {
+                self.history.remove(0);
+            }
+        }
+        compute_turn_changes(
+            self.root.as_deref(),
+            self.before_scan.take().as_ref(),
+            written,
+        )
+    }
+
+    /// Restore files modified in the most recent completed turn (or active turn if not finished),
+    /// optionally restricted to `filter_paths` (inspired by `OpenCode` `snapshot.ts`, MIT).
+    pub fn revert_last_turn(&mut self, filter_paths: Option<&[String]>) -> Result<Vec<String>, String> {
+        let snapshot = if self.written.is_empty() {
+            self.history
+                .pop()
+                .ok_or_else(|| "No recorded turn changes available to revert.".to_string())?
+        } else {
+            std::mem::take(&mut self.written)
+        };
+        let mut reverted = Vec::new();
+        for (abs, before) in snapshot.into_values() {
+            let rel = self
+                .root
+                .as_deref()
+                .and_then(|r| abs.strip_prefix(r).ok())
+                .map_or_else(
+                    || abs.to_string_lossy().replace('\\', "/"),
+                    |p| p.to_string_lossy().replace('\\', "/"),
+                );
+            if let Some(filters) = filter_paths
+                && !filters.is_empty()
+                && !filters.iter().any(|f| {
+                    let norm = f.replace('\\', "/");
+                    norm == rel || norm == abs.to_string_lossy().replace('\\', "/")
+                })
+            {
+                continue;
+            }
+            match before {
+                BeforeFile::Text(text) => {
+                    if let Some(parent) = abs.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    fs::write(&abs, text.as_bytes())
+                        .map_err(|e| format!("Failed to restore {rel}: {e}"))?;
+                    reverted.push(rel);
+                }
+                BeforeFile::Missing => {
+                    match fs::remove_file(&abs) {
+                        Ok(()) => reverted.push(rel),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => reverted.push(rel),
+                        Err(e) => return Err(format!("Failed to remove newly created {rel}: {e}")),
+                    }
+                }
+                BeforeFile::Opaque => {}
+            }
+        }
+        Ok(reverted)
+    }
+}
+
 struct TurnChangeRow {
     rel_path: String,
     abs: String,
@@ -455,16 +577,12 @@ fn canonical_path(p: &Path) -> PathBuf {
 
 /// Compute net turn changes from baseline file map + tool-recorded before-snapshots.
 #[allow(clippy::too_many_lines)]
-pub fn compute_turn_changes(
+fn compute_turn_changes(
     root: Option<&Path>,
     before_scan: Option<&BTreeMap<String, FileStamp>>,
-    written: &BTreeMap<String, (PathBuf, Option<Option<String>>)>,
+    mut found: WrittenFiles,
 ) -> ChangesSummary {
     let after_scan = before_scan.and_then(|_| root.and_then(|r| scan_dir(r, 3000)));
-    let mut found: BTreeMap<String, (PathBuf, Option<Option<String>>)> = BTreeMap::new();
-    for (abs, was_opt) in written.values() {
-        found.insert(path_key(abs), (abs.clone(), was_opt.clone()));
-    }
 
     if let (Some(before), Some(after)) = (before_scan, &after_scan) {
         for (k, f) in after {
@@ -474,10 +592,10 @@ pub fn compute_turn_changes(
             }
             match before.get(k) {
                 None => {
-                    found.insert(norm_k, (f.abs.clone(), Some(None)));
+                    found.insert(norm_k, (f.abs.clone(), BeforeFile::Missing));
                 }
                 Some(prev) if prev.size != f.size || prev.mtime != f.mtime => {
-                    found.insert(norm_k, (f.abs.clone(), None));
+                    found.insert(norm_k, (f.abs.clone(), BeforeFile::Opaque));
                 }
                 Some(_) => {}
             }
@@ -485,19 +603,19 @@ pub fn compute_turn_changes(
         for (k, prev) in before {
             let norm_k = path_key(&prev.abs);
             if !after.contains_key(k) && !found.contains_key(&norm_k) {
-                found.insert(norm_k, (prev.abs.clone(), None));
+                found.insert(norm_k, (prev.abs.clone(), BeforeFile::Opaque));
             }
         }
     }
 
     let root_canon = root.map(canonical_path);
     let mut rows = Vec::new();
-    for (_k, (abs, was_opt)) in found {
+    for (abs, was) in found.into_values() {
         let (now_exists, now_text) = read_text_opt(&abs);
-        if matches!(was_opt, Some(None)) && !now_exists {
+        if matches!(was, BeforeFile::Missing) && !now_exists {
             continue;
         }
-        let status = if matches!(was_opt, Some(None)) {
+        let status = if matches!(was, BeforeFile::Missing) {
             "added"
         } else if now_exists {
             "modified"
@@ -509,7 +627,7 @@ pub fn compute_turn_changes(
         let mut del = None;
         let mut ops = None;
 
-        if let Some(Some(was)) = &was_opt
+        if let BeforeFile::Text(was) = &was
             && now_exists
             && let Some(now_t) = &now_text
         {
@@ -527,7 +645,7 @@ pub fn compute_turn_changes(
             add = Some(lines_of(now_t).len());
             del = Some(0);
         } else if status == "deleted"
-            && let Some(Some(was)) = &was_opt
+            && let BeforeFile::Text(was) = &was
         {
             add = Some(0);
             del = Some(lines_of(was).len());
