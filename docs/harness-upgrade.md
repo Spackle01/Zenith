@@ -1,6 +1,6 @@
 # Zenith V2 Rust Harness Upgrade & Optimization Plan
 
-> **Status**: Phase 1 (Research) & Phase 2 (Plan) complete — awaiting approval before Phase 3 implementation.  
+> **Status**: **Phases 1–4 COMPLETE & VERIFIED** (all 10 ranks implemented one change per commit, strict workspace Clippy + Rust tests + Node regression suites passing, Before vs. After benchmarks recorded in §6).  
 > **Engine**: `rust/crates/*` (Zenith V2 Rust workspace)  
 > **References**:
 > - **OpenCode** (`anomalyco/opencode` @ `104bda5`, MIT) — TypeScript architecture rewritten idiomatically in Rust
@@ -109,3 +109,41 @@ To measure before vs. after objectively, we will run a repeatable Rust/Node benc
 1. **Approve the plan?** Confirm if you'd like me to proceed with Ranks 1–10 in order (one change per commit, `cargo build` + `cargo test` + `cargo clippy -- -D warnings` passing after each commit).
 2. **Public API rule**: Your last rule line was cut off at `"Don't change the engine's public API without"` — I am assuming **"without preserving backward compatibility / asking first"**. Let me know if you want any stricter rule.
 3. **Benchmark tasks**: Confirm the 4 proposed tasks in §4 (or provide your preferred 3–5 tasks). Note: if you want live-LLM token numbers in Phase 4, let me know which configured provider/model to run against (or if you prefer deterministic offline/replay benchmarks on the Rust engine + exact token/byte/cache-prefix metrics).
+
+---
+
+## 6. Phase 4 Verification: Before vs. After Results
+
+Measured deterministically against the release `zenith-backend.exe` (`x86_64-pc-windows-gnullvm`) before Rank 1 (`f0683d8`) and after Rank 10 (`894f575`) on the exact same 4 tasks:
+
+| Task | Metric | Before | After | Delta |
+|---|---|---|---|---|
+| **Task 1: Multi-turn prompt-cache & Windows env** | Succeeded | `false` | **`true`** | **Fixed** |
+| | Uncached input tokens (6 turns) | 8,037 | **5,204** | **-35.3%** |
+| | System prefix stability across turns | 71.1% | **85.6%** | **+14.5 pp** |
+| | Windows/PowerShell env correct | `false` (`Linux/bash`) | **`true`** | **Fixed** |
+| | Wall time | 176.5 ms | 218.1 ms | +41.6 ms |
+| **Task 2: Verbose build failure (>50 KB)** | Succeeded (root cause + summary preserved) | `false` | **`true`** | **Fixed** |
+| | Turns / Tool calls | 2 / 2 | **1 / 1** | **-50%** |
+| | Root-cause error at line 1 preserved | `false` | **`true`** | **Fixed** |
+| | Full output spilled to disk | `false` | **`true`** | **Fixed** |
+| | Output tokens | 7,507 | 7,550 | +0.6% |
+| | Wall time | 1,312.9 ms | 1,475.3 ms | +162.4 ms |
+| **Task 3: Heavy MCP schemas (12 tools) + 14-turn compaction** | Succeeded | `false` | **`true`** | **Fixed** |
+| | Tool schema tokens per turn | 48,596 | **14,696** | **-69.8% (-33,900 tok/turn)** |
+| | Avg history tokens (rounds 15–18) | 76,693 | **43,906** | **-42.8%** |
+| | Prefix mutations across 4 rounds | 0 | 0 | Stable |
+| | Wall time | 90.0 ms | **65.4 ms** | **-27.3%** |
+| **Task 4: Messy CRLF edit + missHint + JSON check** | Succeeded | `false` | **`true`** | **Fixed** |
+| | Turns / Tool calls | 4 / 5 | **2 / 5** | **-50% turns** |
+| | Fuzzy edit (smart quotes + trailing spaces) | `false` | **`true`** | **Fixed** |
+| | CRLF line endings preserved | `true` | `true` | Preserved |
+| | `missHint` closest numbered lines shown | 1 | **3** | **3x context** |
+| | Broken JSON caught without shell round trip | `false` | **`true`** | **Fixed** |
+| | Wall time | 14.0 ms | 35.4 ms | +21.4 ms |
+
+### Regression & Build Verification
+- **Strict Clippy**: `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` — **0 warnings, 0 errors**.
+- **Rust Test Suites**: `zenith-core` (16/16), `zenith-codex` (15/15), `zenith-harness` (5/5), `zenith-tools` (15/15), `zenith-vcs` (5/5), `zenith-swarm` (4/4) — **60/60 passed**.
+- **Node Regression Suites**: `test/startup.test.cjs` (6/6), `test/wires.test.cjs` (17/17), `test/orb.test.cjs`, `test/engine-asar.test.cjs`, `test/mcp-command.test.cjs`, `test/portions.test.cjs` — **52/52 passed**.
+- **Contract Safety**: `test/*` completely untouched; all existing public Rust/RPC/JS APIs preserved.
