@@ -1,8 +1,8 @@
 //! Conversation history normalization and compaction adapted from
-//! `openai/codex` (`context_manager/normalize.rs`) and Zenith `engine.cjs`.
+//! `openai/codex` (`context_manager/normalize.rs`, Apache-2.0) and Zenith `engine.cjs`.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -29,9 +29,36 @@ pub fn deterministic_synthetic_id(prefix: &str, seed: &str) -> String {
 /// Normalize open-history JSON array (`messages`) before sending to any LLM provider:
 /// - drops orphaned `tool` messages whose `tool_call_id` lacks a matching assistant `tool_call`,
 /// - injects synthetic `"[aborted: missing tool output]"` responses directly after dangling `tool_calls`.
-pub fn normalize_history(messages: Vec<Value>) -> Vec<Value> {
+pub fn normalize_history(mut messages: Vec<Value>) -> Vec<Value> {
     if messages.len() <= 1 {
         return messages;
+    }
+
+    // Repair any missing/empty tool_call IDs deterministically (Codex normalize.rs, Apache-2.0)
+    // so retries and resumes keep identical model-visible IDs and preserve prompt-cache hits.
+    for (msg_idx, msg) in messages.iter_mut().enumerate().skip(1) {
+        if msg.get("role").and_then(Value::as_str) != Some("assistant") {
+            continue;
+        }
+        if let Some(calls) = msg.get_mut("tool_calls").and_then(Value::as_array_mut) {
+            for (call_idx, call) in calls.iter_mut().enumerate() {
+                let missing_id = call
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty);
+                if missing_id {
+                    let name = call
+                        .get("function")
+                        .and_then(|f| f.get("name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool");
+                    let id = deterministic_synthetic_id("tc", &format!("{msg_idx}:{call_idx}:{name}"));
+                    if let Some(obj) = call.as_object_mut() {
+                        obj.insert("id".to_string(), Value::String(id));
+                    }
+                }
+            }
+        }
     }
 
     let mut call_ids = HashSet::new();
@@ -104,6 +131,36 @@ pub fn normalize_history(messages: Vec<Value>) -> Vec<Value> {
     }
 
     out
+}
+
+/// Create provider history with the current system prompt and transient fields removed.
+pub fn prepare_history(system: &str, messages: &[Value]) -> Vec<Value> {
+    let mut history = Vec::with_capacity(messages.len() + 1);
+    history.push(json!({ "role": "system", "content": system }));
+    history.extend(messages.iter().cloned().map(|mut message| {
+        if let Some(fields) = message.as_object_mut() {
+            fields.remove("trimmed");
+            fields.remove("reasoning_content");
+        }
+        message
+    }));
+    normalize_history(history)
+}
+
+/// Select a complete history prefix to summarize, keeping the initial user request if small.
+pub fn prepare_checkpoint(messages: &[Value], tail: usize) -> Option<Value> {
+    let cut = checkpoint_cut(messages, tail);
+    let first = messages
+        .get(1)
+        .map_or(0, |m| history_size_chars(std::slice::from_ref(m)));
+    let from = if first <= 20_000 { 2 } else { 1 };
+    let head = messages.get(from..cut)?;
+    if cut >= messages.len() || history_size_chars(head) < 8000 {
+        return None;
+    }
+    Some(
+        json!({ "from": from, "cut": cut, "prompt": format!("{}\n\nWrite the checkpoint now.", history_text(head)) }),
+    )
 }
 
 /// Measure history character length identically to Zenith `engine.cjs sizeOf`.

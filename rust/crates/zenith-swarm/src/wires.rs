@@ -436,7 +436,7 @@ pub fn build_request(wire_id: &str, params: &Value) -> Value {
                 );
             }
             if !tools.is_empty() {
-                let mapped: Vec<Value> = tools
+                let mut mapped: Vec<Value> = tools
                     .iter()
                     .filter_map(|t| t.get("function"))
                     .map(|f| {
@@ -447,6 +447,11 @@ pub fn build_request(wire_id: &str, params: &Value) -> Value {
                         })
                     })
                     .collect();
+                if prompt_cache
+                    && let Some(last) = mapped.last_mut().and_then(Value::as_object_mut)
+                {
+                    last.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+                }
                 body.insert("tools".to_string(), Value::Array(mapped));
             }
             json!({
@@ -791,3 +796,6 @@ pub fn sse_step(wire_id: &str, ev: &Value) -> Value {
         _ => sse_step_openai(ev),
     }
 }
+
+mod stream;
+pub use stream::WireStream;
