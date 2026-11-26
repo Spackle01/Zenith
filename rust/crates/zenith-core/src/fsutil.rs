@@ -11,6 +11,29 @@ use std::time::{Duration, SystemTime};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
+/// Common VCS and build/dependency directories skipped during workspace scans.
+pub const COMMON_SKIP_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    ".hg",
+    ".svn",
+    "__pycache__",
+    "target",
+];
+
+/// Strip Windows verbatim path prefixes (`\\?\` and `\\?\UNC\`) for readable/comparable paths.
+#[must_use]
+pub fn strip_verbatim_path(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        p.to_path_buf()
+    }
+}
+
 fn io_err(op: &'static str, path: &Path, source: std::io::Error) -> ZenithError {
     ZenithError::Io {
         op,

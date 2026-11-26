@@ -540,16 +540,7 @@ struct TurnChangeRow {
     ops: Option<Vec<DiffOp>>,
 }
 
-fn strip_verbatim_path(p: &Path) -> PathBuf {
-    let s = p.to_string_lossy();
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{rest}"))
-    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
-        PathBuf::from(rest)
-    } else {
-        p.to_path_buf()
-    }
-}
+use zenith_core::fsutil::strip_verbatim_path;
 
 fn canonical_path(p: &Path) -> PathBuf {
     if let Ok(c) = fs::canonicalize(p) {

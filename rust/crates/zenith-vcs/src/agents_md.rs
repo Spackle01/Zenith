@@ -11,14 +11,7 @@ pub const GLOBAL_CHARS: usize = 6000;
 pub const PROJECT_CHARS: usize = 12000;
 pub const NESTED_CHARS: usize = 4000;
 const NESTED_PER_CALL: usize = 3;
-const SKIP: [&str; 6] = [
-    ".git",
-    "node_modules",
-    ".hg",
-    ".svn",
-    "__pycache__",
-    "target",
-];
+use zenith_core::fsutil::COMMON_SKIP_DIRS as SKIP;
 
 fn cut(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {

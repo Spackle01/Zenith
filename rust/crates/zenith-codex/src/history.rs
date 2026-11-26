@@ -267,24 +267,33 @@ pub fn prepare_checkpoint(messages: &[Value], tail: usize) -> Option<Value> {
     )
 }
 
+#[inline]
+fn fast_char_len(s: &str) -> usize {
+    if s.is_ascii() {
+        s.len()
+    } else {
+        s.chars().count()
+    }
+}
+
 /// Measure history character length identically to Zenith `engine.cjs sizeOf`.
 pub fn history_size_chars(messages: &[Value]) -> usize {
     const IMAGE_CHAR_BUDGET: usize = 6000;
     let mut total = 0usize;
     for msg in messages {
         if let Some(s) = msg.get("content").and_then(Value::as_str) {
-            total += s.chars().count();
+            total += fast_char_len(s);
         } else if let Some(parts) = msg.get("content").and_then(Value::as_array) {
             for part in parts {
                 if part.get("type").and_then(Value::as_str) == Some("image_url") {
                     total += IMAGE_CHAR_BUDGET;
                 } else if let Some(txt) = part.get("text").and_then(Value::as_str) {
-                    total += txt.chars().count();
+                    total += fast_char_len(txt);
                 }
             }
         }
         if let Some(rc) = msg.get("reasoning_content").and_then(Value::as_str) {
-            total += rc.chars().count();
+            total += fast_char_len(rc);
         }
         if let Some(calls) = msg.get("tool_calls").and_then(Value::as_array) {
             for c in calls {
@@ -293,7 +302,7 @@ pub fn history_size_chars(messages: &[Value]) -> usize {
                     .and_then(|f| f.get("arguments"))
                     .and_then(Value::as_str)
                 {
-                    total += args.chars().count();
+                    total += fast_char_len(args);
                 }
             }
         }
