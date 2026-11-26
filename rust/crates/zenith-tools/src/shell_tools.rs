@@ -14,6 +14,8 @@ use zenith_codex::truncation::{clean_terminal, truncate_head_tail};
 
 const MAX_MEM_BYTES: usize = 4 * 1024 * 1024;
 const MAX_OUT_CHARS: usize = 30_000;
+const HEAD_OUT_CHARS: usize = 8_000;
+const TAIL_OUT_CHARS: usize = 22_000;
 
 /// Public snapshot of a tracked shell job.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -297,6 +299,21 @@ impl ShellManager {
         timeout_ms: u64,
         background: bool,
     ) -> Result<String, String> {
+        self.run_shell_with_spill(agent_id, command, cwd, timeout_ms, background, None)
+            .await
+    }
+
+    /// Start a shell command in `cwd` with optional spill-to-disk directory for oversized output.
+    #[allow(clippy::too_many_lines)]
+    pub async fn run_shell_with_spill(
+        &self,
+        agent_id: &str,
+        command: &str,
+        cwd: &std::path::Path,
+        timeout_ms: u64,
+        background: bool,
+        spill_dir: Option<&std::path::Path>,
+    ) -> Result<String, String> {
         if command.trim().is_empty() {
             return Err("Missing command.".to_string());
         }
@@ -370,14 +387,14 @@ impl ShellManager {
             Ok(Ok(status)) => {
                 tokio::time::sleep(Duration::from_millis(15)).await;
                 let (text, _) = out_buf.lock().await.snapshot_all();
-                let cleaned = format_output(&text);
+                let cleaned = format_output_with_spill(&text, spill_dir, &id);
                 let code = status.code().unwrap_or(0);
                 Ok(format!("Exit code {code}\n\n{cleaned}"))
             }
             Ok(Err(e)) => Err(format!("Command wait failed: {e}")),
             Err(_) => {
                 let (text, read_cursor) = out_buf.lock().await.snapshot_all();
-                let cleaned = format_output(&text);
+                let cleaned = format_output_with_spill(&text, spill_dir, &id);
                 self.insert_job(ShellJob {
                     id: id.clone(),
                     agent_id: agent_id.to_string(),
@@ -509,11 +526,29 @@ impl ShellManager {
 }
 
 fn format_output(raw: &str) -> String {
+    format_output_with_spill(raw, None, "job")
+}
+
+// Head+tail truncation with spill-to-disk inspired by OpenCode `tool-output.ts` (MIT).
+fn format_output_with_spill(raw: &str, spill_dir: Option<&std::path::Path>, job_id: &str) -> String {
     let cleaned = clean_terminal(raw);
     if cleaned.is_empty() {
         "(no output)".to_string()
     } else if cleaned.len() > MAX_OUT_CHARS {
-        truncate_head_tail(&cleaned, 0, MAX_OUT_CHARS, "\n[output cut]\n")
+        let total_lines = cleaned.lines().count();
+        let total_bytes = cleaned.len();
+        let spill_note = spill_dir
+            .and_then(|dir| {
+                std::fs::create_dir_all(dir).ok()?;
+                let path = dir.join(format!("shell-{}-{job_id}.txt", now_ms()));
+                std::fs::write(&path, cleaned.as_bytes()).ok()?;
+                Some(format!("; full output saved to {}", path.display()))
+            })
+            .unwrap_or_default();
+        let marker = format!(
+            "\n\n[... output truncated: showing head+tail of {total_lines} lines ({total_bytes} bytes){spill_note} ...]\n\n"
+        );
+        truncate_head_tail(&cleaned, HEAD_OUT_CHARS, TAIL_OUT_CHARS, &marker)
     } else {
         cleaned
     }

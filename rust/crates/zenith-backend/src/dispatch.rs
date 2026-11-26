@@ -1718,9 +1718,10 @@ impl BackendState {
                     .get("background")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let spill_dir = opt_str(p, "spillDir").map(Path::new);
                 let out = self
                     .shell
-                    .run_shell(agent_id, command, cwd, timeout_ms, background)
+                    .run_shell_with_spill(agent_id, command, cwd, timeout_ms, background, spill_dir)
                     .await
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
                 Ok(json!({ "output": out }))

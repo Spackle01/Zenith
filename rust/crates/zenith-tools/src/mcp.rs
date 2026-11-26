@@ -7,7 +7,22 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::LazyLock;
 
+pub mod stdio;
+
 const MAX_INSTRUCTIONS: usize = 8000;
+const MAX_LINE: usize = 4 * 1024 * 1024;
+
+/// Normalize a tools or resources page from the same envelope that holds its cursor.
+pub fn normalize_page(method: &str, page: &Value) -> Option<Value> {
+    let list = |key: &str| page[key].as_array().map_or(&[][..], Vec::as_slice);
+    let items = match method {
+        "tools/list" => normalize_tools(list("tools")),
+        "resources/list" => normalize_resources(list("resources")),
+        "resources/templates/list" => normalize_templates(list("resourceTemplates")),
+        _ => return None,
+    };
+    Some(json!({ "items": items, "cursor": page["nextCursor"].as_str().unwrap_or_default() }))
+}
 
 static HEADER_NAME_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,100}$").expect("hdr name re"));
@@ -102,13 +117,40 @@ pub fn slug_of(id: &str) -> String {
     }
 }
 
+const MAX_MCP_RESULT_BYTES: usize = 40_000;
+
+/// Bound an oversized MCP tool result to `max_bytes` while preserving `isError` status
+/// (adapted from `openai/codex` `utils/output-truncation/src/lib.rs`, Apache-2.0).
+#[must_use]
+pub fn truncate_mcp_result(result: Value, max_bytes: usize) -> Value {
+    let Ok(serialized) = serde_json::to_string(&result) else {
+        return result;
+    };
+    if serialized.len() <= max_bytes {
+        return result;
+    }
+    let head = (max_bytes * 2) / 5;
+    let tail = max_bytes.saturating_sub(head + 128);
+    let preview = zenith_codex::truncation::truncate_head_tail(
+        &serialized,
+        head,
+        tail,
+        "\n[... MCP tool output truncated to stay within context budget ...]\n",
+    );
+    if result.get("isError").and_then(Value::as_bool) == Some(true) {
+        json!({ "error": preview })
+    } else {
+        Value::String(preview)
+    }
+}
+
 /// Flatten MCP tool result `content[]` array into plain text / error object.
 pub fn flatten_result(result: Value) -> Value {
     let Some(obj) = result.as_object() else {
-        return result;
+        return truncate_mcp_result(result, MAX_MCP_RESULT_BYTES);
     };
     let Some(content) = obj.get("content").and_then(Value::as_array) else {
-        return result;
+        return truncate_mcp_result(result, MAX_MCP_RESULT_BYTES);
     };
     let texts: Vec<&str> = content
         .iter()
@@ -122,13 +164,23 @@ pub fn flatten_result(result: Value) -> Value {
         })
         .collect();
     if texts.is_empty() {
-        return result;
+        return truncate_mcp_result(result, MAX_MCP_RESULT_BYTES);
     }
     let joined = texts.join("\n\n");
-    if obj.get("isError").and_then(Value::as_bool) == Some(true) {
-        json!({ "error": joined })
+    let bounded = if joined.len() > MAX_MCP_RESULT_BYTES {
+        zenith_codex::truncation::truncate_head_tail(
+            &joined,
+            16_000,
+            20_000,
+            "\n[... MCP tool output truncated to stay within context budget ...]\n",
+        )
     } else {
-        Value::String(joined)
+        joined
+    };
+    if obj.get("isError").and_then(Value::as_bool) == Some(true) {
+        json!({ "error": bounded })
+    } else {
+        Value::String(bounded)
     }
 }
 
@@ -815,5 +867,265 @@ pub fn resolve_command(
         Ok(json!({ "command": shell, "args": ["/d", "/s", "/c", quoted], "verbatim": true }))
     } else {
         Ok(json!({ "command": f, "args": args, "verbatim": false }))
+    }
+}
+
+fn find_npx_cli(npm_execpath: &str, dirs: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
+    let mut cands: Vec<std::path::PathBuf> = Vec::new();
+    if !npm_execpath.is_empty() {
+        let ep = Path::new(npm_execpath);
+        let is_js = ep.extension().is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("js")
+                || ext.eq_ignore_ascii_case("cjs")
+                || ext.eq_ignore_ascii_case("mjs")
+        });
+        if is_js
+            && let Some(parent) = ep.parent()
+        {
+            cands.push(parent.join("npx-cli.js"));
+        }
+    }
+    for d in dirs {
+        cands.push(d.join("node_modules").join("npm").join("bin").join("npx-cli.js"));
+        cands.push(
+            d.join("..")
+                .join("lib")
+                .join("node_modules")
+                .join("npm")
+                .join("bin")
+                .join("npx-cli.js"),
+        );
+    }
+    cands
+        .into_iter()
+        .find(|c| std::fs::metadata(c).is_ok_and(|m| m.is_file()))
+}
+
+fn is_valid_mcp_pkg(pkg: &str) -> bool {
+    let seg_ok = |s: &str| {
+        let b = s.as_bytes();
+        !b.is_empty()
+            && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+            && b.iter().all(|&c| {
+                c.is_ascii_lowercase()
+                    || c.is_ascii_digit()
+                    || matches!(c, b'.' | b'_' | b'~' | b'-')
+            })
+    };
+    if let Some(rest) = pkg.strip_prefix('@') {
+        rest.split_once('/')
+            .is_some_and(|(sc, nm)| seg_ok(sc) && seg_ok(nm))
+    } else {
+        seg_ok(pkg)
+    }
+}
+
+/// Locate `npx-cli.js` and `node` executable and build the MCP runner command (`mcp.cjs` `runnerFor`).
+pub fn resolve_mcp_runner(p: &Value) -> Result<Value, String> {
+    let config = &p["config"];
+    if let Some(cmd_val) = config
+        .get("command")
+        .filter(|v| !v.is_null() && *v != false && *v != "")
+    {
+        let Some(cmd) = cmd_val.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err("The MCP server command is empty.".to_string());
+        };
+        let args: Vec<String> = config
+            .get("args")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let env = config
+            .get("env")
+            .filter(|v| v.is_object())
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        return Ok(json!({ "command": cmd, "args": args, "env": env }));
+    }
+
+    let exec_path = p.get("execPath").and_then(Value::as_str).unwrap_or("");
+    let npm_execpath = p.get("npmExecPath").and_then(Value::as_str).unwrap_or("");
+    let path_env = p.get("pathEnv").and_then(Value::as_str).unwrap_or("");
+    let sep = if cfg!(windows) { ';' } else { ':' };
+
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(p_dir) = Path::new(exec_path).parent() {
+        dirs.push(p_dir.to_path_buf());
+    }
+    for d in path_env.split(sep).filter(|s| !s.is_empty()) {
+        let pb = Path::new(d);
+        if pb.is_absolute() {
+            dirs.push(pb.to_path_buf());
+        }
+    }
+    let Some(npx) = find_npx_cli(npm_execpath, &dirs) else {
+        return Err(
+            "npm/npx was not found, so this MCP server cannot be started. Install Node.js and try again."
+                .to_string(),
+        );
+    };
+
+    let pkg = config.get("package").and_then(Value::as_str).unwrap_or("");
+    if !is_valid_mcp_pkg(pkg) {
+        return Err("The MCP server package name is invalid.".to_string());
+    }
+
+    let ver = config.get("version").and_then(Value::as_str).unwrap_or("");
+    let pkg_spec = if ver.is_empty() {
+        pkg.to_string()
+    } else {
+        format!("{pkg}@{ver}")
+    };
+    let mut args = vec![npx.to_string_lossy().into_owned(), "-y".to_string(), pkg_spec];
+    if let Some(extra) = config.get("args").and_then(Value::as_array) {
+        for v in extra {
+            args.push(v.as_str().map_or_else(|| v.to_string(), str::to_string));
+        }
+    }
+
+    let mut node_dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(base) = npx
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+    {
+        node_dirs.push(base.to_path_buf());
+    }
+    node_dirs.extend(dirs);
+    let node = node_dirs.into_iter().find_map(|d| {
+        for name in ["node.exe", "node"] {
+            let cand = d.join(name);
+            if std::fs::metadata(&cand).is_ok_and(|m| m.is_file()) {
+                return Some(cand.to_string_lossy().into_owned());
+            }
+        }
+        None
+    });
+
+    if let Some(node_bin) = node {
+        Ok(json!({ "command": node_bin, "args": args, "env": {} }))
+    } else {
+        Ok(json!({
+            "command": exec_path,
+            "args": args,
+            "env": { "ELECTRON_RUN_AS_NODE": "1" },
+        }))
+    }
+}
+
+/// Normalize an MCP `initialize` result payload into `{ serverInfo, protocolVersion, instructions, capabilities }`.
+#[must_use]
+pub fn normalize_init_result(res: &Value, default_protocol: &str) -> Value {
+    let server_info = res
+        .get("serverInfo")
+        .filter(|v| !v.is_null() && *v != false)
+        .cloned()
+        .unwrap_or(Value::Null);
+    let protocol_version = res
+        .get("protocolVersion")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_protocol);
+    let instructions = res
+        .get("instructions")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let capabilities = res
+        .get("capabilities")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    json!({
+        "serverInfo": server_info,
+        "protocolVersion": protocol_version,
+        "instructions": instructions,
+        "capabilities": capabilities,
+    })
+}
+
+/// Classify a JSON-RPC reply message (`{ ok: true, result }` or `{ ok: false, error }`).
+#[must_use]
+pub fn classify_jsonrpc_message(msg: &Value) -> Value {
+    if let Some(err) = msg.get("error").filter(|v| !v.is_null() && *v != false) {
+        let message = err
+            .get("message")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map_or_else(
+                || {
+                    let code = err
+                        .get("code")
+                        .map_or_else(String::new, Value::to_string);
+                    format!("MCP error {code}")
+                },
+                str::to_string,
+            );
+        json!({ "ok": false, "error": message })
+    } else {
+        json!({
+            "ok": true,
+            "result": msg.get("result").cloned().unwrap_or(Value::Null),
+        })
+    }
+}
+
+#[cfg(test)]
+mod mcp_client_extra_tests {
+    use super::*;
+
+    #[test]
+    fn normalize_init_and_classify_jsonrpc() {
+        let init = normalize_init_result(
+            &json!({ "serverInfo": { "name": "s" }, "instructions": "hi" }),
+            "2025-06-18",
+        );
+        assert_eq!(init["protocolVersion"], "2025-06-18");
+        assert_eq!(init["instructions"], "hi");
+        assert_eq!(init["serverInfo"]["name"], "s");
+
+        let ok = classify_jsonrpc_message(&json!({ "result": { "tools": [] } }));
+        assert_eq!(ok["ok"], true);
+        let err = classify_jsonrpc_message(&json!({ "error": { "code": -32601 } }));
+        assert_eq!(err["ok"], false);
+        assert_eq!(err["error"], "MCP error -32601");
+    }
+
+    #[test]
+    fn valid_mcp_pkg_checks() {
+        assert!(is_valid_mcp_pkg("@modelcontextprotocol/server-filesystem"));
+        assert!(is_valid_mcp_pkg("mcp-server"));
+        assert!(!is_valid_mcp_pkg("../bad"));
+        assert!(!is_valid_mcp_pkg("@scope/"));
+    }
+}
+
+#[cfg(test)]
+mod mcp_runner_tests {
+    use super::*;
+
+    #[test]
+    fn runner_handles_explicit_command() {
+        let r = resolve_mcp_runner(&json!({
+            "config": { "command": "python", "args": ["-m", "srv"], "env": { "A": "1" } },
+            "execPath": "", "npmExecPath": "", "pathEnv": ""
+        }))
+        .expect("runner");
+        assert_eq!(r["command"], json!("python"));
+        assert_eq!(r["args"], json!(["-m", "srv"]));
+    }
+
+    #[test]
+    fn runner_rejects_empty_command() {
+        let err = resolve_mcp_runner(&json!({
+            "config": { "command": "   " },
+            "execPath": "", "npmExecPath": "", "pathEnv": ""
+        }))
+        .unwrap_err();
+        assert!(err.contains("empty"));
     }
 }
