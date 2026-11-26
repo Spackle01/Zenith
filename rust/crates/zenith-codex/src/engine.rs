@@ -186,6 +186,34 @@ pub fn compact_tool_schema(mut value: Value, max_bytes: usize) -> Value {
     value
 }
 
+/// Compute a safe `max_tokens` output limit fitted to remaining context window room
+/// (rewritten in Rust from `OpenCode` `packages/core/src/session/model-request.ts`, MIT).
+#[must_use]
+pub fn output_token_limit(
+    context_window: usize,
+    max_output: usize,
+    measured_input: usize,
+    estimated_input: usize,
+) -> usize {
+    const OUTPUT_FALLBACK: usize = 32_000;
+    const OUTPUT_MAX: usize = 256_000;
+    const OUTPUT_MIN: usize = 1_024;
+
+    let requested = if max_output > 0 {
+        max_output
+    } else {
+        OUTPUT_FALLBACK
+    }
+    .min(OUTPUT_MAX);
+    if context_window == 0 {
+        return requested;
+    }
+    let usable = (context_window * 99) / 100;
+    let est_padded = (estimated_input * 115).div_ceil(100);
+    let room = usable.saturating_sub(measured_input.saturating_add(est_padded));
+    requested.min(room.max(OUTPUT_MIN))
+}
+
 /// Wrap tool specifications in the function envelope used by model providers.
 pub fn function_schemas(definitions: &[Value]) -> Option<Vec<Value>> {
     (!definitions.is_empty()).then(|| {

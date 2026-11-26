@@ -141,18 +141,19 @@ pub fn portion_prompt() -> String {
     .join("\n")
 }
 
+// Structured incremental checkpoint prompt adapted from OpenCode
+// `packages/core/src/session/compaction.ts` (MIT) and Zenith `P.COMPACT`.
 pub fn compact_prompt() -> String {
     [
-        "Condense the conversation above into a checkpoint another model can resume from without losing essential context.",
-        "Output exactly these Markdown sections in order: terse bullets, \"(none)\" for empty sections.",
-        "## Request and intent\n- original and changing user goals; quote where wording matters",
-        "## Files and code\n- exact path: significance and changes",
-        "## Team and open work\n- started managers/workers, names, ownership, status, lists and open items",
-        "## Errors and fixes\n- errors, fixes and user feedback",
-        "## Current work\n- exactly what was in progress",
-        "## Next step\n- one action matching the latest request, or \"(none)\"",
-        "## Critical context\n- decisions and reasons, constraints, user preferences and corrections, open questions, data needed",
-        "Keep exact paths, commands, errors, identifiers and numbers, and preserve user instructions and corrections. Output only the checkpoint: no tool calls or mention of this request or compaction. Merge still-true facts from any earlier <checkpoint> block with newer facts in this structure; drop stale facts.",
+        "Condense the conversation above into a structured checkpoint another agent can resume from without losing essential context.",
+        "Output ONLY these Markdown sections in order using terse single-line bullets (\"(none)\" for empty sections; no preamble, no tool calls, no mention of compaction):",
+        "## Objective\n- original and updated user goals; preserve exact wording for unanswered requests",
+        "## Requirements & Decisions\n- stated constraints, preferences, scope boundaries, and decisions made (with why)",
+        "## Work State\n### Completed\n- finished goals\n### Active\n- work currently in progress, active team/subagent ownership and status\n### Blocked\n- blockers, errors, and why",
+        "## Next Move\n1. ordered next actions matching the latest request, or \"(none)\"",
+        "## Relevant Files\n- up to 15 most important paths (`path`: brief reason it matters); omit files easily rediscovered",
+        "## Important Context\n- exact commands, error strings, identifiers, numbers, git/workflow state (uncommitted/committed/pushed), and facts another agent cannot easily recover from code",
+        "Incremental update rule: if an earlier <checkpoint> block exists, newer history always takes precedence. Reconcile Work State and Next Move (move finished items out of Active, drop resolved blockers and stale facts), and leave out repository conventions like AGENTS.md since they are loaded separately.",
     ].join("\n\n")
 }
 
@@ -310,4 +311,164 @@ pub fn bundle() -> PromptsBundle {
 pub fn squash_ws(s: &str, max: usize) -> String {
     let trimmed = WS_RE.replace_all(s, " ").trim().to_string();
     trimmed.chars().take(max).collect()
+}
+
+/// Build the Brain mode system prompt (`app/harness/brain-prompt.cjs`).
+#[must_use]
+pub fn brain_prompt_text(
+    has_root: bool,
+    plan: bool,
+    solo: bool,
+    role: &str,
+    digest: &str,
+    todo: &str,
+    skills: &str,
+) -> String {
+    const HEAD_1: &str = "Brain mode is on. This project's brain is an Obsidian-style vault of short Markdown notes joined by [[links]]. It holds project knowledge and task lists, and the user watches it grow as a graph.";
+    const HEAD_2: &str = "The brain is the todo list; there is no todo_write. The lists are files in Tasks/, checklists whose lines read `- [ ] T3 what to do @owner (after T1) \u{2192} result` ([ ] open, [/] being worked on, [x] done, [!] blocked). brain_tasks reads them; brain_task claims an item before you start it, ticks it done with the result once checked, blocks it with the reason and adds missing work. The user sees the lists in the graph and may tick them too.";
+    const MEM_1: &str = "Read first, when you get the task, before you change an area you have not touched, before you decide, before you ask the user and when an error repeats: brain_search the nouns of the task (it covers every brain of the project) and name the notes you used, or say \"nothing recorded\".";
+    const MEM_2: &str = "Write as you work, in the same step: a decision and why, a verified fact, a command that worked, a surprise that cost time, a source that settled a question. One brain_write per thing; update the note that covers it; under 140 lines.";
+    const MEM_3: &str = "The file name is the title (Decisions/Refresh tokens rotate on use.md) and a link is [[Refresh tokens rotate on use]]. Every note lives in a folder (Tasks, Project, Decisions, How-to, Gotchas, Concepts, Sources: each a coloured group in the graph), links to at least two others, and the answer of brain_write lists dead links to fix.";
+    const TAIL: &str = "Use the brain tools only, never read, write or edit; a different subject gets its own brain (brain_new). No secrets, transcripts or copies of the code.";
+
+    let rules = format!("{HEAD_1}\n{HEAD_2}\n{MEM_1}\n{MEM_2}\n{MEM_3}\n{TAIL}");
+    let rules_with_skills = format!("{HEAD_1}\n{HEAD_2}\n{TAIL}");
+
+    if plan {
+        if !has_root {
+            return "Brain mode is on, but no project is open.".to_string();
+        }
+        let mut parts = vec![
+            "Read existing project knowledge with brain_search, brain_read and brain_list. Use brain_tasks to see the saved plans. Leave the vault and its task lists unchanged."
+                .to_string(),
+        ];
+        if !digest.is_empty() {
+            parts.push(digest.to_string());
+        }
+        if !todo.is_empty() {
+            parts.push(todo.to_string());
+        }
+        return parts.join("\n\n");
+    }
+    if !has_root {
+        return format!(
+            "{rules}\n\nNo project is open, so there are no brains; ask the user to create one with New Folder first."
+        );
+    }
+
+    let mut parts = vec![if skills.is_empty() {
+        rules
+    } else {
+        rules_with_skills
+    }];
+    let eff_role = if solo { "solo" } else { role };
+    let by_role = match eff_role {
+        "main" => Some(
+            "You are the lead. team_start makes the job's list (one item per manager, ticked by Zenith when it finishes) and each manager's list. Read via brain_tasks. Add new requests in this chat to the same list (brain_task add). For work you do alone, start with brain_task_plan (3 to 8 items); claim and tick as you go. Before answering, tick, block with reason or drop remaining items.",
+        ),
+        "manager" => Some(
+            "Your list was made for you (your brief names it) and is your plan. First read it with brain_tasks. Before spawning, brain_task add one item per independently buildable piece, with its check. Spawn in one step, each task naming its items (\"Do T3 and T4 in [[your list]]\"); use needs for items with prerequisites (after T3). Spawns without numbers get their own line. Assign, drop or tick additions from workers. Zenith flags unowned items when you wait. Tick your verified items and reread the list before reporting.",
+        ),
+        "worker" => Some(
+            "Your items are in your manager's list (your brief names it). Claim them with brain_task; mark done with a verified result or block with reason. Add missing work for your manager to assign. Reread before reporting.",
+        ),
+        "solo" => Some(
+            "Search the brain for the task's subject before starting substantial work. Reuse a matching task list or start one with brain_task_plan. Claim each item before starting and mark it done with proof, blocked with a reason, or drop it if no longer needed. Record reusable findings and decisions in the brain as you work.",
+        ),
+        _ => None,
+    };
+    if let Some(r) = by_role {
+        parts.push(r.to_string());
+    }
+    if !solo {
+        let talk_role = match eff_role {
+            "main" => Some(
+                "The team talks in the brain, and so do you: no board, no team_message; threads (brain_talk), what is open in brain_talks. Managers post decisions others build on with decide: true. Answer and settle disagreements in the same thread. If a report, thread or check invalidates the blueprint (Plan/<job> plan), use blueprint_write before directing work; note what changed and why, then tell owners and update lists (brain_task add, reopen, drop). Return flawed work via brain_task reopen with the defect and subagent_message.",
+            ),
+            "manager" => Some(
+                "First step: brain_talks. Post decisions others need with decide: true before building on them. Answer workers in-thread and decide what they cannot. Update your plan via brain_task add/drop; report job-wide changes to the lead in thread \"Plan\" with facts and proposed changes.",
+            ),
+            "worker" => Some(
+                "For unresolved shared details, read brain_talks, then ask your manager or owner in a thread and continue independent work. Post changes others build on with decide: true.",
+            ),
+            _ => None,
+        };
+        if let Some(tr) = talk_role {
+            parts.push(tr.to_string());
+        }
+    }
+    if !digest.is_empty() {
+        parts.push(digest.to_string());
+    }
+    if !todo.is_empty() {
+        parts.push(todo.to_string());
+    }
+    if !skills.is_empty() {
+        parts.push(skills.to_string());
+    }
+    parts.join("\n\n")
+}
+
+/// Format open brain task checkpoint prompt (`prompts.cjs` `brainOpen`).
+#[must_use]
+pub fn brain_open_prompt(left: &[serde_json::Value]) -> String {
+    let rows: Vec<String> = left
+        .iter()
+        .take(12)
+        .map(|i| {
+            let id = i.get("id").and_then(serde_json::Value::as_str).unwrap_or("");
+            let text = squash_ws(
+                i.get("text").and_then(serde_json::Value::as_str).unwrap_or(""),
+                120,
+            );
+            let file = i.get("file").and_then(serde_json::Value::as_str).unwrap_or("");
+            format!("- {id} {text} ({file})")
+        })
+        .collect();
+    format!(
+        "Task list checkpoint: open items in the brain:\n{}\nUse brain_task: done with result, block with reason, or drop if unnecessary. Do skipped work that remains necessary. Do not answer the user again.",
+        rows.join("\n")
+    )
+}
+
+/// Format unanswered brain talk checkpoint prompt (`prompts.cjs` `talkOpen`).
+#[must_use]
+pub fn talk_open_prompt(list: &[serde_json::Value]) -> String {
+    let rows: Vec<String> = list
+        .iter()
+        .take(8)
+        .map(|q| {
+            let name = q.get("name").and_then(serde_json::Value::as_str).unwrap_or("");
+            let from = q.get("from").and_then(serde_json::Value::as_str).unwrap_or("");
+            let text = squash_ws(
+                q.get("text").and_then(serde_json::Value::as_str).unwrap_or(""),
+                140,
+            );
+            format!("- [[{name}]] {from}: {text}")
+        })
+        .collect();
+    format!(
+        "Talk checkpoint: unanswered team questions in the brain:\n{}\nAnswer in each brain_talk thread (same topic; decide: true if others build on it), or say why you cannot. Do not answer the user again.",
+        rows.join("\n")
+    )
+}
+
+/// Format open todo checklist checkpoint prompt (`prompts.cjs` `todoOpen`).
+#[must_use]
+pub fn todo_open_prompt(left: &[serde_json::Value]) -> String {
+    let rows: Vec<String> = left
+        .iter()
+        .take(12)
+        .map(|t| {
+            let content = t
+                .get("content")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            format!("- {content}")
+        })
+        .collect();
+    format!(
+        "Zenith checklist checkpoint: your answer left these items open:\n{}\nFinish and verify the work you can, then update todo_write. If an item needs the user or is blocked after diagnosis, leave it open and explain the specific blocker. Correct or supplement your previous answer with the actual outcome.",
+        rows.join("\n")
+    )
 }

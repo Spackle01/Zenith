@@ -133,6 +133,110 @@ pub fn normalize_history(mut messages: Vec<Value>) -> Vec<Value> {
     out
 }
 
+const IMAGE_BYTES_TRIGGER: usize = 25 * 1024 * 1024;
+const IMAGE_BYTES_TARGET: usize = 15 * 1024 * 1024;
+const IMAGE_REMOVED_NOTE: &str = "[This image was removed to reduce the request size and is no longer visible. Do not make claims about its contents from memory. If needed, retrieve it again with view_image or ask the user to attach it again.]";
+
+/// Hysteresis-based inline image pruning rewritten in Rust from `OpenCode`
+/// `packages/core/src/session/model-request.ts` (`boundImages`, MIT).
+/// Triggers at 25 MiB and trims oldest inline images down to 15 MiB so the
+/// replaced prefix stays stable between cuts, preserving prompt-cache hits.
+#[must_use]
+pub fn bound_images(mut messages: Vec<Value>) -> Vec<Value> {
+    let mut sizes: Vec<usize> = Vec::new();
+    for msg in &messages {
+        if let Some(parts) = msg.get("content").and_then(Value::as_array) {
+            for part in parts {
+                if part.get("type").and_then(Value::as_str) == Some("image_url")
+                    && let Some(url) = part
+                        .get("image_url")
+                        .and_then(|u| u.get("url"))
+                        .and_then(Value::as_str)
+                {
+                    sizes.push(url.len());
+                }
+            }
+        }
+    }
+    let mut cut = 0usize;
+    let mut kept = 0usize;
+    for &sz in &sizes {
+        kept += sz;
+        if kept <= IMAGE_BYTES_TRIGGER {
+            continue;
+        }
+        while kept > IMAGE_BYTES_TARGET && cut < sizes.len() {
+            kept = kept.saturating_sub(sizes[cut]);
+            cut += 1;
+        }
+    }
+    if cut == 0 {
+        return messages;
+    }
+    let mut seen = 0usize;
+    for msg in &mut messages {
+        if let Some(parts) = msg.get_mut("content").and_then(Value::as_array_mut) {
+            for part in parts.iter_mut() {
+                if part.get("type").and_then(Value::as_str) == Some("image_url") {
+                    if seen < cut {
+                        *part = json!({ "type": "text", "text": IMAGE_REMOVED_NOTE });
+                    }
+                    seen += 1;
+                }
+            }
+        }
+    }
+    messages
+}
+
+/// Graduated transcript shrinking for context-overflow recovery (rewritten from
+/// `OpenCode` `packages/core/src/session/compaction.ts`, MIT).
+/// - `level == 1`: clip older tool outputs to 1,000 head + 1,000 tail chars
+/// - `level == 2`: replace older tool outputs with omission markers & clip tool args
+/// - `level >= 3`: keep system + initial user + newest 4 messages verbatim
+#[must_use]
+pub fn shrink_for_overflow(mut messages: Vec<Value>, level: u8) -> Vec<Value> {
+    if messages.len() <= 2 || level == 0 {
+        return messages;
+    }
+    let keep_tail = messages.len().saturating_sub(4).max(2);
+    for msg in messages.iter_mut().take(keep_tail).skip(1) {
+        let is_tool = msg.get("role").and_then(Value::as_str) == Some("tool");
+        let is_assistant = msg.get("role").and_then(Value::as_str) == Some("assistant");
+        if is_tool
+            && let Some(obj) = msg.as_object_mut()
+            && let Some(raw) = obj.get("content").and_then(Value::as_str).map(str::to_string)
+        {
+            if level == 1 && raw.len() > 2_200 {
+                let head: String = raw.chars().take(1_000).collect();
+                let tail_skip = raw.chars().count().saturating_sub(1_000);
+                let tail: String = raw.chars().skip(tail_skip).collect();
+                obj.insert(
+                    "content".to_string(),
+                    Value::String(format!("{head}\n[... clipped for context fit ...]\n{tail}")),
+                );
+            } else if level >= 2 && raw.len() > 160 {
+                obj.insert(
+                    "content".to_string(),
+                    Value::String("[tool output omitted to fit context window]".to_string()),
+                );
+            }
+        } else if level >= 3
+            && is_assistant
+            && let Some(obj) = msg.as_object_mut()
+            && let Some(raw) = obj.get("content").and_then(Value::as_str)
+            && raw.len() > 400
+        {
+            let head: String = raw.chars().take(300).collect();
+            obj.insert(
+                "content".to_string(),
+                Value::String(format!("{head}… [trimmed for context fit]")),
+            );
+        }
+    }
+    messages
+}
+
 /// Create provider history with the current system prompt and transient fields removed.
 pub fn prepare_history(system: &str, messages: &[Value]) -> Vec<Value> {
     let mut history = Vec::with_capacity(messages.len() + 1);
@@ -144,7 +248,7 @@ pub fn prepare_history(system: &str, messages: &[Value]) -> Vec<Value> {
         }
         message
     }));
-    normalize_history(history)
+    bound_images(normalize_history(history))
 }
 
 /// Select a complete history prefix to summarize, keeping the initial user request if small.
@@ -437,6 +541,18 @@ pub fn compact_history(
                 changed = true;
             }
         }
+    }
+
+    // Hysteresis: when normal compaction triggers at `context_chars`, compact past the
+    // high-water mark down toward 70% (`low_water`) so the next several turns do not
+    // re-mutate older history and bust the provider's prompt cache on every round.
+    let low_water = (context_chars * 7) / 10;
+    if !force && changed && history_size_chars(&messages) > low_water {
+        let aggressive = compact_history(messages, true, context_chars);
+        return CompactOutcome {
+            changed: true,
+            messages: aggressive.messages,
+        };
     }
 
     CompactOutcome { changed, messages }
