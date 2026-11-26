@@ -34,9 +34,22 @@ pub fn environment_text(
         ),
         None => "No workspace folder is open, so relative workspace paths and project shell work need a folder (ask the user to choose one with New Folder if needed); read and view_image still work on attached files and explicit absolute paths.".to_string(),
     };
-    format!(
-        "Environment: {os_name} ({release}), shell {shell_name}, date {date}.\n{workspace_line}\n{see_prompt}"
-    )
+    let os_part = if release.is_empty() {
+        os_name.to_string()
+    } else {
+        format!("{os_name} ({release})")
+    };
+    let date_part = if date.is_empty() {
+        String::new()
+    } else {
+        format!(", date {date}")
+    };
+    let mut out = format!("Environment: {os_part}, shell {shell_name}{date_part}.\n{workspace_line}");
+    if !see_prompt.is_empty() {
+        out.push('\n');
+        out.push_str(see_prompt);
+    }
+    out
 }
 
 /// Fit an oversized tool output string within `MAX_RESULT` UTF-16 code units, spilling full text to `spill_file`.
@@ -285,4 +298,175 @@ fn normalize_single_question(idx: usize, raw: Value) -> Option<Value> {
         "multi": q.get("multi").and_then(Value::as_bool) == Some(true),
         "allowCustom": q.get("allow_custom").and_then(Value::as_bool) != Some(false),
     }))
+}
+
+/// Evaluate a `goal_update` tool call (`harness/index.cjs`).
+#[must_use]
+pub fn eval_goal_update(agent: &str, args: &Value) -> Value {
+    if agent != "main" {
+        return json!({ "error": "Only the main agent reports on the goal." });
+    }
+    let status = if args.get("status").and_then(Value::as_str) == Some("blocked") {
+        "blocked"
+    } else {
+        "complete"
+    };
+    let summary = clip_chars(
+        args.get("summary").and_then(Value::as_str).unwrap_or(""),
+        600,
+    );
+    let reply = if status == "blocked" {
+        "Goal marked blocked."
+    } else {
+        "Goal marked complete."
+    };
+    json!({ "status": status, "summary": summary, "reply": reply })
+}
+
+/// Return `[SKILL_GET, SKILL_SAVE]` tool schemas (`app/harness/skill-tools.cjs`).
+#[must_use]
+pub fn skill_tool_defs() -> Value {
+    let get = json!({
+        "name": "skill_get",
+        "description": "Find a skill by words (query), list all (no arguments) or read one by id. Search before you start something that has a method; check before creating to avoid duplicates; read skill-creator first.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "description": "Skill id to read in full." },
+                "query": { "type": "string", "description": "Words for what you need, e.g. \"slide layout contrast\"; returns the best matches." }
+            },
+            "required": [],
+            "additionalProperties": false
+        }
+    });
+    let save = json!({
+        "name": "skill_save",
+        "description": "Save a custom skill for all agents (only when user asks; see skill-creator). Keep body short since every using agent loads it. Needs replace: true to overwrite.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "description": "Lowercase kebab-case (<=40 chars), e.g. \"release-notes\"." },
+                "title": { "type": "string", "description": "Short title (<=60 chars)." },
+                "use": { "type": "string", "description": "One sentence (<=220 chars): trigger and scope (used to select skills)." },
+                "body": { "type": "string", "description": "Short imperative rules, numbers, checks, traps (15-40 lines, <4000 chars; max 8000)." },
+                "sources": { "type": "string", "description": "Optional origin/licence." },
+                "replace": { "type": "boolean", "description": "true to overwrite existing id (read first)." }
+            },
+            "required": ["id", "title", "use", "body"],
+            "additionalProperties": false
+        }
+    });
+    json!({ "defs": [get.clone(), save], "readDefs": [get] })
+}
+
+/// Format a `skill_save` success result into the agent-facing payload (`skill-tools.cjs`).
+#[must_use]
+pub fn format_skill_save(r: &Value) -> Value {
+    let id = r.get("id").and_then(Value::as_str).unwrap_or("");
+    let chars = r.get("chars").and_then(Value::as_u64).unwrap_or(0);
+    let shadows = r.get("shadows").and_then(Value::as_bool) == Some(true);
+    let mut note = String::new();
+    if shadows {
+        note.push_str("It takes the place of the built-in skill of that id for every agent; deleting the file brings the built-in one back. ");
+    }
+    let _ = write!(
+        note,
+        "It is in the library now: the lead sees it in its skill list, a manager gets it with skills: [\"{id}\"], any agent reads it with skill_get."
+    );
+    if chars > 4000 {
+        note.push_str(" It is long: every agent that uses it pays for every line, so cut what would be done anyway.");
+    }
+    json!({
+        "saved": true,
+        "id": id,
+        "replaced": r.get("replaced").cloned().unwrap_or(Value::Bool(false)),
+        "chars": chars,
+        "file": r.get("file").cloned().unwrap_or(Value::Null),
+        "note": note,
+    })
+}
+
+/// Format a `design_list` / `design_use` / `design_save` response (`design-tools.cjs`).
+#[must_use]
+pub fn format_design_tool_reply(kind: &str, data: &Value) -> Value {
+    const TEMPLATE_NOTE: &str = "Build the deck from template.html: keep its fonts, :root colours, grid, slide classes, decorations and navigation script; replace every headline, paragraph, number, name, date and image placeholder with the real content; duplicate a slide to add one, drop slides from the end, update the page numbers. A layout it lacks is designed with the same fonts, colours, decoration and spacing, never taken from another template.";
+    const SYSTEM_NOTE: &str = "Put the tokens in :root and take every colour, size, radius and shadow from them. Start from the Component CSS and markup, and follow the do and don't.";
+    match kind {
+        "list" => {
+            let systems: Vec<Value> = data
+                .get("systems")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .map(|d| json!({ "name": d["name"], "family": d["family"], "description": d["description"], "use": d["use"] }))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let templates: Vec<Value> = data
+                .get("templates")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .map(|d| json!({ "name": d["name"], "description": d["description"], "scheme": d["scheme"], "density": d["density"], "slides": d["slides"] }))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let custom: Vec<Value> = data
+                .get("custom")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .map(|d| json!({ "name": d["name"], "style": d["style"], "description": d["description"] }))
+                        .collect()
+                })
+                .unwrap_or_default();
+            json!({ "systems": systems, "templates": templates, "custom": custom })
+        }
+        "use" => {
+            let group = data.get("group").and_then(Value::as_str).unwrap_or("");
+            let dir = data.get("dir").and_then(Value::as_str).unwrap_or("");
+            let base = match group {
+                "template" => TEMPLATE_NOTE,
+                "system" => SYSTEM_NOTE,
+                _ => "Follow the style guide in it.",
+            };
+            json!({
+                "copied": true,
+                "name": data["name"],
+                "group": group,
+                "dir": dir,
+                "files": data["files"],
+                "read": format!("{dir}/DESIGN.md"),
+                "note": format!("{base} Tell the builders to read {dir}/DESIGN.md first."),
+            })
+        }
+        "save" => {
+            let name = data
+                .get("design")
+                .and_then(|d| d.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            json!({
+                "saved": true,
+                "name": name,
+                "replaced": data.get("replaced").and_then(Value::as_bool) == Some(true),
+                "note": format!("It is under Custom designs now; the user picks it with /design {name}. The preview is the sample page you wrote."),
+            })
+        }
+        _ => Value::Null,
+    }
+}
+
+#[cfg(test)]
+mod runtime_extra_tests {
+    use super::*;
+
+    #[test]
+    fn goal_update_only_allows_main() {
+        let denied = eval_goal_update("worker-1", &json!({ "status": "complete" }));
+        assert!(denied.get("error").is_some());
+        let ok = eval_goal_update("main", &json!({ "status": "blocked", "summary": "need key" }));
+        assert_eq!(ok["status"], "blocked");
+        assert_eq!(ok["reply"], "Goal marked blocked.");
+    }
 }

@@ -1,16 +1,16 @@
 //! Request routing and stateful backend context for Zenith's Rust engine.
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use zenith_codex::{
     catalog as codex_catalog, chat as codex_chat, clis as codex_clis, engine as codex_engine,
     history::{
         checkpoint_cut, compact_history, history_size_chars, history_text, normalize_history,
-        transcript_text,
+        prepare_checkpoint, prepare_history, transcript_text,
     },
     patch::{Hunk, apply_hunks, normalize_unicode_punctuation, parse_patch, patch_targets},
     retry::{compute_retry_wait_ms, parse_retry_after_ms},
@@ -92,8 +92,7 @@ use zenith_tools::{
 use zenith_vcs::{
     agents_md::{folders_below, nested_notes, note_of, project_notes},
     changes::{
-        DiffOp, FileStamp, compute_turn_changes, count_ops, diff_ops, lines_of, scan_dir,
-        unified_diff,
+        BeforeFile, DiffOp, TurnTracker, count_ops, diff_ops, lines_of, scan_dir, unified_diff,
     },
     git::{GitFileEntry, commit, diff, init, status, suggest_message},
     workspace_map::{project_brief, workspace_map},
@@ -148,12 +147,25 @@ pub struct BackendState {
     shell: ShellManager,
     news: Mutex<knowledge_news::NewsEngine>,
     swarm_orch: Mutex<zenith_swarm::orchestrator::SwarmEngine>,
+    wire_streams: Mutex<BTreeMap<u64, swarm_wires::WireStream>>,
+    cli_outputs: Mutex<BTreeMap<u64, codex_engine::CliOutput>>,
+    mcp_stdio: tools_mcp::stdio::StdioServers,
+    changes: Mutex<BTreeMap<u64, Arc<Mutex<TurnTracker>>>>,
+    cli_probes: codex_clis::probe::Probes,
+    browser_sessions: Mutex<BTreeMap<u64, tools_browser::BrowserSession>>,
+    vision_state: Mutex<core_vision::VisionState>,
 }
 
 impl BackendState {
     /// Cleanly terminate all child processes managed by this backend.
     pub async fn shutdown(&self) {
+        self.close_sessions().await;
         self.shell.kill_all().await;
+    }
+
+    pub async fn close_sessions(&self) {
+        self.cli_probes.shutdown();
+        self.mcp_stdio.shutdown().await;
     }
 
     /// Execute one RPC operation cleanly and return JSON result or structured error.
@@ -173,16 +185,218 @@ impl BackendState {
                     "text": redact_secrets(text),
                 }))
             }
+            "codex.clis.probe" => {
+                let probe = serde_json::from_value(p)?;
+                Ok(self.cli_probes.call(probe).await.unwrap_or(Value::Null))
+            }
+            _ if op.starts_with("core.vision.state.") => self.dispatch_vision_state(op, &p),
             _ if op.starts_with("core.") => dispatch_core(op, &p),
             _ if op.starts_with("codex.") => self.dispatch_codex(op, &p),
+            _ if op.starts_with("vcs.changes.track.") => self.dispatch_change_tracker(op, &p).await,
             _ if op.starts_with("vcs.") => dispatch_vcs(op, &p),
             _ if op.starts_with("studios.") => dispatch_studios(op, &p),
             _ if op.starts_with("swarm.") => self.dispatch_swarm(op, &p),
             _ if op.starts_with("harness.") => dispatch_harness(op, &p),
+            _ if op.starts_with("plugins.acquire.") => dispatch_plugin_acquisition(op, p).await,
             _ if op.starts_with("plugins.") => dispatch_plugins(op, &p),
             _ if op.starts_with("knowledge.") => self.dispatch_knowledge(op, &p),
+            _ if op.starts_with("tools.mcp.stdio.") => self.dispatch_mcp_stdio(op, p).await,
             _ if op.starts_with("tools.") => self.dispatch_tools(op, &p).await,
             _ => bail!("Unknown RPC operation: {op}"),
+        }
+    }
+
+    fn dispatch_vision_state(&self, op: &str, p: &Value) -> Result<Value> {
+        let mut st = self
+            .vision_state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Vision state mutex poisoned"))?;
+        match op {
+            "core.vision.state.declare" => {
+                let list = p.get("list").and_then(Value::as_array).cloned().unwrap_or_default();
+                st.declare_providers(&list);
+                Ok(json!(true))
+            }
+            "core.vision.state.can_see" => {
+                let model = p.get("model").filter(|v| !v.is_null());
+                Ok(json!(st.can_see_model(model)))
+            }
+            "core.vision.state.learn" => {
+                let model = p.get("model").filter(|v| !v.is_null());
+                let sees = p.get("sees").and_then(Value::as_bool).unwrap_or(false);
+                st.learn(model, sees);
+                Ok(json!(true))
+            }
+            "core.vision.state.learned_for" => {
+                let model = p.get("model").filter(|v| !v.is_null());
+                Ok(st.learned_for(model).map_or(Value::Null, Value::Bool))
+            }
+            "core.vision.state.push" => {
+                let caller = opt_str(p, "caller").unwrap_or("");
+                let img = p.get("img").cloned().unwrap_or(Value::Null);
+                st.push_queue(caller, img);
+                Ok(json!(true))
+            }
+            "core.vision.state.take" => {
+                let caller = opt_str(p, "caller").unwrap_or("");
+                Ok(Value::Array(st.take_queue(caller)))
+            }
+            "core.vision.state.forget" => {
+                let caller = opt_str(p, "caller").unwrap_or("");
+                st.forget_queue(caller);
+                Ok(json!(true))
+            }
+            "core.vision.state.cache_get" => {
+                let key = opt_str(p, "key").unwrap_or("");
+                Ok(st.cache_get(key).map_or(Value::Null, Value::String))
+            }
+            "core.vision.state.cache_set" => {
+                let key = opt_str(p, "key").unwrap_or("").to_string();
+                let text = opt_str(p, "text").unwrap_or("").to_string();
+                st.cache_set(key, text);
+                Ok(json!(true))
+            }
+            "core.vision.state.plan_describers" => {
+                let models = p.get("models").and_then(Value::as_array).cloned().unwrap_or_default();
+                let limited = opt_str_vec(p, "limited");
+                Ok(st.plan_describers_state(&models, &limited))
+            }
+            _ => bail!("Unknown core.vision.state RPC operation: {op}"),
+        }
+    }
+
+    async fn dispatch_change_tracker(&self, op: &str, p: &Value) -> Result<Value> {
+        if op == "vcs.changes.track.read" {
+            let path = PathBuf::from(req_str(p, "path")?);
+            return Ok(json!(
+                tokio::task::spawn_blocking(move || BeforeFile::read(&path)).await?
+            ));
+        }
+        let id = p
+            .get("id")
+            .and_then(Value::as_u64)
+            .context("Missing change tracker id")?;
+        let tracker = {
+            let mut trackers = self
+                .changes
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Change trackers unavailable"))?;
+            match op {
+                "vcs.changes.track.open" => {
+                    let root = opt_str(p, "root")
+                        .filter(|s| !s.is_empty())
+                        .map(PathBuf::from);
+                    if trackers.contains_key(&id) {
+                        bail!("Change tracker already exists");
+                    }
+                    trackers.insert(id, Arc::new(Mutex::new(TurnTracker::new(root))));
+                    return Ok(Value::Null);
+                }
+                "vcs.changes.track.drop" => {
+                    trackers.remove(&id);
+                    return Ok(Value::Null);
+                }
+                "vcs.changes.track.finish" => trackers.remove(&id),
+                _ => trackers.get(&id).cloned(),
+            }
+            .context("Change tracker unavailable")?
+        };
+        match op {
+            "vcs.changes.track.baseline" => {
+                let root = tracker
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Change tracker unavailable"))?
+                    .root()
+                    .map(Path::to_path_buf);
+                let files = tokio::task::spawn_blocking(move || {
+                    root.as_deref().and_then(|root| scan_dir(root, 10_000))
+                })
+                .await?;
+                tracker
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Change tracker unavailable"))?
+                    .set_baseline(files);
+                Ok(Value::Null)
+            }
+            "vcs.changes.track.record" => {
+                let path = PathBuf::from(req_str(p, "path")?);
+                let before = p
+                    .get("before")
+                    .cloned()
+                    .map(serde_json::from_value)
+                    .transpose()?;
+                tokio::task::spawn_blocking(move || -> Result<()> {
+                    tracker
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("Change tracker unavailable"))?
+                        .record(path, before);
+                    Ok(())
+                })
+                .await??;
+                Ok(Value::Null)
+            }
+            "vcs.changes.track.finish" => {
+                tokio::task::spawn_blocking(move || {
+                    let summary = tracker
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("Change tracker unavailable"))?
+                        .finish();
+                    Ok(json!(summary))
+                })
+                .await?
+            }
+            _ => bail!("Unknown change tracking operation: {op}"),
+        }
+    }
+
+    async fn dispatch_mcp_stdio(&self, op: &str, params: Value) -> Result<Value> {
+        if op == "tools.mcp.stdio.start" {
+            let options: tools_mcp::stdio::LaunchOptions = serde_json::from_value(params)?;
+            return Ok(json!(self.mcp_stdio.start(&options).map_err(anyhow::Error::msg)?));
+        }
+        let id = params["id"].as_u64().context("Missing MCP connection ID")?;
+        match op {
+            "tools.mcp.stdio.request" => self.mcp_stdio.request(
+                id, req_str(&params, "method")?, &params["params"],
+                params["timeoutMs"].as_u64().unwrap_or(60_000),
+            ).await.map_err(anyhow::Error::msg),
+            "tools.mcp.stdio.ready" => {
+                self.mcp_stdio.notify_ready(id).await.map_err(anyhow::Error::msg)?;
+                Ok(Value::Null)
+            }
+            "tools.mcp.stdio.stop" => {
+                self.mcp_stdio.stop(id);
+                Ok(Value::Null)
+            }
+            _ => bail!("Unknown MCP stdio operation: {op}"),
+        }
+    }
+
+    fn dispatch_cli_output(&self, op: &str, p: &Value) -> Result<Value> {
+        let id = p["id"].as_u64().context("Missing CLI output ID")?;
+        let mut outputs = self.cli_outputs.lock()
+            .map_err(|_| anyhow::anyhow!("CLI output lock poisoned"))?;
+        match op {
+            "codex.engine.cli_output.start" => {
+                if outputs.len() >= 256 || outputs.contains_key(&id) {
+                    bail!("Too many active CLI outputs or duplicate output ID");
+                }
+                let config = serde_json::from_value::<codex_engine::CliOutputConfig>(p["config"].clone())?;
+                outputs.insert(id, codex_engine::CliOutput::new(config));
+                Ok(Value::Null)
+            }
+            "codex.engine.cli_output.push" => {
+                let stream = outputs.get_mut(&id).context("CLI output is closed")?;
+                Ok(serde_json::to_value(stream.push(
+                    req_str(p, "chunk")?,
+                    p["eof"].as_bool().unwrap_or_default(),
+                ))?)
+            }
+            "codex.engine.cli_output.finish" => {
+                let output = outputs.remove(&id).context("CLI output is closed")?;
+                Ok(output.finish(p))
+            }
+            _ => bail!("Unknown CLI output operation: {op}"),
         }
     }
 
@@ -410,11 +624,39 @@ impl BackendState {
                     &list, self_model, &loads, notes, &limited
                 )))
             }
+            "codex.catalog.filter_enabled" => {
+                let api = p.get("api").and_then(Value::as_array).cloned().unwrap_or_default();
+                let subs = p.get("subs").and_then(Value::as_array).cloned().unwrap_or_default();
+                let off = opt_str_vec(p, "off");
+                Ok(codex_catalog::filter_enabled(&api, &subs, &off))
+            }
+            "codex.catalog.find_efforts" => {
+                let api = p.get("api").and_then(Value::as_array).cloned().unwrap_or_default();
+                let subs = p.get("subs").and_then(Value::as_array).cloned().unwrap_or_default();
+                let provider = opt_str(p, "provider").unwrap_or("");
+                let id = opt_str(p, "id").unwrap_or("");
+                Ok(codex_catalog::find_efforts(&api, &subs, provider, id))
+            }
             "codex.engine.retry_schedule" => {
                 let count = p.get("count").and_then(Value::as_i64).unwrap_or(0);
                 let wait_mode = opt_str(p, "waitMode").unwrap_or("normal");
                 Ok(json!(codex_engine::retry_schedule(count, wait_mode)))
             }
+            "codex.engine.prepare_tool_round" => Ok(codex_engine::prepare_tool_round(
+                &p["response"],
+                p["round"].as_u64().unwrap_or_default(),
+            )),
+            "codex.engine.function_schemas" => Ok(json!(codex_engine::function_schemas(
+                p["definitions"].as_array().map_or(&[], Vec::as_slice),
+            ))),
+            "codex.history.prepare" => Ok(json!(prepare_history(
+                opt_str(p, "system").unwrap_or_default(),
+                p["messages"].as_array().map_or(&[], Vec::as_slice),
+            ))),
+            "codex.history.prepare_checkpoint" => Ok(json!(prepare_checkpoint(
+                p["messages"].as_array().map_or(&[], Vec::as_slice),
+                p["tail"].as_u64().and_then(|value| usize::try_from(value).ok()).unwrap_or_default(),
+            ))),
             "codex.engine.effort_ladder" => {
                 let effort = p.get("effort").and_then(Value::as_str);
                 Ok(json!(codex_engine::effort_ladder(effort)))
@@ -440,6 +682,11 @@ impl BackendState {
             ))),
             "codex.engine.build_codex_spec" => Ok(codex_engine::build_codex_spec(p)),
             "codex.engine.build_claude_spec" => Ok(codex_engine::build_claude_spec(p)),
+            "codex.engine.build_agy_spec" => Ok(codex_engine::build_agy_spec(p)),
+            "codex.engine.estimate_usage" => Ok(codex_engine::estimate_usage(p)),
+            "codex.engine.prepare_turn_cli" => Ok(codex_engine::prepare_turn_cli(p)),
+            "codex.engine.format_bridge_call" => Ok(codex_engine::format_bridge_call(p)),
+            "codex.engine.format_looked_at" => Ok(json!(codex_engine::format_looked_at(p))),
             "codex.engine.sweep_stale" => {
                 let dir = Path::new(req_str(p, "dir")?);
                 let max_age_secs = p.get("maxAgeSecs").and_then(Value::as_u64).unwrap_or(86_400);
@@ -477,48 +724,13 @@ impl BackendState {
             "codex.engine.agy_parse_line" => Ok(codex_engine::agy_parse_line(
                 opt_str(p, "line").unwrap_or(""),
             )),
-            "codex.clis.known_paths" => Ok(json!(codex_clis::known_paths(
-                opt_str(p, "id").unwrap_or(""),
-                p.get("isWindows").and_then(Value::as_bool).unwrap_or(false),
-                opt_str(p, "home").unwrap_or(""),
-                opt_str(p, "appData").unwrap_or(""),
-                opt_str(p, "localAppData").unwrap_or(""),
-            ))),
-            "codex.clis.parse_version" => Ok(codex_clis::parse_version(
-                opt_str(p, "text").unwrap_or(""),
-            )
-            .map_or(Value::Null, |v| json!(v))),
-            "codex.clis.parse_which" => Ok(json!(codex_clis::parse_which_output(
-                opt_str(p, "stdout").unwrap_or(""),
-                p.get("isWindows").and_then(Value::as_bool).unwrap_or(false),
-            ))),
-            "codex.clis.parse_logged_in" => Ok(json!(codex_clis::parse_logged_in(
-                opt_str(p, "id").unwrap_or(""),
-                p.get("code")
-                    .and_then(Value::as_i64)
-                    .and_then(|n| i32::try_from(n).ok())
-                    .unwrap_or(-1),
-                opt_str(p, "stdout").unwrap_or(""),
-            ))),
+            "codex.engine.agy_filter_text" => Ok(codex_engine::filter_agy_text(p)),
+            _ if op.starts_with("codex.engine.cli_output.") => self.dispatch_cli_output(op, p),
             "codex.clis.claude_models" => Ok(Value::Array(codex_clis::claude_models())),
-            "codex.clis.parse_codex_models" => Ok(Value::Array(codex_clis::parse_codex_models(
-                opt_str(p, "stdout").unwrap_or(""),
-            ))),
             "codex.clis.list" => Ok(Value::Array(codex_clis::build_cli_list(
                 p.get("stored").unwrap_or(&Value::Null),
                 p.get("fileOk").unwrap_or(&Value::Null),
                 p.get("live").unwrap_or(&Value::Null),
-            ))),
-            "codex.clis.build_spawn_cmd" => Ok(codex_clis::build_spawn_cmd(
-                opt_str(p, "bin").unwrap_or(""),
-                &opt_str_vec(p, "args"),
-                p.get("isWindows").and_then(Value::as_bool).unwrap_or(false),
-                opt_str(p, "comspec").unwrap_or(""),
-            )),
-            "codex.clis.filter_candidates" => Ok(json!(codex_clis::filter_candidates(
-                &opt_str_vec(p, "known"),
-                &opt_str_vec(p, "onPath"),
-                opt_str(p, "tmpDir").unwrap_or(""),
             ))),
             "codex.chat.clean_messages" => {
                 let list = p
@@ -549,6 +761,14 @@ impl BackendState {
             }
             "codex.chat.prep_send" => Ok(codex_chat::prep_send(p)),
             "codex.chat.follow_up_nudges" => Ok(codex_chat::follow_up_nudges(p).unwrap_or(Value::Null)),
+            "codex.chat.assemble_send_input" => Ok(codex_chat::assemble_send_input(p)),
+            "codex.chat.build_resume_input" => Ok(json!(codex_chat::build_resume_input(p))),
+            "codex.chat.assemble_team_news" => Ok(codex_chat::assemble_team_news(p)),
+            "codex.chat.format_approval" => Ok(codex_chat::format_approval(p)),
+            "codex.chat.format_broken_reason" => Ok(json!(codex_chat::format_broken_reason(
+                p.get("stopped").and_then(Value::as_bool).unwrap_or(false),
+                opt_str(p, "message").unwrap_or(""),
+            ))),
             _ => bail!("Unknown codex RPC operation: {op}"),
         }
     }
@@ -1056,6 +1276,12 @@ impl BackendState {
                 Ok(serde_json::to_value(kb_library::load_studio_skills(
                     studio, &fallbacks, builtin, ext, &extra,
                 ))?)
+            }
+            "knowledge.library.search_studio_skills" => {
+                let skills = p.get("skills").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+                let query = opt_str(p, "query").unwrap_or("");
+                let limit = opt_usize(p, "limit").unwrap_or(10);
+                Ok(Value::Array(kb_library::search_studio_skills(skills, query, limit)))
             }
             "knowledge.tasks.parse_item" => {
                 let line = opt_str(p, "line").unwrap_or("");
@@ -1637,7 +1863,25 @@ impl BackendState {
                 let raw = opt_str(p, "raw").unwrap_or("");
                 Ok(compact_github_json(url, raw).map_or(Value::Null, Value::String))
             }
+            "tools.web.format_search" => Ok(zenith_tools::web_tools::format_search_results(
+                opt_str(p, "query").unwrap_or(""),
+                p.get("hits").and_then(Value::as_array).map_or(&[][..], Vec::as_slice),
+                opt_usize(p, "limit").unwrap_or(8),
+            )),
+            "tools.web.format_image" => Ok(zenith_tools::web_tools::format_image_results(
+                opt_str(p, "query").unwrap_or(""),
+                p.get("items").and_then(Value::as_array).map_or(&[][..], Vec::as_slice),
+            )),
+            "tools.web.format_fetch_page" => Ok(zenith_tools::web_tools::format_fetch_page(
+                opt_str(p, "reqUrl").unwrap_or(""),
+                opt_str(p, "finalUrl").unwrap_or(""),
+                opt_str(p, "contentType").unwrap_or(""),
+                opt_str(p, "raw").unwrap_or(""),
+                opt_usize(p, "maxChars").unwrap_or(12_000),
+                opt_usize(p, "offset").unwrap_or(0),
+            )),
             "tools.view.facts_script" => Ok(json!(tools_view_audit::FACTS_SCRIPT)),
+            "tools.view.prep_audit" => Ok(tools_view_audit::prep_audit(p)),
             "tools.view.picture_stats" => {
                 let bitmap_b64 = req_str(p, "bitmapBase64")?;
                 let w = opt_usize(p, "w").unwrap_or(0);
@@ -1685,6 +1929,24 @@ impl BackendState {
                 &opt_str_vec(p, "logs"),
                 p.get("loaded").and_then(Value::as_bool).unwrap_or(false),
             ))),
+            "tools.view.clamp_viewport" => Ok(tools_view_audit::clamp_viewport(p)),
+            "tools.view.resolve_inline" => Ok(tools_view_audit::resolve_inline_check(
+                opt_str(p, "root").unwrap_or(""),
+                usize::try_from(p.get("htmlLen").and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0),
+                opt_str(p, "base").unwrap_or(""),
+                p.get("pid").and_then(Value::as_u64).unwrap_or(0),
+                p.get("seq").and_then(Value::as_u64).unwrap_or(0),
+            )),
+            "tools.view.resolve_target" => Ok(tools_view_audit::resolve_target_check(
+                opt_str(p, "root").unwrap_or(""),
+                opt_str(p, "raw").unwrap_or(""),
+            )),
+            "tools.view.format_console" => Ok(tools_view_audit::format_console_event(
+                p.get("level").unwrap_or(&Value::Null),
+                opt_str(p, "message").unwrap_or(""),
+                opt_str(p, "sourceId").unwrap_or(""),
+                p.get("line").and_then(Value::as_u64).unwrap_or(0),
+            )),
             "tools.browser.scripts" => Ok(json!({
                 "findByIdx": tools_browser::FIND_BY_IDX_HELPER,
                 "snapshot": tools_browser::SNAPSHOT_SCRIPT,
@@ -1754,11 +2016,30 @@ impl BackendState {
                 opt_str(p, "theme").unwrap_or("dark")
             ))),
             "tools.browser.clamp_bounds" => Ok(tools_browser::clamp_bounds(p)),
+            "tools.browser.state" => Ok(tools_browser::browser_state(p)),
+            "tools.browser.snapshot_payload" => Ok(tools_browser::snapshot_payload(
+                p,
+                opt_usize(p, "offset").unwrap_or(0),
+                opt_usize(p, "maxChars").unwrap_or(6000),
+            )),
             "tools.browser.slice_snapshot_text" => Ok(tools_browser::slice_snapshot_text(
                 opt_str(p, "text").unwrap_or(""),
                 opt_usize(p, "offset").unwrap_or(0),
                 opt_usize(p, "maxChars").unwrap_or(6000),
             )),
+            _ if op.starts_with("tools.browser.session.") => {
+                let sid = p.get("sid").and_then(Value::as_u64).unwrap_or(0);
+                let mut map = self
+                    .browser_sessions
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("browser_sessions lock poisoned"))?;
+                if op == "tools.browser.session.drop" {
+                    map.remove(&sid);
+                    return Ok(json!({ "ok": true }));
+                }
+                let sess = map.entry(sid).or_default();
+                sess.dispatch(op, p).map_err(anyhow::Error::msg)
+            }
             "tools.mcp.build_http_headers" => Ok(tools_mcp::build_http_headers(
                 p.get("base").unwrap_or(&Value::Null),
                 opt_str(p, "protocolVersion").unwrap_or(""),
@@ -1774,6 +2055,10 @@ impl BackendState {
                 p.get("id").unwrap_or(&Value::Null),
                 opt_str(p, "method").unwrap_or(""),
             )),
+            "tools.mcp.normalize_page" => tools_mcp::normalize_page(
+                req_str(p, "method")?,
+                &p["page"],
+            ).context("Unknown MCP list method"),
             "tools.mcp.check_stream_endpoint" => Ok(tools_mcp::check_stream_endpoint(
                 opt_str(p, "data").unwrap_or(""),
                 opt_str(p, "baseUrl").unwrap_or(""),
@@ -1787,6 +2072,9 @@ impl BackendState {
                 opt_str(p, "comspec").unwrap_or(""),
             )
             .map_err(|e| anyhow::anyhow!("{e}")),
+            "tools.mcp.resolve_runner" => {
+                tools_mcp::resolve_mcp_runner(p).map_err(|e| anyhow::anyhow!("{e}"))
+            }
             "tools.mcp.normalize_tools" => {
                 let batch = p.get("batch").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
                 Ok(Value::Array(tools_mcp::normalize_tools(batch)))
@@ -1812,6 +2100,13 @@ impl BackendState {
                 let data = opt_str_vec(p, "data");
                 Ok(tools_mcp::parse_sse_lines(buf, name, &data))
             }
+            "tools.mcp.normalize_init" => Ok(tools_mcp::normalize_init_result(
+                p.get("res").unwrap_or(&Value::Null),
+                opt_str(p, "protocolVersion").unwrap_or("2025-06-18"),
+            )),
+            "tools.mcp.classify_jsonrpc" => Ok(tools_mcp::classify_jsonrpc_message(
+                p.get("msg").unwrap_or(&Value::Null),
+            )),
             _ if op.starts_with("tools.oauth.") || op.starts_with("tools.portions.") => {
                 dispatch_tools_oauth_and_portions(op, p)
             }
@@ -1959,6 +2254,28 @@ fn dispatch_core(op: &str, p: &Value) -> Result<Value> {
             u32::try_from(p.get("maxDataChars").and_then(Value::as_u64).unwrap_or(5_000_000)).unwrap_or(5_000_000),
         ))),
         "core.vision.prompt_constants" => Ok(core_vision::vision_prompt_constants()),
+        "core.vision.parse_url" => Ok(core_vision::parse_data_url(
+            opt_str(p, "url").unwrap_or(""),
+        )),
+        "core.vision.described" => Ok(json!(core_vision::described_text(
+            opt_str(p, "names").unwrap_or(""),
+            opt_str(p, "body").unwrap_or(""),
+        ))),
+        "core.vision.undescribed" => Ok(json!(core_vision::undescribed_text(
+            opt_str(p, "names").unwrap_or(""),
+            opt_str(p, "why").unwrap_or(""),
+        ))),
+        "core.vision.picture_key" => Ok(json!(core_vision::picture_key(
+            opt_str(p, "data").unwrap_or(""),
+            opt_str(p, "q").unwrap_or(""),
+        ))),
+        "core.vision.format_results" => {
+            let got = p.get("got").and_then(Value::as_array).cloned().unwrap_or_default();
+            Ok(core_vision::format_describe_results(&got).map_or(Value::Null, Value::String))
+        }
+        "core.vision.find_nearest" => Ok(core_vision::find_nearest_image(
+            opt_str(p, "abs").unwrap_or(""),
+        )),
         "core.providers.catalog" => Ok(Value::Array(core_providers::catalog())),
         "core.providers.takes_pictures" => {
             let model = p.get("model").cloned().unwrap_or(Value::Null);
@@ -2002,6 +2319,20 @@ fn dispatch_core(op: &str, p: &Value) -> Result<Value> {
                 .cloned()
                 .unwrap_or_default();
             Ok(core_updater::pick_release(&list).unwrap_or(Value::Null))
+        }
+        "core.updater.clean_dir" => Ok(json!(core_updater::clean_update_dir(Path::new(
+            opt_str(p, "dir").unwrap_or(""),
+        )))),
+        "core.updater.verify_installer" => {
+            core_updater::verify_installer(
+                Path::new(opt_str(p, "part").unwrap_or("")),
+                Path::new(opt_str(p, "dest").unwrap_or("")),
+                p.get("expectedSize").and_then(Value::as_u64).unwrap_or(0),
+                opt_str(p, "expectedSha256").unwrap_or(""),
+                opt_str(p, "actualSha256").unwrap_or(""),
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            Ok(json!({ "ok": true }))
         }
         "core.meta.mime" => Ok(json!(core_meta::mime_for_ext(opt_str(p, "ext").unwrap_or("")))),
         "core.meta.extensions_readme" => Ok(json!(core_meta::EXTENSIONS_README)),
@@ -2054,6 +2385,44 @@ fn dispatch_core(op: &str, p: &Value) -> Result<Value> {
             let home = Path::new(req_str(p, "home")?);
             Ok(core_meta::parse_zenith_url(url, ws, home))
         }
+        "core.meta.read_markdown" => Ok(core_meta::read_markdown_file(Path::new(
+            opt_str(p, "abs").unwrap_or(""),
+        ))),
+        "core.meta.md_window_bounds" => Ok(core_meta::md_window_bounds(
+            p.get("area").unwrap_or(&Value::Null),
+            opt_usize(p, "count").unwrap_or(0),
+        )),
+        "core.meta.settings_window_bounds" => Ok(core_meta::settings_window_bounds(
+            p.get("parent"),
+            p.get("width").and_then(Value::as_i64).unwrap_or(692),
+            p.get("height").and_then(Value::as_i64).unwrap_or(600),
+        )),
+        "core.meta.sanitize_save_filename" => Ok(json!(core_meta::sanitize_save_filename(
+            opt_str(p, "name").unwrap_or(""),
+        ))),
+        "core.meta.classify_open_target" => Ok(json!(core_meta::classify_open_target(
+            opt_str(p, "path").unwrap_or(""),
+        ))),
+        "core.meta.project_plugin_state" => Ok(core_meta::project_plugin_state(
+            p.get("records")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice),
+            p.get("uiErrors").unwrap_or(&Value::Null),
+        )),
+        "core.meta.studio_file_op" => Ok(core_meta::studio_file_op(
+            opt_str(p, "op").unwrap_or(""),
+            Path::new(opt_str(p, "root").unwrap_or("")),
+            opt_str(p, "rel").unwrap_or(""),
+            p.get("content").and_then(Value::as_str),
+        )),
+        "core.meta.tray_automation_label" => Ok(json!(core_meta::tray_automation_label(
+            usize::try_from(p.get("count").and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0),
+        ))),
+        "core.meta.automation_notification" => Ok(core_meta::automation_notification(
+            opt_str(p, "name").unwrap_or(""),
+            p.get("ok").and_then(Value::as_bool).unwrap_or(false),
+            opt_str(p, "summary").unwrap_or(""),
+        )),
         "core.attachments.dir" => Ok(json!(
             core_attachments::attach_dir(
                 opt_str(p, "root").filter(|s| !s.is_empty()).map(Path::new),
@@ -2114,45 +2483,6 @@ fn dispatch_vcs(op: &str, p: &Value) -> Result<Value> {
             let context = opt_usize(p, "context").unwrap_or(3);
             let max_lines = opt_usize(p, "maxLines").unwrap_or(160);
             Ok(json!(unified_diff(&ops, context, max_lines)))
-        }
-        "vcs.changes.scan_dir" => {
-            let root = Path::new(req_str(p, "root")?);
-            let timeout_ms = p.get("timeoutMs").and_then(Value::as_u64).unwrap_or(2000);
-            Ok(serde_json::to_value(scan_dir(root, timeout_ms))?)
-        }
-        "vcs.changes.compute_turn" => {
-            let root = opt_str(p, "root").map(Path::new);
-            let before_scan: Option<BTreeMap<String, FileStamp>> = p
-                .get("beforeScan")
-                .filter(|v| !v.is_null())
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()?;
-            let written_raw: BTreeMap<String, Value> = p
-                .get("written")
-                .cloned()
-                .filter(|v| !v.is_null())
-                .map(serde_json::from_value)
-                .transpose()?
-                .unwrap_or_default();
-            let mut written = BTreeMap::new();
-            for (k, entry) in written_raw {
-                let abs = entry
-                    .get("abs")
-                    .and_then(Value::as_str)
-                    .map_or_else(|| PathBuf::from(&k), PathBuf::from);
-                let was = match entry.get("was") {
-                    Some(Value::Null) => Some(None),
-                    Some(Value::String(s)) => Some(Some(s.clone())),
-                    None | Some(_) => None,
-                };
-                written.insert(k, (abs, was));
-            }
-            Ok(serde_json::to_value(compute_turn_changes(
-                root,
-                before_scan.as_ref(),
-                &written,
-            ))?)
         }
         "vcs.workspace_map" => {
             let root = Path::new(req_str(p, "root")?);
@@ -2318,6 +2648,12 @@ fn dispatch_studios(op: &str, p: &Value) -> Result<Value> {
         "studios.brand.build_tokens_json" => {
             let seed = serde_json::from_value(p.get("seed").cloned().unwrap_or_else(|| json!({})))?;
             Ok(json!(build_tokens_json(&seed)))
+        }
+        "studios.brand.generate_system" => {
+            let opts = p.get("opts").unwrap_or(&Value::Null);
+            let fetched = opt_str(p, "fetchedHtml").unwrap_or("");
+            let root = opt_str(p, "root").filter(|s| !s.is_empty()).map(Path::new);
+            Ok(zenith_studios::brand_engine::generate_brand_system(opts, fetched, root))
         }
         "studios.bridge.inject" => {
             let html = opt_str(p, "html").unwrap_or("");
@@ -2771,6 +3107,9 @@ fn dispatch_swarm_stateless(op: &str, p: &Value) -> Result<Value> {
 
 impl BackendState {
     fn dispatch_swarm(&self, op: &str, p: &Value) -> Result<Value> {
+        if op.starts_with("swarm.wires.stream.") {
+            return self.dispatch_wire_stream(op, p);
+        }
         if op.starts_with("swarm.orch.") {
             let mut guard = self
                 .swarm_orch
@@ -2782,9 +3121,36 @@ impl BackendState {
         }
         dispatch_swarm_stateless(op, p)
     }
+
+    fn dispatch_wire_stream(&self, op: &str, p: &Value) -> Result<Value> {
+        let id = p["id"].as_u64().context("Missing provider stream ID")?;
+        let mut streams = self.wire_streams.lock()
+            .map_err(|_| anyhow::anyhow!("Provider stream lock poisoned"))?;
+        match op {
+            "swarm.wires.stream.start" => {
+                if streams.len() >= 256 || streams.contains_key(&id) {
+                    bail!("Too many active provider streams or duplicate stream ID");
+                }
+                let wire = req_str(p, "wireId")?.to_owned();
+                streams.insert(id, swarm_wires::WireStream::new(wire));
+                Ok(Value::Null)
+            }
+            "swarm.wires.stream.push" => {
+                let stream = streams.get_mut(&id).context("Provider stream is closed")?;
+                Ok(serde_json::to_value(stream.push_chunk(req_str(p, "chunk")?))?)
+            }
+            "swarm.wires.stream.finish" => Ok(streams.remove(&id)
+                .context("Provider stream is closed")?.into_response()),
+            "swarm.wires.stream.close" => {
+                streams.remove(&id);
+                Ok(Value::Null)
+            }
+            _ => bail!("Unknown provider stream operation: {op}"),
+        }
+    }
 }
 
-fn dispatch_harness(op: &str, p: &Value) -> Result<Value> {
+fn dispatch_harness_prompts(op: &str, p: &Value) -> Result<Value> {
     match op {
         "harness.prompts.bundle" => Ok(serde_json::to_value(harness_prompts::bundle())?),
         "harness.prompts.standing" => Ok(json!(harness_prompts::standing(
@@ -2820,6 +3186,39 @@ fn dispatch_harness(op: &str, p: &Value) -> Result<Value> {
         "harness.prompts.hook_stop" => Ok(json!(harness_prompts::hook_stop(
             opt_str(p, "reason").unwrap_or("")
         ))),
+        "harness.prompts.brain_text" => Ok(json!(harness_prompts::brain_prompt_text(
+            p.get("hasRoot").and_then(Value::as_bool).unwrap_or(false),
+            p.get("plan").and_then(Value::as_bool).unwrap_or(false),
+            p.get("solo").and_then(Value::as_bool).unwrap_or(false),
+            opt_str(p, "role").unwrap_or(""),
+            opt_str(p, "digest").unwrap_or(""),
+            opt_str(p, "todo").unwrap_or(""),
+            opt_str(p, "skills").unwrap_or(""),
+        ))),
+        "harness.prompts.brain_open" => Ok(json!(harness_prompts::brain_open_prompt(
+            p.get("left")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice),
+        ))),
+        "harness.prompts.talk_open" => Ok(json!(harness_prompts::talk_open_prompt(
+            p.get("list")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice),
+        ))),
+        "harness.prompts.todo_open" => Ok(json!(harness_prompts::todo_open_prompt(
+            p.get("left")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice),
+        ))),
+        _ => bail!("Unknown harness prompt RPC operation: {op}"),
+    }
+}
+
+fn dispatch_harness(op: &str, p: &Value) -> Result<Value> {
+    if op.starts_with("harness.prompts.") {
+        return dispatch_harness_prompts(op, p);
+    }
+    match op {
         "harness.defs.declared_for_role" => {
             let input: DeclaredRoleInput = serde_json::from_value(p.clone())?;
             Ok(serde_json::to_value(declared_for_role(&input))?)
@@ -2832,19 +3231,33 @@ fn dispatch_harness(op: &str, p: &Value) -> Result<Value> {
             let args = p.get("args").cloned().unwrap_or_else(|| json!({}));
             Ok(serde_json::to_value(describe_tool(studio, name, &args))?)
         }
-        "harness.is_looking" => {
+        "harness.is_looking" | "harness.parallel" => {
             let studio = opt_str(p, "studio").unwrap_or("base");
             let name = req_str(p, "name")?;
             let args = p.get("args").cloned().unwrap_or_else(|| json!({}));
             Ok(json!(is_looking_tool(studio, name, &args)))
         }
-        "harness.environment" => Ok(json!(harness_runtime::environment_text(
-            opt_str(p, "platform").unwrap_or("linux"),
-            opt_str(p, "release").unwrap_or(""),
-            opt_str(p, "date").unwrap_or(""),
-            opt_str(p, "root"),
-            opt_str(p, "seePrompt").unwrap_or(""),
-        ))),
+        "harness.environment" => {
+            let platform = opt_str(p, "platform").unwrap_or_else(|| {
+                if p.get("isWindows").and_then(Value::as_bool).unwrap_or(false) {
+                    "win32"
+                } else {
+                    "linux"
+                }
+            });
+            let root = if p.get("hasRoot").and_then(Value::as_bool) == Some(false) {
+                None
+            } else {
+                opt_str(p, "root")
+            };
+            Ok(json!(harness_runtime::environment_text(
+                platform,
+                opt_str(p, "release").unwrap_or(""),
+                opt_str(p, "date").unwrap_or(""),
+                root,
+                opt_str(p, "seePrompt").unwrap_or(""),
+            )))
+        }
         "harness.fit" => {
             let text = opt_str(p, "text").unwrap_or("");
             let spill = req_str(p, "spillFile")?;
@@ -2863,7 +3276,44 @@ fn dispatch_harness(op: &str, p: &Value) -> Result<Value> {
             let args = p.get("args").unwrap_or(&Value::Null);
             Ok(harness_runtime::parse_ask_user(args))
         }
+        "harness.eval_goal_update" => Ok(harness_runtime::eval_goal_update(
+            opt_str(p, "agent").unwrap_or(""),
+            p.get("args").unwrap_or(&Value::Null),
+        )),
+        "harness.skill_tool_defs" => Ok(harness_runtime::skill_tool_defs()),
+        "harness.format_skill_save" => Ok(harness_runtime::format_skill_save(
+            p.get("result").unwrap_or(&Value::Null),
+        )),
+        "harness.format_design_reply" => Ok(harness_runtime::format_design_tool_reply(
+            opt_str(p, "kind").unwrap_or(""),
+            p.get("data").unwrap_or(&Value::Null),
+        )),
         _ => bail!("Unknown harness RPC operation: {op}"),
+    }
+}
+
+async fn dispatch_plugin_acquisition(op: &str, params: Value) -> Result<Value> {
+    use zenith_plugins::store::acquisition::{Checkout, DependencyInstall};
+
+    if op == "plugins.acquire.dependencies" {
+        let request: DependencyInstall = serde_json::from_value(params)?;
+        request.install().await.map_err(anyhow::Error::msg)?;
+        return Ok(Value::Null);
+    }
+    let patterns = opt_str_vec(&params, "patterns");
+    let checkout: Checkout = serde_json::from_value(params)?;
+    match op {
+        "plugins.acquire.resolve_ref" => checkout.resolve_ref().await.map_err(anyhow::Error::msg),
+        "plugins.acquire.clone" => Ok(json!(checkout.clone_repository().await.map_err(anyhow::Error::msg)?)),
+        "plugins.acquire.checkout" => {
+            checkout.checkout(&patterns).await.map_err(anyhow::Error::msg)?;
+            Ok(Value::Null)
+        }
+        "plugins.acquire.finish" => {
+            tokio::task::spawn_blocking(move || checkout.finish()).await?.map_err(anyhow::Error::msg)?;
+            Ok(Value::Null)
+        }
+        _ => bail!("Unknown plugin acquisition operation: {op}"),
     }
 }
 
@@ -3007,6 +3457,11 @@ fn dispatch_plugins(op: &str, p: &Value) -> Result<Value> {
             let output = p.get("output").unwrap_or(&Value::Null);
             Ok(plugin_hooks::clamp_mcp_output(output))
         }
+        "plugins.hooks.build_eval_prompt" => Ok(json!(plugin_hooks::build_eval_prompt(
+            opt_str(p, "prompt").unwrap_or(""),
+            p.get("payload").unwrap_or(&Value::Null),
+        ))),
+        "plugins.hooks.build_log" => Ok(plugin_hooks::build_hook_log(p)),
         "plugins.store.parse_mcp_registry" => {
             let doc = p.get("doc").unwrap_or(&Value::Null);
             Ok(
@@ -3045,6 +3500,10 @@ fn dispatch_plugins(op: &str, p: &Value) -> Result<Value> {
             let root = Path::new(req_str(p, "root")?);
             Ok(plugin_inspect::sanitize_record(raw, root).unwrap_or(Value::Null))
         }
+        "plugins.store.read_registry" => zenith_plugins::store::read_registry(
+            Path::new(req_str(p, "root")?),
+            p["nowMs"].as_u64().unwrap_or_default(),
+        ).map_err(|error| anyhow::anyhow!("{error}")),
         "plugins.store.project_catalog" => {
             let records = req_array(p, "records")?;
             Ok(Value::Array(plugin_inspect::project_catalog(&records)))
@@ -3185,29 +3644,19 @@ fn dispatch_plugins(op: &str, p: &Value) -> Result<Value> {
             let builtins: BTreeSet<String> = opt_str_vec(p, "builtinSkills").into_iter().collect();
             Ok(plugin_runtime::filter_contributions(&entries, &builtins))
         }
-        "plugins.store.pick_git_ref" => Ok(plugin_store::pick_git_ref(
-            opt_str(p, "raw").unwrap_or(""),
-            opt_str(p, "ref").unwrap_or(""),
-        )),
         "plugins.store.sparse_manifest_lines" => Ok(json!(plugin_store::sparse_manifest_lines(
             opt_str(p, "sub").unwrap_or("")
         ))),
         "plugins.store.build_install_payload" => Ok(plugin_store::build_install_payload(p)),
+        "plugins.store.build_install_mcp_payload" => Ok(plugin_store::build_install_mcp_payload(p)),
+        "plugins.store.plan_marketplace_pick" => Ok(plugin_store::plan_marketplace_pick(p)),
+        "plugins.store.plan_sparse_fetch" => Ok(plugin_store::plan_sparse_fetch(p)),
+        "plugins.store.is_safe_plugin_id" => Ok(json!(plugin_store::is_safe_plugin_id(opt_str(p, "id").unwrap_or("")))),
+        "plugins.store.is_valid_npm_name" => Ok(json!(plugin_store::is_valid_npm_name(opt_str(p, "name").unwrap_or("")))),
         "plugins.store.build_mcp_record" => Ok(plugin_store::build_mcp_record(p)),
         "plugins.store.remove_tree" => {
             plugin_store::remove_tree(Path::new(req_str(p, "target")?))
                 .map(|()| json!(true))
-                .map_err(|e| anyhow::anyhow!("{e}"))
-        }
-        "plugins.store.clean_npm_env" => Ok(plugin_store::clean_npm_env(
-            Path::new(req_str(p, "staging")?),
-            Path::new(req_str(p, "userconfig")?),
-            Path::new(req_str(p, "globalconfig")?),
-            p.get("isElectron").and_then(Value::as_bool).unwrap_or(false),
-        )),
-        "plugins.store.check_deps_tree" => {
-            plugin_store::check_deps_tree(Path::new(req_str(p, "target")?))
-                .map(|bytes| json!(bytes))
                 .map_err(|e| anyhow::anyhow!("{e}"))
         }
         "plugins.store.verify_dir" => plugin_store::verify_plugin_dir(
@@ -3247,6 +3696,36 @@ fn dispatch_plugins(op: &str, p: &Value) -> Result<Value> {
             )
             .map_err(|e| anyhow::anyhow!("{e}"))
         }
+        "plugins.runtime.native_assets" => zenith_plugins::native_assets::load(
+            Path::new(req_str(p, "root")?),
+            req_str(p, "entryId")?,
+            p,
+        ).map_err(|error| anyhow::anyhow!("{error}")),
+        "plugins.runtime.module_type" => Ok(json!(plugin_runtime::module_type_for(Path::new(
+            req_str(p, "abs")?
+        )))),
+        "plugins.runtime.format_ajv_errors" => Ok(json!(plugin_runtime::format_ajv_errors(
+            opt_str(p, "toolName").unwrap_or(""),
+            p.get("errors").and_then(Value::as_array).map_or(&[][..], Vec::as_slice),
+        ))),
+        "plugins.runtime.check_inject" => {
+            let ok: BTreeSet<String> = opt_str_vec(p, "ok").into_iter().collect();
+            plugin_runtime::check_inject_services(
+                opt_str(p, "label").unwrap_or(""),
+                p.get("inject").unwrap_or(&Value::Null),
+                &ok,
+            )
+            .map(|()| json!(true))
+            .map_err(|e| anyhow::anyhow!("{e}"))
+        }
+        "plugins.runtime.read_package_json" => {
+            plugin_runtime::read_package_json(Path::new(req_str(p, "dir")?))
+                .map(|opt| opt.unwrap_or(Value::Null))
+                .map_err(|e| anyhow::anyhow!("{e}"))
+        }
+        "plugins.approval.describe" => Ok(zenith_plugins::approval::describe(
+            p.get("info").unwrap_or(&Value::Null),
+        )),
         _ if op.starts_with("plugins.llm.") => dispatch_plugins_llm(op, p),
         _ => bail!("Unknown plugins RPC operation: {op}"),
     }
@@ -3345,6 +3824,17 @@ fn dispatch_tools_oauth_and_portions(op: &str, p: &Value) -> Result<Value> {
             let now_ms = p.get("nowMs").and_then(Value::as_i64).unwrap_or(0);
             Ok(tools_oauth::record_of(payload, prev, extra, now_ms))
         }
+        "tools.oauth.validate_discovery_meta" => {
+            tools_oauth::validate_discovery_meta(p).map_err(|e| anyhow::anyhow!("{e}"))
+        }
+        "tools.oauth.callback_html" => Ok(json!(tools_oauth::callback_html(
+            opt_str(p, "text").unwrap_or(""),
+        ))),
+        "tools.oauth.format_error" => Ok(json!(tools_oauth::format_oauth_error(
+            opt_str(p, "kind").unwrap_or("token"),
+            u16::try_from(p.get("status").and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0),
+            p.get("body").unwrap_or(&Value::Null),
+        ))),
         "tools.portions.expand" => {
             let root = req_str(p, "root")?;
             let patterns = opt_str_vec(p, "patterns");
