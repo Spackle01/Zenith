@@ -1250,11 +1250,9 @@ impl SwarmEngine {
             }
         }
         let mut notes = extra_notes;
-        let track_sigs = self.agents.contains_key(caller)
-            || (caller == "main"
-                && self.main_opts.solo
-                && !self.main_opts.plan
-                && name != "job_output");
+        let track_sigs = (self.agents.contains_key(caller)
+            || (caller == "main" && !self.main_opts.plan))
+            && !matches!(name, "job_output" | "team_wait" | "subagent_wait");
         if track_sigs {
             let sig = format!("{name} {}", args_sig(args, 500));
             let n = if let Some(a) = self.agents.get_mut(caller) {
@@ -1266,9 +1264,10 @@ impl SwarmEngine {
             } else {
                 push_bounded_sig(&mut self.lead.sigs, sig)
             };
-            if n == 3 || n == 5 {
-                let nth = if n == 3 { "third" } else { "fifth" };
-                notes.push(format!("Note from Zenith: {nth} time you have made exactly this call ({name}). If the result is unchanged, try a different diagnostic or approach before repeating it."));
+            if n == 3 {
+                notes.push(format!("Note from Zenith: third time you have made exactly this call ({name}). If the result is unchanged, try a different diagnostic or approach before repeating it."));
+            } else if n >= 5 {
+                notes.push(format!("Note from Zenith (circuit breaker): {n}th identical call to `{name}` with the same arguments. Do NOT repeat this call again; change your approach, inspect the underlying state, or report the blocker."));
             }
         }
         let streak = if let Some(a) = self.agents.get_mut(caller) {
@@ -1310,6 +1309,10 @@ impl SwarmEngine {
                 _ => format!("Repeated {name} failure: check arguments or inspect prerequisite state before calling it again."),
             };
             notes.push(format!("Note from Zenith: {hint}"));
+        } else if let Some(s) = streak
+            && s >= 4
+        {
+            notes.push(format!("Note from Zenith (circuit breaker): `{name}` has failed {s} times in a row. Stop retrying `{name}` with the same strategy; diagnose the root cause or switch approach."));
         }
 
         let mut callbacks: Vec<u64> = Vec::new();

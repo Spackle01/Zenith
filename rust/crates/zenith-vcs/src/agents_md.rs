@@ -4,7 +4,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const NAMES: [&str; 2] = ["ZENITH.md", "AGENTS.md"];
+// Precedence: ZENITH.md > AGENTS.override.md (Codex agents_md.rs, Apache-2.0) >
+// AGENTS.md > CLAUDE.md fallback (OpenCode instruction-discovery.ts, MIT).
+const NAMES: [&str; 4] = ["ZENITH.md", "AGENTS.override.md", "AGENTS.md", "CLAUDE.md"];
 pub const GLOBAL_CHARS: usize = 6000;
 pub const PROJECT_CHARS: usize = 12000;
 pub const NESTED_CHARS: usize = 4000;
