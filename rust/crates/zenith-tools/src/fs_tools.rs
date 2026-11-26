@@ -509,49 +509,46 @@ impl FsToolEngine {
         }
         self.verify_read_fresh(agent_id, abs, &st)?;
         let text = fs::read_to_string(abs).map_err(|e| e.to_string())?;
-        let crlf = text.contains("\r\n");
-        let old_s = if crlf {
-            old_string.replace("\r\n", "\n").replace('\n', "\r\n")
-        } else {
-            old_string.to_string()
-        };
-        let new_s = if crlf {
-            new_string.replace("\r\n", "\n").replace('\n', "\r\n")
-        } else {
-            new_string.to_string()
-        };
-
-        let count = text.matches(&old_s).count();
+        let (matches, file_ending) = find_edit_matches(&text, old_string);
+        let count = matches.len();
         if count == 0 {
             let mut msg = format!("old_string was not found in {rel}.");
-            if let Some((line_no, line_txt)) = find_nearest_line(&text, &old_s) {
-                let _ = write!(msg, "\nPossible match near:\n{line_no}: {line_txt}");
+            if let Some(hint) = miss_hint(&text, old_string, new_string) {
+                let _ = write!(msg, "\n{hint}");
             }
             return Err(msg);
         }
         if count > 1 && !replace_all {
-            let mut match_lines = Vec::new();
-            let mut pos = 0usize;
-            while let Some(found) = text[pos..].find(&old_s) {
-                let abs_pos = pos + found;
-                let line_no = text[..abs_pos].lines().count().max(1);
-                match_lines.push(line_no.to_string());
-                if match_lines.len() >= 10 {
-                    break;
-                }
-                pos = abs_pos + old_s.len();
-            }
+            let match_lines: Vec<String> = matches
+                .iter()
+                .take(10)
+                .map(|(start, _)| {
+                    text[..*start]
+                        .bytes()
+                        .filter(|&b| b == b'\n')
+                        .count()
+                        .saturating_add(1)
+                        .to_string()
+                })
+                .collect();
             return Err(format!(
                 "old_string appears {count} times in {rel} (lines {}); add surrounding context to make it unique, or set replace_all.",
                 match_lines.join(", ")
             ));
         }
 
-        let updated = if replace_all {
-            text.replace(&old_s, &new_s)
-        } else {
-            text.replacen(&old_s, &new_s, 1)
-        };
+        let new_lf = new_string.replace("\r\n", "\n");
+        let to_apply: &[(usize, usize)] = if replace_all { &matches } else { &matches[..1] };
+        let mut updated = String::with_capacity(text.len());
+        let mut cursor = 0usize;
+        for &(start, end) in to_apply {
+            updated.push_str(&text[cursor..start]);
+            let region = &text[start..end];
+            let fallback = dominant_line_ending(region).unwrap_or(file_ending);
+            updated.push_str(&with_region_endings(region, &new_lf, fallback));
+            cursor = end;
+        }
+        updated.push_str(&text[cursor..]);
         fs::write(abs, updated.as_bytes()).map_err(|e| e.to_string())?;
         self.remember(agent_id, abs);
         let notes = root
@@ -559,7 +556,7 @@ impl FsToolEngine {
             .unwrap_or_default();
         Ok(format!(
             "Edited {rel} ({} replacement(s)){notes}",
-            if replace_all { count } else { 1 }
+            to_apply.len()
         ))
     }
 
@@ -1041,6 +1038,351 @@ where
         }
     }
     true
+}
+
+// 3-tier edit matching, LCS line-ending preservation, and whitespace-voting missHint
+// rewritten in Rust from OpenCode `packages/core/src/tool/plugin/edit.ts` (MIT) and
+// Codex `codex-rs/apply-patch/src/seek_sequence.rs` (Apache-2.0).
+
+fn normalize_edit_char(c: char) -> char {
+    match c {
+        '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => '\'',
+        '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' => '"',
+        '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2015}'
+        | '\u{2212}' => '-',
+        '\u{00A0}'
+        | '\u{2002}'..='\u{200A}'
+        | '\u{202F}'
+        | '\u{205F}'
+        | '\u{3000}' => ' ',
+        other => other,
+    }
+}
+
+fn normalize_for_match(s: &str) -> String {
+    s.chars().map(normalize_edit_char).collect()
+}
+
+fn dominant_line_ending(text: &str) -> Option<&'static str> {
+    let crlf = text.matches("\r\n").count();
+    let lf = text.bytes().filter(|&b| b == b'\n').count().saturating_sub(crlf);
+    match crlf.cmp(&lf) {
+        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Greater => Some("\r\n"),
+        std::cmp::Ordering::Less => Some("\n"),
+    }
+}
+
+fn count_before(sorted: &[usize], offset: usize) -> usize {
+    sorted.partition_point(|&pos| pos < offset)
+}
+
+fn find_exact_occurrences(haystack: &str, needle: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while let Some(idx) = haystack[pos..].find(needle) {
+        let start = pos + idx;
+        let end = start + needle.len();
+        out.push((start, end));
+        pos = end;
+    }
+    out
+}
+
+fn find_unicode_occurrences(view: &str, search: &str) -> Vec<(usize, usize)> {
+    let norm_search = normalize_for_match(search);
+    if norm_search.is_empty() {
+        return Vec::new();
+    }
+    let mut norm_view = String::with_capacity(view.len());
+    let mut norm_to_orig: Vec<(usize, usize)> = Vec::new();
+    for (orig_byte, ch) in view.char_indices() {
+        let mapped = normalize_edit_char(ch);
+        let norm_byte = norm_view.len();
+        norm_view.push(mapped);
+        norm_to_orig.push((norm_byte, orig_byte));
+    }
+    norm_to_orig.push((norm_view.len(), view.len()));
+
+    let map_byte = |nb: usize| -> usize {
+        let idx = norm_to_orig.partition_point(|&(n, _)| n < nb);
+        norm_to_orig.get(idx).map_or(view.len(), |&(_, ob)| ob)
+    };
+
+    find_exact_occurrences(&norm_view, &norm_search)
+        .into_iter()
+        .map(|(s, e)| (map_byte(s), map_byte(e)))
+        .collect()
+}
+
+struct LineSpan {
+    start: usize,
+    end: usize,
+    content_end: usize,
+    has_nl: bool,
+    key: String,
+}
+
+fn find_line_occurrences(view: &str, search: &str) -> Vec<(usize, usize)> {
+    let trailing_nl = search.ends_with('\n');
+    let mut expected: Vec<String> = search
+        .split('\n')
+        .map(|l| normalize_for_match(l.trim_end()))
+        .collect();
+    if trailing_nl {
+        expected.pop();
+    }
+    if expected.is_empty() {
+        return Vec::new();
+    }
+
+    let mut lines = Vec::new();
+    let mut offset = 0usize;
+    for chunk in view.split_inclusive('\n') {
+        let has_nl = chunk.ends_with('\n');
+        let text = if has_nl { &chunk[..chunk.len() - 1] } else { chunk };
+        lines.push(LineSpan {
+            start: offset,
+            end: offset + chunk.len(),
+            content_end: offset + text.len(),
+            has_nl,
+            key: normalize_for_match(text.trim_end()),
+        });
+        offset += chunk.len();
+    }
+
+    let mut result: Vec<(usize, usize)> = Vec::new();
+    let need = expected.len();
+    if lines.len() < need {
+        return result;
+    }
+    for i in 0..=lines.len() - need {
+        let slice = &lines[i..i + need];
+        if slice.iter().zip(expected.iter()).all(|(l, e)| l.key == *e) {
+            let last = &slice[need - 1];
+            if trailing_nl && !last.has_nl {
+                continue;
+            }
+            let cand = (slice[0].start, if trailing_nl { last.end } else { last.content_end });
+            if !result.iter().any(|&(s, e)| e > cand.0 && s < cand.1) {
+                result.push(cand);
+            }
+        }
+    }
+    result
+}
+
+fn find_edit_matches(source: &str, old_string: &str) -> (Vec<(usize, usize)>, &'static str) {
+    let mut view = String::with_capacity(source.len());
+    let mut removed_cr: Vec<usize> = Vec::new();
+    let bytes = source.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+            removed_cr.push(view.len());
+            view.push('\n');
+            i += 2;
+        } else {
+            let ch = source[i..].chars().next().unwrap_or('\0');
+            view.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    let file_ending = dominant_line_ending(source).unwrap_or("\n");
+    let search = old_string.replace("\r\n", "\n");
+    let exact = find_exact_occurrences(&view, &search);
+    let found = if exact.is_empty() {
+        let unicode = find_unicode_occurrences(&view, &search);
+        if unicode.is_empty() {
+            find_line_occurrences(&view, &search)
+        } else {
+            unicode
+        }
+    } else {
+        exact
+    };
+    let mapped = found
+        .into_iter()
+        .map(|(s, e)| (s + count_before(&removed_cr, s), e + count_before(&removed_cr, e)))
+        .collect();
+    (mapped, file_ending)
+}
+
+fn align_lines(before: &[String], after: &[String]) -> Vec<Option<usize>> {
+    let n = before.len();
+    let m = after.len();
+    let width = m + 1;
+    let mut table = vec![0u32; (n + 1) * width];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            table[i * width + j] = if before[i] == after[j] {
+                table[(i + 1) * width + (j + 1)] + 1
+            } else {
+                table[(i + 1) * width + j].max(table[i * width + (j + 1)])
+            };
+        }
+    }
+    let mut result = vec![None; m];
+    let mut gap_before = Vec::new();
+    let mut gap_after = Vec::new();
+    let flush = |gb: &mut Vec<usize>, ga: &mut Vec<usize>, res: &mut [Option<usize>]| {
+        for (k, &j) in ga.iter().enumerate() {
+            res[j] = gb.get(k).copied();
+        }
+        gb.clear();
+        ga.clear();
+    };
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < n && j < m {
+        if before[i] == after[j] {
+            flush(&mut gap_before, &mut gap_after, &mut result);
+            result[j] = Some(i);
+            i += 1;
+            j += 1;
+        } else if table[(i + 1) * width + j] >= table[i * width + (j + 1)] {
+            gap_before.push(i);
+            i += 1;
+        } else {
+            gap_after.push(j);
+            j += 1;
+        }
+    }
+    while i < n {
+        gap_before.push(i);
+        i += 1;
+    }
+    while j < m {
+        gap_after.push(j);
+        j += 1;
+    }
+    flush(&mut gap_before, &mut gap_after, &mut result);
+    result
+}
+
+fn with_region_endings(region: &str, replacement_lf: &str, fallback: &str) -> String {
+    let mut before_keys = Vec::new();
+    let mut endings: Vec<&str> = Vec::new();
+    let mut start = 0usize;
+    let bytes = region.as_bytes();
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        if bytes[idx] == b'\r' && idx + 1 < bytes.len() && bytes[idx + 1] == b'\n' {
+            before_keys.push(normalize_for_match(region[start..idx].trim_end()));
+            endings.push("\r\n");
+            idx += 2;
+            start = idx;
+        } else if bytes[idx] == b'\n' {
+            before_keys.push(normalize_for_match(region[start..idx].trim_end()));
+            endings.push("\n");
+            idx += 1;
+            start = idx;
+        } else {
+            idx += 1;
+        }
+    }
+    before_keys.push(normalize_for_match(region[start..].trim_end()));
+
+    let after_lines: Vec<&str> = replacement_lf.split('\n').collect();
+    let after_keys: Vec<String> = after_lines
+        .iter()
+        .map(|l| normalize_for_match(l.trim_end()))
+        .collect();
+    let aligned = align_lines(&before_keys, &after_keys);
+
+    let mut out = String::with_capacity(replacement_lf.len() + endings.len());
+    for (k, line) in after_lines.iter().enumerate() {
+        out.push_str(line);
+        if k + 1 < after_lines.len() {
+            let ending = aligned[k]
+                .and_then(|src_idx| endings.get(src_idx).copied())
+                .unwrap_or(fallback);
+            out.push_str(ending);
+        }
+    }
+    out
+}
+
+fn collapse_ws_key(line: &str) -> String {
+    normalize_for_match(line)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn miss_hint(source: &str, old_string: &str, new_string: &str) -> Option<String> {
+    const HINT_LINES: usize = 12;
+    const HINT_LINE_LEN: usize = 200;
+
+    let view = source.replace("\r\n", "\n");
+    let repl = new_string.replace("\r\n", "\n");
+    if repl.trim().len() >= 20 && normalize_for_match(&view).contains(&normalize_for_match(&repl)) {
+        return Some("new_string is already in the file, so this edit may already be applied.".to_string());
+    }
+
+    let lines: Vec<&str> = view.split('\n').collect();
+    let old_lf = old_string.replace("\r\n", "\n");
+    let search: Vec<&str> = old_lf.split('\n').collect();
+    let mut positions: std::collections::HashMap<String, Vec<usize>> =
+        std::collections::HashMap::new();
+    for (idx, line) in lines.iter().enumerate() {
+        let key = collapse_ws_key(line);
+        if key.chars().any(char::is_alphanumeric) {
+            positions.entry(key).or_default().push(idx);
+        }
+    }
+
+    let mut votes: std::collections::HashMap<isize, usize> = std::collections::HashMap::new();
+    let mut wanted = 0usize;
+    for (offset, line) in search.iter().enumerate() {
+        let key = collapse_ws_key(line);
+        if !key.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        wanted += 1;
+        if let Some(idxs) = positions.get(&key) {
+            let off = isize::try_from(offset).unwrap_or(0);
+            for &idx in idxs {
+                let start = isize::try_from(idx).unwrap_or(0) - off;
+                *votes.entry(start).or_insert(0) += 1;
+            }
+        }
+    }
+
+    if let Some((best_start, best_count)) = votes.into_iter().max_by_key(|&(_, c)| c)
+        && best_count > 0
+        && best_count * 2 >= wanted
+    {
+        let matched: Vec<usize> = search
+            .iter()
+            .enumerate()
+            .filter_map(|(offset, line)| {
+                let key = collapse_ws_key(line);
+                if key.is_empty() {
+                    return None;
+                }
+                let idx = best_start + isize::try_from(offset).unwrap_or(0);
+                usize::try_from(idx)
+                    .ok()
+                    .filter(|&u| u < lines.len() && collapse_ws_key(lines[u]) == key)
+            })
+            .collect();
+        if let (Some(&first), Some(&last)) = (matched.first(), matched.last()) {
+            let to = (last + 1).min(first + HINT_LINES);
+            let mut out = vec!["The closest lines in the file:".to_string()];
+            for (i, line) in lines[first..to].iter().enumerate() {
+                let clipped: String = if line.chars().count() > HINT_LINE_LEN {
+                    format!("{}…", line.chars().take(HINT_LINE_LEN).collect::<String>())
+                } else {
+                    (*line).to_string()
+                };
+                out.push(format!("{}: {clipped}", first + i + 1));
+            }
+            return Some(out.join("\n"));
+        }
+    }
+
+    find_nearest_line(&view, old_string)
+        .map(|(line_no, line_txt)| format!("Possible match near:\n{line_no}: {line_txt}"))
 }
 
 fn find_nearest_line(text: &str, needle: &str) -> Option<(usize, String)> {
