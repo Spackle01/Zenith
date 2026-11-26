@@ -413,6 +413,10 @@ pub fn build_request(wire_id: &str, params: &Value) -> Value {
         .get("promptCache")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let cache_tools = params
+        .get("cacheTools")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     match wire_id {
         "anthropic" => {
@@ -448,6 +452,7 @@ pub fn build_request(wire_id: &str, params: &Value) -> Value {
                     })
                     .collect();
                 if prompt_cache
+                    && cache_tools
                     && let Some(last) = mapped.last_mut().and_then(Value::as_object_mut)
                 {
                     last.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
