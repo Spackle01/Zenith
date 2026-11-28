@@ -1381,12 +1381,6 @@ impl SwarmEngine {
         })
     }
 
-    pub fn record_plan_told(&mut self, key: &str) {
-        if !key.is_empty() {
-            self.lead.plan_told.insert(key.to_string());
-        }
-    }
-
     #[allow(clippy::too_many_lines)]
     pub fn team_start_commit(
         &mut self,

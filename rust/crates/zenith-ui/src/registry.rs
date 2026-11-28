@@ -15,6 +15,7 @@ pub struct StudioCapabilities {
     pub files: bool,
     pub components_board: bool,
     pub preview_board: bool,
+    pub design: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -36,6 +37,7 @@ const BASE_CAPS: StudioCapabilities = StudioCapabilities {
     files: true,
     components_board: false,
     preview_board: false,
+    design: true,
 };
 
 const DESIGN_CAPS: StudioCapabilities = StudioCapabilities {
@@ -48,6 +50,33 @@ const DESIGN_CAPS: StudioCapabilities = StudioCapabilities {
     files: false,
     components_board: true,
     preview_board: true,
+    design: true,
+};
+
+const TRADER_CAPS: StudioCapabilities = StudioCapabilities {
+    subagents: false,
+    brain: false,
+    incognito: false,
+    stage_orb: false,
+    managers: false,
+    browser: false,
+    files: false,
+    components_board: false,
+    preview_board: false,
+    design: false,
+};
+
+const SKILLCREATOR_CAPS: StudioCapabilities = StudioCapabilities {
+    subagents: false,
+    brain: false,
+    incognito: false,
+    stage_orb: false,
+    managers: false,
+    browser: false,
+    files: false,
+    components_board: false,
+    preview_board: false,
+    design: false,
 };
 
 const STUDIOS: [StudioEntry; 6] = [
@@ -66,24 +95,24 @@ const STUDIOS: [StudioEntry; 6] = [
         capabilities: DESIGN_CAPS,
     },
     StudioEntry {
-        id: "content",
-        name: "Content Studio",
-        placeholder: true,
-        tagline: "Editorial, scriptwriting & multi-channel publishing studio (coming soon)",
-        capabilities: BASE_CAPS,
-    },
-    StudioEntry {
-        id: "studio3d",
-        name: "3D Studio",
-        placeholder: true,
-        tagline: "Procedural 3D scenes, shaders & spatial viewport (coming soon)",
-        capabilities: BASE_CAPS,
+        id: "skillcreator",
+        name: "Skillcreator",
+        placeholder: false,
+        tagline: "Browse, smart-search, preview & scaffold Zenith agent skills",
+        capabilities: SKILLCREATOR_CAPS,
     },
     StudioEntry {
         id: "trader",
         name: "Trader",
+        placeholder: false,
+        tagline: "Empty Trader studio template",
+        capabilities: TRADER_CAPS,
+    },
+    StudioEntry {
+        id: "content",
+        name: "Content Studio",
         placeholder: true,
-        tagline: "Systematic market research, backtests & strategy execution (coming soon)",
+        tagline: "Editorial, scriptwriting & multi-channel publishing studio (coming soon)",
         capabilities: BASE_CAPS,
     },
     StudioEntry {

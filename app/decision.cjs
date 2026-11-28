@@ -1,18 +1,8 @@
 'use strict';
-
-// Decision model (TypeSafe Jev) adapter backed by Rust validation (`zenith-swarm::decision`).
-
 const { app, net } = require('electron');
-const fs = require('node:fs');
-const path = require('node:path');
-const providers = require('./providers.cjs');
-const rust = require('./rust-bridge.cjs');
-
+const fs = require('node:fs'), path = require('node:path'), providers = require('./providers.cjs'), rust = require('./rust-bridge.cjs');
 const BASE = 'https://api.typesafe.ai/v1';
-const MAX_STATE = 120000;
-const prefsFile = () => path.join(app.getPath('userData'), 'decision.json');
-const clean = (p) => rust.callSync('swarm.decision.clean_prefs', { raw: p || null });
-
+const MAX_STATE = 120000, prefsFile = () => path.join(app.getPath('userData'), 'decision.json'), clean = (p) => rust.callSync('swarm.decision.clean_prefs', { raw: p || null });
 let cache = null;
 function prefs() {
   if (cache) return cache;
@@ -21,27 +11,18 @@ function prefs() {
 }
 function setPrefs(p) {
   const c = clean({ ...prefs(), ...(p || {}) });
-  fs.mkdirSync(path.dirname(prefsFile()), { recursive: true });
-  fs.writeFileSync(prefsFile() + '.tmp', JSON.stringify(c, null, 2));
-  fs.renameSync(prefsFile() + '.tmp', prefsFile());
-  cache = c;
+  fs.mkdirSync(path.dirname(prefsFile()), { recursive: true }); fs.writeFileSync(prefsFile() + '.tmp', JSON.stringify(c, null, 2)); fs.renameSync(prefsFile() + '.tmp', prefsFile()); cache = c;
   return c;
 }
-
-const target = () => providers.decisionTarget('typesafe');
-const available = () => prefs().enabled && providers.hasKey('typesafe');
-const status = () => ({ ...prefs(), connected: providers.hasKey('typesafe') });
-
+const target = () => providers.decisionTarget('typesafe'), available = () => prefs().enabled && providers.hasKey('typesafe'), status = () => ({ ...prefs(), connected: providers.hasKey('typesafe') });
 async function ask(input) {
   const t = target();
-  if (!t) return { ok: false, error: 'No decision model is connected.' };
-  if (!input || typeof input !== 'object') return { ok: false, error: 'Nothing to decide.' };
+  if (!t) return { ok: false, error: 'No decision model is connected.' }; if (!input || typeof input !== 'object') return { ok: false, error: 'Nothing to decide.' };
   const state = typeof input.state === 'string' ? input.state : JSON.stringify(input.state || '');
   if (!state.trim()) return { ok: false, error: 'Nothing to decide.' };
   const questions = rust.callSync('swarm.decision.questions_of', { list: input.questions || null });
   if (!questions) return { ok: false, error: 'The questions are not valid.' };
-  const model = clean({ model: input.model }).model !== 'jev-latest' || input.model === 'jev-latest' ? String(input.model || prefs().model) : prefs().model;
-  const started = Date.now();
+  const model = clean({ model: input.model }).model !== 'jev-latest' || input.model === 'jev-latest' ? String(input.model || prefs().model) : prefs().model, started = Date.now();
   let res;
   try {
     res = await net.fetch(t.url || BASE + '/systemone', {
@@ -59,12 +40,10 @@ async function ask(input) {
   if (!body || !body.answers || typeof body.answers !== 'object') return { ok: false, error: 'No answers came back.' };
   return { ok: true, answers: body.answers, model: body.model || model, usage: body.usage || null, ms: Date.now() - started };
 }
-
 function test() {
   return ask({
     state: 'I was charged twice for the same order and I want my money back.',
     questions: [{ name: 'is_refund', type: 'noul', instructions: 'Is the customer asking for a refund?' }],
   });
 }
-
 module.exports = { available, status, setPrefs, ask, test, prefs };

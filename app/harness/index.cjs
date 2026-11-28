@@ -1,33 +1,27 @@
 'use strict';
-
 const { app } = require('electron');
-const path = require('node:path');
-const shared = require('../studios/shared.cjs');
+const path = require('node:path'), shared = require('../studios/shared.cjs');
 const { createFsTools } = require('./fs-tools.cjs');
 const { createShellTools } = require('./shell-tools.cjs');
 const { createViewTools } = require('./view-tools.cjs');
 const { createImageTools } = require('./image-tools.cjs');
 const { createWebTools } = require('./web-tools.cjs');
-const vision = require('../vision.cjs');
-const rust = require('../rust-bridge.cjs');
+const vision = require('../vision.cjs'), rust = require('../rust-bridge.cjs'), library = require('./library.cjs');
 const {
   agentsMd, changes, browserTools, declaredTools: declared, decisionTools,
   brain, brainTools, brainPrompt, brainTasks, plugins, pluginTools, designTools, skillTools, managerTools,
-  S, TODO, GOAL_SET, GOAL, PRESENT, ASK_USER, READ_ONLY, spillDir, attachmentsDir, rel, cut,
+  S, TODO, GOAL_SET, GOAL, PRESENT, ASK_USER, REQUEST_WORKSPACE, READ_ONLY, spillDir, attachmentsDir, rel, cut,
 } = shared;
-
-const state = { root: null, access: 'turbo', approver: null, questioner: null, sink: () => {}, brain: false, studio: 'base', work: 0, brainBase: 0 };
-const todos = new Map();
+const state = { root: null, scratch: false, access: 'turbo', approver: null, questioner: null, sink: () => {}, brain: false, studio: 'base', work: 0, brainBase: 0, toolsRev: 0 }, todos = new Map();
+const skillTurn = { active: new Map(), misses: new Set(), tools: new Set(), mutated: false };
+const MUTATING_FS = new Set(['write', 'edit', 'apply_patch', 'delete', 'move']);
 let _studios = null;
 const studios = () => (_studios ||= require('../studios/registry.cjs'));
 const askUser = async (agent, info) => (state.access === 'turbo' ? true : !state.approver ? false : Boolean(await state.approver({ agent, ...info }).catch(() => false)));
-
 const files = createFsTools({ getRoot: () => state.root, extraReadRoots: () => [spillDir(), attachmentsDir()], approveOutside: askUser, beforeWrite: changes.beforeWrite });
-const shell = createShellTools({ getRoot: () => state.root, spillDir, approve: askUser });
-const view = createViewTools({ getRoot: () => state.root, spillDir });
+const shell = createShellTools({ getRoot: () => state.root, spillDir, approve: askUser }), view = createViewTools({ getRoot: () => state.root, spillDir });
 const images = createImageTools({ getRoot: () => state.root, extraRoots: () => [spillDir(), path.join(app.getPath('userData'), 'chat'), attachmentsDir()], approveOutside: askUser });
 const web = createWebTools({ getRoot: () => state.root, approve: askUser });
-
 function defsFor(role, opts = {}) {
   const studioMod = studios().get(state.studio);
   if (studioMod && typeof studioMod.defsFor === 'function') {
@@ -37,29 +31,39 @@ function defsFor(role, opts = {}) {
   if (role !== 'main' && role !== 'manager' && role !== 'worker') return [];
   let list = files.defs.slice();
   if (opts.portion && role === 'worker') return list.concat(images.defs, skillTools.readDefs, opts.commands ? shell.defs.concat(web.defs) : []);
+  const scoped = opts.scoped === true;
   if (opts.plan) {
     let planList = list.filter((d) => READ_ONLY.has(d.name));
     if (state.brain) planList = planList.concat(brainTools.defsFor(false));
-    return planList.concat(images.defs, designTools.lookDefs, skillTools.readDefs, role === 'main' ? managerTools.readDefs : [], plugins.defs({ plan: true }), TODO, role === 'main' && !opts.report ? [ASK_USER] : []);
+    return planList.concat(
+      images.defs,
+      !scoped || opts.design ? designTools.lookDefs : [],
+      skillTools.readDefs,
+      role === 'main' && (!scoped || opts.managers) ? managerTools.readDefs : [],
+      plugins.defs({ plan: true }),
+      TODO,
+      role === 'main' && !opts.report ? (state.scratch || !state.root ? [ASK_USER, REQUEST_WORKSPACE] : [ASK_USER]) : [],
+    );
   }
-  list = list.concat(shell.defs, view.defs, images.defs, web.defs, browserTools.defs, plugins.defs(), state.brain ? [] : [TODO]);
-  if (state.brain) list = list.concat(brainTools.defsFor(true));
-  if (opts.decision) list = list.concat(decisionTools.defs);
-  if (opts.grant && !opts.solo) list = list.concat(decisionTools.grant);
+  const bDefs = !scoped || opts.browser || browserTools.isOpen() ? browserTools.defs : browserTools.openDef;
+  list = list.concat(shell.defs, view.defs, images.defs, web.defs, bDefs, plugins.defs(), state.brain ? [] : [TODO]); if (state.brain) list = list.concat(brainTools.defsFor(true));
+  if (opts.decision) list = list.concat(decisionTools.defs); if (opts.grant && !opts.solo) list = list.concat(decisionTools.grant);
   list = list.concat(PRESENT);
-  if (role === 'main') list = list.concat(pluginTools.defs, managerTools.defs, GOAL_SET, ASK_USER);
-  list = list.concat(designTools.readDefs);
-  if (role === 'main' || role === 'manager') list = list.concat(designTools.defs.filter((d) => d.name === 'design_save'));
-  list = list.concat(skillTools.defs);
-  if (!opts.solo) list = list.concat(declared.forRole(role, { ...opts, brainTalk: state.brain && Boolean(brain.root()) }));
-  if (role === 'main' && opts.goal) list.push(GOAL);
-  return list;
+  if (role === 'main') {
+    if (!scoped || opts.plugins) list = list.concat(pluginTools.defs);
+    if (!scoped || opts.managers) list = list.concat(managerTools.defs);
+    list = list.concat(GOAL_SET, ASK_USER, ...(state.scratch || !state.root ? [REQUEST_WORKSPACE] : []));
+  }
+  if (!scoped || opts.design || state.studio === 'design') {
+    list = list.concat(designTools.readDefs);
+    if (role === 'main' || role === 'manager') list = list.concat(designTools.defs.filter((d) => d.name === 'design_save'));
+  }
+  list = list.concat(skillTools.defs); if (!opts.solo) list = list.concat(declared.forRole(role, { ...opts, brainTalk: state.brain && Boolean(brain.root()) }));
+  if (role === 'main' && opts.goal) list.push(GOAL); return list;
 }
-
 const describe = (name, args) => rust.callSync('harness.describe', { studio: state.studio, name: String(name || ''), args: args || {} });
 const isLooking = (name, args) => rust.callSync('harness.is_looking', { studio: state.studio, name: String(name || ''), args: args || {} });
 const fit = (result) => (typeof result !== 'string' || result.length <= 40000 ? result : rust.callSync('harness.fit', { text: result, spillFile: path.join(spillDir(), 'tool-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7) + '.txt') }));
-
 async function call(agent, name, args, signal) {
   try {
     const a = args || {}, studioMod = studios().get(state.studio);
@@ -68,16 +72,33 @@ async function call(agent, name, args, signal) {
       if (handled !== undefined) { if (name !== 'todo_write' && !brainTools.NAMES.has(name)) state.work++; return handled; }
     }
     if (name !== 'todo_write' && !brainTools.NAMES.has(name)) state.work++;
+    if (agent === 'main') {
+      skillTurn.tools.add(name);
+      if (MUTATING_FS.has(name)) skillTurn.mutated = true;
+    }
     if (brainTools.NAMES.has(name)) return !state.brain ? { error: 'Brain mode is off, so the brain is not available. Answer from what you can see.' } : fit(await brainTools.call(agent, name, a));
     for (const [grp, extra] of [[files, false], [shell, true], [view, true], [images, false], [web, true]]) {
       if (grp.defs.some((d) => d.name === name)) return fit(await (extra ? grp.call(agent, name, a, signal) : grp.call(agent, name, a)));
     }
-    if (browserTools.NAMES.has(name)) return fit(await browserTools.call(agent, name, a, { approve: askUser }));
+    if (browserTools.NAMES.has(name)) {
+      const wasOpen = browserTools.isOpen();
+      const out = fit(await browserTools.call(agent, name, a, { approve: askUser }));
+      if (browserTools.isOpen() !== wasOpen) state.toolsRev++;
+      return out;
+    }
     if (decisionTools.enabled() && decisionTools.defs.some((d) => d.name === name)) return fit(await decisionTools.call(name, a));
     if (pluginTools.defs.some((d) => d.name === name)) return agent !== 'main' ? { error: 'Only the lead can work on plugins.' } : fit(await pluginTools.call(name, a));
     if (skillTools.NAMES.has(name)) {
       if (name === 'skill_save' && state.access !== 'turbo' && !(state.approver && await state.approver({ agent, command: 'skill_save ' + String(a.id || '').slice(0, 40), description: 'Save a skill that every agent can use.' }))) return { error: 'Saving the skill was not allowed.' };
-      return fit(await skillTools.call(name, a, { brain: state.brain }));
+      return fit(await skillTools.call(name, a, {
+        brain: state.brain,
+        onSkillLoad: (k) => {
+          if (agent === 'main' && k && k.id && !skillTurn.active.has(k.id)) {
+            try { skillTurn.active.set(k.id, library.governance.extractRules(k)); } catch {}
+          }
+        },
+        onSkillMiss: (q) => { if (agent === 'main' && q) skillTurn.misses.add(String(q).slice(0, 120)); },
+      }));
     }
     if (managerTools.NAMES.has(name)) {
       if (agent !== 'main') return { error: 'Only the main agent can inspect or configure managers.' };
@@ -97,22 +118,30 @@ async function call(agent, name, args, signal) {
       todos.set(agent, list); state.sink({ type: 'todo', agent, todos: list }); return reply;
     }
     if (name === 'goal_update') {
-      if (agent !== 'main') return { error: 'Only the main agent reports on the goal.' };
-      const status = a.status === 'blocked' ? 'blocked' : 'complete';
-      state.sink({ type: 'goal', status, summary: cut(a.summary, 600) });
-      return status === 'blocked' ? 'Goal marked blocked.' : 'Goal marked complete.';
+      const g = rust.callSync('harness.eval_goal_update', { agent, args: a });
+      if (g.error) return g; state.sink({ type: 'goal', status: g.status, summary: g.summary }); return g.reply;
     }
     if (name === 'present') {
       const p = rust.callSync('harness.prepare_present', { root: state.root || '', args: a });
-      if (p.error) return { error: p.error };
-      if (Array.isArray(p.shown) && p.shown.length) state.sink({ type: 'present', files: p.shown });
-      return p.reply;
+      if (p.error) return { error: p.error }; if (Array.isArray(p.shown) && p.shown.length) state.sink({ type: 'present', files: p.shown }); return p.reply;
     }
     if (name === 'present_files') {
       if (agent !== 'main') return { error: 'Only the main agent can show files to the user.' };
       const list = Array.isArray(a.files) ? a.files.map((p) => rel(state.root, p)).filter(Boolean) : [];
-      if (list.length) state.sink({ type: 'present', files: list });
-      return 'Shown to the user: ' + (list.join(', ') || 'none') + '.';
+      if (list.length) state.sink({ type: 'present', files: list }); return 'Shown to the user: ' + (list.join(', ') || 'none') + '.';
+    }
+    if (name === 'request_workspace') {
+      if (agent !== 'main') return { error: 'Only the main agent can request a workspace folder.' };
+      if (!state.scratch && state.root) return JSON.stringify({ ok: true, workspace: state.root, already_open: true });
+      if (!state.questioner) return JSON.stringify({ skipped: true, reason: 'Interactive workspace picker is not attached in this mode.' });
+      try {
+        const res = await state.questioner({ kind: 'workspace', title: 'Workspace needed', reason: cut(a.reason, 220), suggestedName: cut(a.suggested_name, 80) }, signal);
+        if (res && res.ok && res.project && typeof res.project.path === 'string' && res.project.path) {
+          state.root = res.project.path; state.scratch = false; files.forgetGrants(); images.forgetGrants();
+          return JSON.stringify({ ok: true, workspace: res.project.path, name: res.project.name || '', message: 'Workspace is now open at ' + res.project.path + '. All file and shell tools now run inside it with relative paths.' });
+        }
+        return typeof res === 'string' ? res : JSON.stringify(res || { cancelled: true });
+      } catch (e) { return { error: (e && e.message) || 'Workspace request cancelled.' }; }
     }
     if (name === 'ask_user') {
       if (agent !== 'main') return { error: 'Only the main agent can ask interactive questions.' };
@@ -127,7 +156,6 @@ async function call(agent, name, args, signal) {
     return { error: 'Unknown tool: ' + name };
   } catch (e) { return { error: (e && e.message) || 'Tool failed.' }; }
 }
-
 const parallel = (name, args) => {
   const studioMod = studios().get(state.studio);
   if (studioMod && typeof studioMod.parallel === 'function') {
@@ -136,15 +164,236 @@ const parallel = (name, args) => {
   }
   return rust.callSync('harness.parallel', { studio: state.studio, name: String(name || ''), args: args || {} });
 };
+const environment = () => rust.callSync('harness.environment', { root: state.root || '', isWindows: process.platform === 'win32', hasRoot: Boolean(state.root), scratch: state.scratch });
+const projectNotes = () => (state.scratch ? '' : agentsMd.projectNotes(state.root));
 
-const environment = () => rust.callSync('harness.environment', { root: state.root || '', isWindows: process.platform === 'win32', hasRoot: Boolean(state.root) });
-const projectNotes = () => agentsMd.projectNotes(state.root);
+function createSessionContext(opts = {}) {
+  const s = {
+    studio: String(opts.studio || 'base'),
+    root: opts.root || null,
+    scratch: Boolean(opts.root && opts.scratch),
+    brain: opts.brain === true,
+    work: 0,
+    brainBase: brain.writeCount(),
+    sink: typeof opts.sink === 'function' ? opts.sink : () => {},
+    approver: typeof opts.approver === 'function' ? opts.approver : null,
+    questioner: typeof opts.questioner === 'function' ? opts.questioner : null,
+  };
+  const sTodos = new Map();
+  const sSkillTurn = { active: new Map(), misses: new Set(), tools: new Set(), mutated: false };
+  const sErrStreak = { tool: '', count: 0 };
+  const trackSessionResult = (name, res) => {
+    const isErr = Boolean(res && typeof res === 'object' && typeof res.error === 'string' && res.error);
+    if (!isErr) { sErrStreak.tool = ''; sErrStreak.count = 0; return res; }
+    sErrStreak.count = sErrStreak.tool === name ? sErrStreak.count + 1 : 1;
+    sErrStreak.tool = name;
+    if (sErrStreak.count >= 4) {
+      return {
+        ...res,
+        error: res.error + `\n\n[Zenith circuit breaker]: \`${name}\` has failed ${sErrStreak.count} times in a row. STOP repeating \`${name}\` the same way! Switch strategy now (e.g., for large files use \`design_brand_extract\` / \`design_scaffold\`, write in ~150-line chunks with \`write\` + \`append: true\`, or make targeted \`edit\` calls).`,
+      };
+    }
+    if (sErrStreak.count === 2) {
+      return {
+        ...res,
+        error: res.error + `\n\n[Zenith hint]: \`${name}\` failed twice in a row. Check required arguments or split large content into smaller chunks before retrying.`,
+      };
+    }
+    return res;
+  };
+  const sAskUser = async (agent, info) => (state.access === 'turbo' ? true : !s.approver ? false : Boolean(await s.approver({ agent, ...info }).catch(() => false)));
+  const sFiles = createFsTools({ getRoot: () => s.root, extraReadRoots: () => [spillDir(), attachmentsDir()], approveOutside: sAskUser, beforeWrite: changes.beforeWrite });
+  const sShell = createShellTools({ getRoot: () => s.root, spillDir, approve: sAskUser });
+  const sView = createViewTools({ getRoot: () => s.root, spillDir });
+  const sImages = createImageTools({ getRoot: () => s.root, extraRoots: () => [spillDir(), path.join(app.getPath('userData'), 'chat'), attachmentsDir()], approveOutside: sAskUser });
+  const sWeb = createWebTools({ getRoot: () => s.root, approve: sAskUser });
+  const onSkillLoad = (k) => {
+    if (k && k.id && !sSkillTurn.active.has(k.id)) {
+      try { sSkillTurn.active.set(k.id, library.governance.extractRules(k)); } catch {}
+    }
+  };
+  const onSkillMiss = (q) => { if (q) sSkillTurn.misses.add(String(q).slice(0, 120)); };
+
+  function sDefsFor(role, dOpts = {}) {
+    const studioMod = studios().get(s.studio);
+    if (studioMod && typeof studioMod.defsFor === 'function') {
+      const custom = studioMod.defsFor(role, dOpts, { files: sFiles, shell: sShell, view: sView, images: sImages, web: sWeb, S });
+      if (Array.isArray(custom)) return custom;
+    }
+    if (role !== 'main') return [];
+    let list = sFiles.defs.slice();
+    const scoped = dOpts.scoped === true;
+    if (dOpts.plan) {
+      let planList = list.filter((d) => READ_ONLY.has(d.name));
+      if (s.brain) planList = planList.concat(brainTools.defsFor(false));
+      return planList.concat(
+        sImages.defs,
+        !scoped || dOpts.design ? designTools.lookDefs : [],
+        skillTools.readDefs,
+        !scoped || dOpts.managers ? managerTools.readDefs : [],
+        plugins.defs({ plan: true }),
+        TODO,
+        !dOpts.report ? (s.scratch || !s.root ? [ASK_USER, REQUEST_WORKSPACE] : [ASK_USER]) : [],
+      );
+    }
+    const bDefs = !scoped || dOpts.browser || browserTools.isOpen() ? browserTools.defs : browserTools.openDef;
+    list = list.concat(sShell.defs, sView.defs, sImages.defs, sWeb.defs, bDefs, plugins.defs(), s.brain ? [] : [TODO]);
+    if (s.brain) list = list.concat(brainTools.defsFor(true));
+    if (dOpts.decision) list = list.concat(decisionTools.defs);
+    list = list.concat(PRESENT);
+    if (!scoped || dOpts.plugins) list = list.concat(pluginTools.defs);
+    if (!scoped || dOpts.managers) list = list.concat(managerTools.defs);
+    list = list.concat(GOAL_SET, ASK_USER, ...(s.scratch || !s.root ? [REQUEST_WORKSPACE] : []));
+    if (!scoped || dOpts.design || s.studio === 'design') {
+      list = list.concat(designTools.readDefs, designTools.defs.filter((d) => d.name === 'design_save'));
+    }
+    list = list.concat(skillTools.defs);
+    if (dOpts.goal) list.push(GOAL);
+    return list;
+  }
+
+  async function sCall(agent, name, args, signal) {
+    return trackSessionResult(name, await sCallInner(agent, name, args, signal));
+  }
+
+  async function sCallInner(agent, name, args, signal) {
+    try {
+      const a = args || {}, studioMod = studios().get(s.studio);
+      if (agent === 'main') {
+        sSkillTurn.tools.add(name);
+        if (MUTATING_FS.has(name)) sSkillTurn.mutated = true;
+      }
+      if (studioMod && typeof studioMod.call === 'function') {
+        const handled = await studioMod.call(agent, name, a, signal, {
+          root: () => s.root, access: () => state.access, approve: sAskUser, fit, web: sWeb,
+          onSkillLoad, onSkillMiss,
+        });
+        if (handled !== undefined) { if (name !== 'todo_write' && !brainTools.NAMES.has(name)) s.work++; return handled; }
+      }
+      if (name !== 'todo_write' && !brainTools.NAMES.has(name)) s.work++;
+      if (brainTools.NAMES.has(name)) return !s.brain ? { error: 'Brain mode is off, so the brain is not available. Answer from what you can see.' } : fit(await brainTools.call(agent, name, a));
+      for (const [grp, extra] of [[sFiles, false], [sShell, true], [sView, true], [sImages, false], [sWeb, true]]) {
+        if (grp.defs.some((d) => d.name === name)) return fit(await (extra ? grp.call(agent, name, a, signal) : grp.call(agent, name, a)));
+      }
+      if (browserTools.NAMES.has(name)) {
+        const wasOpen = browserTools.isOpen();
+        const out = fit(await browserTools.call(agent, name, a, { approve: sAskUser }));
+        if (browserTools.isOpen() !== wasOpen) state.toolsRev++;
+        return out;
+      }
+      if (decisionTools.enabled() && decisionTools.defs.some((d) => d.name === name)) return fit(await decisionTools.call(name, a));
+      if (pluginTools.defs.some((d) => d.name === name)) return agent !== 'main' ? { error: 'Only the lead can work on plugins.' } : fit(await pluginTools.call(name, a));
+      if (skillTools.NAMES.has(name)) {
+        if (name === 'skill_save' && state.access !== 'turbo' && !(s.approver && await s.approver({ agent, command: 'skill_save ' + String(a.id || '').slice(0, 40), description: 'Save a skill that every agent can use.' }))) return { error: 'Saving the skill was not allowed.' };
+        return fit(await skillTools.call(name, a, { brain: s.brain, onSkillLoad, onSkillMiss }));
+      }
+      if (managerTools.NAMES.has(name)) {
+        if (agent !== 'main') return { error: 'Only the main agent can inspect or configure managers.' };
+        if (managerTools.MUTATING.has(name) && state.access !== 'turbo') {
+          const target = String(a.title || a.id || a.manager_id || a.section_id || '').slice(0, 40);
+          if (!(s.approver && await s.approver({ agent, command: name + (target ? ' ' + target : ''), description: 'Create, edit, or organize a Manager configuration.' }))) return { error: 'Updating the manager configuration was not allowed.' };
+        }
+        return fit(await managerTools.call(name, a));
+      }
+      if (designTools.defs.some((d) => d.name === name)) return fit(await designTools.call(name, a, { root: s.root }));
+      if (plugins.defs().some((d) => d.name === name)) {
+        if (state.access !== 'turbo' && !(s.approver && await s.approver({ agent, command: name, description: 'Run an installed plugin tool.' }))) return { error: 'Plugin tool not allowed.' };
+        return fit(await plugins.call(agent, name, a, signal));
+      }
+      if (name === 'todo_write') {
+        const { todos: list, reply } = rust.callSync('harness.normalize_todos', { args: a });
+        sTodos.set(agent, list); s.sink({ type: 'todo', agent, todos: list }); return reply;
+      }
+      if (name === 'goal_update') {
+        const g = rust.callSync('harness.eval_goal_update', { agent, args: a });
+        if (g.error) return g; s.sink({ type: 'goal', status: g.status, summary: g.summary }); return g.reply;
+      }
+      if (name === 'goal_set') {
+        const goalText = cut(a.goal, 260);
+        if (!goalText) return { error: 'goal is required.' };
+        s.sink({ type: 'goal_set', goal: goalText, checks: Array.isArray(a.checks) ? a.checks : [] });
+        return 'Goal set: ' + goalText;
+      }
+      if (name === 'present') {
+        const p = rust.callSync('harness.prepare_present', { root: s.root || '', args: a });
+        if (p.error) return { error: p.error }; if (Array.isArray(p.shown) && p.shown.length) s.sink({ type: 'present', files: p.shown }); return p.reply;
+      }
+      if (name === 'present_files') {
+        if (agent !== 'main') return { error: 'Only the main agent can show files to the user.' };
+        const list = Array.isArray(a.files) ? a.files.map((p) => rel(s.root, p)).filter(Boolean) : [];
+        if (list.length) s.sink({ type: 'present', files: list }); return 'Shown to the user: ' + (list.join(', ') || 'none') + '.';
+      }
+      if (name === 'request_workspace') {
+        if (agent !== 'main') return { error: 'Only the main agent can request a workspace folder.' };
+        if (!s.scratch && s.root) return JSON.stringify({ ok: true, workspace: s.root, already_open: true });
+        if (!s.questioner) return JSON.stringify({ skipped: true, reason: 'Interactive workspace picker is not attached in this mode.' });
+        try {
+          const res = await s.questioner({ kind: 'workspace', title: 'Workspace needed', reason: cut(a.reason, 220), suggestedName: cut(a.suggested_name, 80) }, signal);
+          if (res && res.ok && res.project && typeof res.project.path === 'string' && res.project.path) {
+            s.root = res.project.path; s.scratch = false; sFiles.forgetGrants(); sImages.forgetGrants();
+            return JSON.stringify({ ok: true, workspace: res.project.path, name: res.project.name || '', message: 'Workspace is now open at ' + res.project.path + '. All file and shell tools now run inside it with relative paths.' });
+          }
+          return typeof res === 'string' ? res : JSON.stringify(res || { cancelled: true });
+        } catch (e) { return { error: (e && e.message) || 'Workspace request cancelled.' }; }
+      }
+      if (name === 'ask_user') {
+        if (agent !== 'main') return { error: 'Only the main agent can ask interactive questions.' };
+        const parsed = rust.callSync('harness.parse_ask_user', { args: a });
+        if (parsed && parsed.error) return { error: parsed.error };
+        const questions = parsed && Array.isArray(parsed.questions) ? parsed.questions : [];
+        if (!questions.length) return { error: 'Provide at least one question.' };
+        if (!s.questioner) return JSON.stringify({ skipped: true, reason: 'Interactive questions are not attached in this mode.' });
+        try { const res = await s.questioner({ title: (parsed && parsed.title) || cut(a.title, 80), questions }, signal); return typeof res === 'string' ? res : JSON.stringify(res); }
+        catch (e) { return { error: (e && e.message) || 'Question cancelled.' }; }
+      }
+      return { error: 'Unknown tool: ' + name };
+    } catch (e) { return { error: (e && e.message) || 'Tool failed.' }; }
+  }
+
+  const sDescribe = (name, args) => {
+    if (name === 'write' && !(args && typeof args.path === 'string' && args.path.trim())) return null;
+    if (name === 'apply_patch' && !(args && typeof args.patch === 'string' && args.patch.trim())) return null;
+    const studioMod = studios().get(s.studio);
+    if (studioMod && typeof studioMod.describe === 'function') {
+      const own = studioMod.describe(name, args, (n, a) => rust.callSync('harness.describe', { studio: s.studio, name: String(n || ''), args: a || {} }));
+      if (own) return own;
+    }
+    return rust.callSync('harness.describe', { studio: s.studio, name: String(name || ''), args: args || {} });
+  };
+  const sParallel = (name, args) => {
+    const studioMod = studios().get(s.studio);
+    if (studioMod && typeof studioMod.parallel === 'function') {
+      const custom = studioMod.parallel(name, args);
+      if (typeof custom === 'boolean') return custom;
+    }
+    return rust.callSync('harness.parallel', { studio: s.studio, name: String(name || ''), args: args || {} });
+  };
+
+  return {
+    studio: () => s.studio,
+    root: () => s.root,
+    defsFor: sDefsFor,
+    call: sCall,
+    describe: sDescribe,
+    parallel: sParallel,
+    environment: () => rust.callSync('harness.environment', { root: s.root || '', isWindows: process.platform === 'win32', hasRoot: Boolean(s.root), scratch: s.scratch }),
+    projectNotes: () => (s.scratch ? '' : agentsMd.projectNotes(s.root)),
+    brainPrompt: (bOpts) => (s.brain ? brainPrompt.text(bOpts) : ''),
+    brainStats: () => ({ work: s.work, wrote: brain.writeCount() - s.brainBase }),
+    skillTracking: () => ({ active: [...sSkillTurn.active.values()], misses: [...sSkillTurn.misses], tools: [...sSkillTurn.tools], mutated: sSkillTurn.mutated }),
+    killJobs: () => sShell.killAll(),
+  };
+}
 
 module.exports = {
-  defsFor, call, describe, parallel, environment, isLooking, projectNotes, fit, spillDir,
-  setRoot: (p) => { state.root = p || null; files.forgetGrants(); images.forgetGrants(); },
+  defsFor, call, describe, parallel, environment, isLooking, projectNotes, fit, spillDir, createSessionContext,
+  setRoot: (p, opts) => { state.root = p || null; state.scratch = Boolean(p && opts && opts.scratch); files.forgetGrants(); images.forgetGrants(); },
   root: () => state.root,
+  isScratch: () => state.scratch,
+  toolsRevision: () => state.toolsRev,
   setBrain: (on) => { state.brain = on === true; state.work = 0; state.brainBase = brain.writeCount(); },
+  resetSkillTracking: () => { skillTurn.active.clear(); skillTurn.misses.clear(); skillTurn.tools.clear(); skillTurn.mutated = false; },
+  skillTracking: () => ({ active: [...skillTurn.active.values()], misses: [...skillTurn.misses], tools: [...skillTurn.tools], mutated: skillTurn.mutated }),
   brainStats: () => ({ work: state.work, wrote: brain.writeCount() - state.brainBase }),
   brainOn: () => state.brain,
   talkOn: () => state.brain && Boolean(brain.root()),
@@ -152,6 +401,7 @@ module.exports = {
   brainTasks,
   setAccess: (a) => { state.access = a === 'ask' ? 'ask' : 'turbo'; files.forgetGrants(); images.forgetGrants(); },
   setStudio: (id) => { state.studio = id || 'base'; },
+  studio: () => state.studio,
   setApprover: (fn) => { state.approver = typeof fn === 'function' ? fn : null; },
   setQuestioner: (fn) => { state.questioner = typeof fn === 'function' ? fn : null; },
   setBrowserHost: (host) => browserTools.setHost(host),

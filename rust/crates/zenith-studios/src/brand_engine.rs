@@ -612,35 +612,36 @@ pub fn build_kit_html(seed: &BrandSeed, css_text: &str) -> String {
 <style>
 {css_text}
 *{{box-sizing:border-box}}
-html,body{{margin:0;background:var(--bg);color:var(--fg);font:400 15px/1.5 var(--font-body);overflow-x:clip;transition:background .22s ease,color .22s ease}}
-.kit{{min-height:100dvh;display:flex;flex-direction:column;background-image:linear-gradient(color-mix(in srgb,var(--fg) 5%,transparent) 1px,transparent 1px),linear-gradient(90deg,color-mix(in srgb,var(--fg) 5%,transparent) 1px,transparent 1px);background-size:44px 44px}}
-.top{{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;padding:18px 32px;border-bottom:1.5px solid var(--fg)}}
-.mark{{font:800 clamp(18px,2.2vw,24px)/1.05 "Barlow Condensed",var(--font-display),sans-serif;letter-spacing:-0.01em;text-transform:uppercase;white-space:nowrap}}
+html,body{{margin:0;background:var(--bg);color:var(--fg);font:400 15px/1.55 var(--font-body);overflow-x:clip;transition:background .2s ease,color .2s ease}}
+.kit{{min-height:100dvh;display:flex;flex-direction:column}}
+.top{{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;padding:18px 32px;border-bottom:1px solid var(--border)}}
+.mark{{font:700 clamp(18px,2.2vw,22px)/1.1 var(--font-display),sans-serif;letter-spacing:-0.015em;white-space:nowrap}}
 .top-acts{{display:flex;flex-wrap:wrap;align-items:center;gap:10px}}
-.pill{{height:34px;padding:0 15px;border-radius:999px;border:0;background:var(--accent);color:var(--bg);font:600 12.5px/1 var(--font-mono);cursor:pointer;transition:transform 140ms ease}}
-.pill:active{{transform:scale(0.96)}}
-.frame-btn{{height:34px;padding:0 14px;border:1.5px solid var(--fg);background:transparent;color:var(--fg);font:600 12.5px/1 var(--font-mono);cursor:pointer;transition:background 140ms,color 140ms}}
-.frame-btn:hover{{background:var(--fg);color:var(--bg)}}
-.poster{{position:relative;padding:44px 32px 36px;display:grid;grid-template-columns:1.1fr 0.9fr;gap:28px;align-items:end;border-bottom:1.5px solid var(--fg);overflow:hidden}}
-.corner{{position:absolute;width:14px;height:14px;border-color:var(--accent);border-style:solid;pointer-events:none}}
-.c-tl{{top:14px;left:14px;border-width:2px 0 0 2px}}.c-tr{{top:14px;right:14px;border-width:2px 2px 0 0}}
-.c-bl{{bottom:14px;left:14px;border-width:0 0 2px 2px}}.c-br{{bottom:14px;right:14px;border-width:0 2px 2px 0}}
-h1{{margin:0;font-family:"Barlow Condensed",var(--font-display),sans-serif;font-weight:800;font-size:clamp(54px,8.5vw,124px);line-height:0.88;letter-spacing:-0.03em;text-transform:uppercase;color:var(--fg);transition:transform 120ms ease}}
-.sub{{margin:16px 0 0;max-width:44ch;color:var(--muted);font-size:15px}}
-.wave-stage{{width:100%;height:210px;display:block}}
-.specimen{{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:20px 32px;border-bottom:1.5px solid var(--fg)}}
-.tile{{height:210px;display:grid;place-items:center;border-radius:4px;background:var(--fg);color:var(--accent);font-family:var(--font-display),sans-serif;font-weight:700;font-size:clamp(84px,11vw,148px);line-height:1;user-select:none;transition:background 180ms,color 180ms,border-radius 180ms}}
-.tile.alt{{background:var(--accent);color:var(--fg)}}
-.tile.soft{{background:var(--surface);color:var(--fg);border:1.5px solid var(--fg)}}
+.pill{{height:34px;padding:0 16px;border-radius:var(--radius-sm);border:0;background:var(--accent);color:var(--bg);font:600 12.5px/1 var(--font-body);cursor:pointer;transition:opacity 140ms ease,transform 140ms ease}}
+.pill:hover{{opacity:0.9}}.pill:active{{transform:scale(0.97)}}
+.frame-btn{{height:34px;padding:0 14px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--surface);color:var(--fg);font:600 12.5px/1 var(--font-body);cursor:pointer;transition:border-color 140ms,background 140ms}}
+.frame-btn:hover{{border-color:var(--fg)}}
+.hero{{padding:48px 32px 36px;display:grid;grid-template-columns:1.25fr 0.75fr;gap:32px;align-items:end;border-bottom:1px solid var(--border)}}
+h1{{margin:0;font-family:var(--font-display),sans-serif;font-weight:800;font-size:clamp(44px,7.5vw,108px);line-height:0.94;letter-spacing:-0.03em;color:var(--fg)}}
+.sub{{margin:16px 0 0;max-width:48ch;color:var(--muted);font-size:15px}}
+.meta-card{{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:20px;display:grid;gap:12px}}
+.meta-row{{display:flex;justify-content:space-between;gap:12px;font:500 12.5px/1.3 var(--font-mono);color:var(--muted);border-bottom:1px solid var(--border);padding-bottom:8px}}
+.meta-row:last-child{{border-bottom:0;padding-bottom:0}}
+.meta-row strong{{color:var(--fg);font-weight:600}}
+.specimen{{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;padding:24px 32px;border-bottom:1px solid var(--border)}}
+.tile{{height:180px;display:grid;place-items:center;border-radius:var(--radius);background:var(--fg);color:var(--bg);font-family:var(--font-display),sans-serif;font-weight:700;font-size:clamp(72px,9vw,128px);line-height:1;user-select:none;transition:background 180ms,color 180ms}}
+.tile.alt{{background:var(--accent);color:var(--bg)}}
+.tile.soft{{background:var(--surface);color:var(--fg);border:1px solid var(--border)}}
 .tile span{{display:inline-block;transition:transform 80ms linear}}
-.controls-bar{{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:20px;padding:16px 32px;border-bottom:1.5px solid var(--fg)}}
-.slider-grp{{display:flex;align-items:center;gap:12px;font:500 12.5px/1 var(--font-mono)}}
-.slider-grp input[type="range"]{{width:140px;accent-color:var(--accent);cursor:pointer}}
-.swatches{{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:6px;padding:18px 32px 32px}}
+.controls-bar{{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:18px;padding:18px 32px;border-bottom:1px solid var(--border)}}
+.slider-grp{{display:flex;align-items:center;gap:10px;font:500 12.5px/1 var(--font-mono);color:var(--muted)}}
+.slider-grp input[type="range"]{{width:136px;accent-color:var(--accent);cursor:pointer}}
+.sample-input{{height:34px;padding:0 12px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--surface);color:var(--fg);font:400 13px/1 var(--font-body);min-width:200px}}
+.swatches{{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:8px;padding:20px 32px 36px}}
 .sw{{background:transparent;border:0;padding:0;text-align:left;cursor:pointer;font:500 10.5px/1.2 var(--font-mono);color:var(--muted)}}
-.sw-box{{display:block;height:38px;border-radius:var(--radius-sm);margin-bottom:5px;transition:transform 140ms ease}}
+.sw-box{{display:block;height:40px;border-radius:var(--radius-sm);margin-bottom:5px;transition:transform 140ms ease}}
 .sw:hover .sw-box{{transform:translateY(-2px)}}
-@media(max-width:860px){{.poster{{grid-template-columns:1fr}}.specimen{{grid-template-columns:repeat(2,1fr)}}.swatches{{grid-template-columns:repeat(5,1fr)}}}}
+@media(max-width:860px){{.hero{{grid-template-columns:1fr}}.specimen{{grid-template-columns:repeat(2,1fr)}}.swatches{{grid-template-columns:repeat(5,1fr)}}}}
 @media(prefers-reduced-motion:reduce){{*{{transition:none!important}}}}
 </style>
 </head>
@@ -649,34 +650,37 @@ h1{{margin:0;font-family:"Barlow Condensed",var(--font-display),sans-serif;font-
   <header class="top" data-od-id="kit-header">
     <span class="mark" data-od-id="kit-brand">{name}</span>
     <div class="top-acts">
-      <button type="button" class="pill" id="kitReset" data-od-id="kit-reset">Reset</button>
-      <button type="button" class="frame-btn" id="kitInvert" data-od-id="kit-theme-toggle" onclick="document.body.classList.toggle('dark')">Invert Polarity ↗</button>
+      <button type="button" class="frame-btn" id="kitReset" data-od-id="kit-reset">Reset</button>
+      <button type="button" class="pill" id="kitInvert" data-od-id="kit-theme-toggle" onclick="document.body.classList.toggle('dark')">Toggle Polarity</button>
     </div>
   </header>
 
-  <section class="poster" data-od-id="kit-poster">
-    <span class="corner c-tl" aria-hidden="true"></span><span class="corner c-tr" aria-hidden="true"></span>
-    <span class="corner c-bl" aria-hidden="true"></span><span class="corner c-br" aria-hidden="true"></span>
+  <section class="hero" data-od-id="kit-hero">
     <div>
-      <h1 id="kitTitle" data-od-id="kit-title">{name}</h1>
+      <h1 id="kitTitle" contenteditable="true" spellcheck="false" data-od-id="kit-title">{name}</h1>
       <p class="sub" data-od-id="kit-subtitle">{tagline}</p>
     </div>
-    <svg class="wave-stage" id="kitWave" viewBox="0 0 620 210" aria-hidden="true"></svg>
+    <aside class="meta-card" data-od-id="kit-token-summary">
+      <div class="meta-row"><span>Display</span><strong>var(--font-display)</strong></div>
+      <div class="meta-row"><span>Body</span><strong>var(--font-body)</strong></div>
+      <div class="meta-row"><span>Mono</span><strong>var(--font-mono)</strong></div>
+      <div class="meta-row"><span>Accent</span><strong id="kitAccentVal">var(--accent)</strong></div>
+    </aside>
   </section>
 
   <section class="specimen" id="kitSpecimen" data-od-id="kit-specimen">
-    <div class="tile" data-od-id="spec-a"><span>A</span></div>
-    <div class="tile alt" data-od-id="spec-b"><span>a</span></div>
+    <div class="tile" data-od-id="spec-a"><span>Aa</span></div>
+    <div class="tile alt" data-od-id="spec-b"><span>Bb</span></div>
     <div class="tile soft" data-od-id="spec-c"><span>&amp;</span></div>
-    <div class="tile alt" data-od-id="spec-d"><span>g</span></div>
+    <div class="tile soft" data-od-id="spec-d"><span>09</span></div>
   </section>
 
   <section class="controls-bar" data-od-id="kit-controls">
     <label class="slider-grp">Weight <input id="slWeight" type="range" min="400" max="900" step="50" value="700" data-od-id="slider-weight"></label>
-    <label class="slider-grp">Stretch <input id="slWidth" type="range" min="70" max="135" step="5" value="100" data-od-id="slider-width"></label>
-    <label class="slider-grp">Wave Bend <input id="slBend" type="range" min="10" max="95" step="1" value="56" data-od-id="slider-bend"></label>
-    <button type="button" class="pill" data-od-id="btn-primary">Preview Token Action</button>
-    <button type="button" class="frame-btn" data-od-id="btn-secondary">Inspect Specs ↗</button>
+    <label class="slider-grp">Track <input id="slTrack" type="range" min="-6" max="12" step="1" value="0" data-od-id="slider-track"></label>
+    <input class="sample-input" id="kitSampleIn" type="text" placeholder="Type to preview heading..." data-od-id="input-sample" />
+    <button type="button" class="pill" data-od-id="btn-primary">Primary Action</button>
+    <button type="button" class="frame-btn" data-od-id="btn-secondary">Secondary Action</button>
   </section>
 
   <section class="swatches" data-od-id="kit-palette">{swatches_html}</section>
@@ -684,46 +688,34 @@ h1{{margin:0;font-family:"Barlow Condensed",var(--font-display),sans-serif;font-
 <script>
 const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{edit_defaults}/*EDITMODE-END*/;
 (() => {{
-  const svg = document.getElementById('kitWave');
   const slW = document.getElementById('slWeight');
-  const slX = document.getElementById('slWidth');
-  const slB = document.getElementById('slBend');
-  const glyphs = [...document.querySelectorAll('#kitSpecimen .tile span')];
-  let phase = 0;
+  const slT = document.getElementById('slTrack');
+  const title = document.getElementById('kitTitle');
+  const sampleIn = document.getElementById('kitSampleIn');
+  const accentLbl = document.getElementById('kitAccentVal');
+  const glyphs = [...document.querySelectorAll('#kitSpecimen .tile')];
 
-  function drawWave() {{
-    if (!svg) return;
-    const amp = Number(slB.value) || 56;
-    const strands = [0, 0.7, 1.4];
-    svg.innerHTML = strands.map((off, idx) => {{
-      let d = '';
-      for (let x = 0; x <= 620; x += 14) {{
-        const y = 105 + Math.sin(x * 0.016 + phase + off) * amp * Math.sin((x / 620) * Math.PI);
-        d += (x === 0 ? 'M' : 'L') + x + ' ' + y.toFixed(1) + ' ';
-      }}
-      return '<path d="' + d + '" fill="none" stroke="var(--accent)" stroke-width="5.5" stroke-linecap="round" stroke-opacity="' + (1 - idx * 0.22) + '"/>';
-    }}).join('');
-  }}
-  function applyGlyphs() {{
+  function applyType() {{
     const w = slW.value;
-    const sx = (Number(slX.value) / 100).toFixed(2);
-    glyphs.forEach((g) => {{
-      g.parentElement.style.fontWeight = w;
-      g.style.transform = 'scaleX(' + sx + ')';
-    }});
+    const tr = (Number(slT.value) / 100).toFixed(2) + 'em';
+    glyphs.forEach((g) => {{ g.style.fontWeight = w; }});
+    if (title) {{ title.style.fontWeight = w; title.style.letterSpacing = tr; }}
   }}
-  [slW, slX, slB].forEach((el) => el && el.addEventListener('input', () => {{ applyGlyphs(); drawWave(); }}));
+  [slW, slT].forEach((el) => el && el.addEventListener('input', applyType));
+  if (sampleIn && title) {{
+    sampleIn.addEventListener('input', () => {{ title.textContent = sampleIn.value || '{name}'; }});
+  }}
   document.getElementById('kitReset').addEventListener('click', () => {{
-    slW.value = '700'; slX.value = '100'; slB.value = '56';
-    applyGlyphs(); drawWave();
+    slW.value = '700'; slT.value = '0';
+    if (sampleIn) sampleIn.value = '';
+    if (title) title.textContent = '{name}';
+    applyType();
   }});
   document.querySelectorAll('.sw[data-hex]').forEach((b) => b.addEventListener('click', () => {{
     document.documentElement.style.setProperty('--accent', b.dataset.hex);
+    if (accentLbl) accentLbl.textContent = b.dataset.hex;
   }}));
-  const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  function tick() {{ phase += 0.032; drawWave(); if (!reduced) requestAnimationFrame(tick); }}
-  applyGlyphs(); drawWave();
-  if (!reduced) requestAnimationFrame(tick);
+  applyType();
 }})();
 </script>
 </body>
@@ -763,6 +755,154 @@ pub fn build_tokens_json(seed: &BrandSeed) -> String {
         "spaceUnit": seed.space_unit,
     }))
     .unwrap_or_else(|_| "{}".to_string())
+}
+
+/// Generate a complete brand system (seed, variables.css, DESIGN.md, kit.html, tokens.json)
+/// and optionally persist the four artifacts under `root/outDir`.
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn generate_brand_system(
+    opts: &serde_json::Value,
+    fetched_html: &str,
+    root: Option<&std::path::Path>,
+) -> serde_json::Value {
+    let url = opts
+        .get("url")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let mut scraped = scrape_css_and_html(fetched_html, url);
+    let inline_html = opts
+        .get("html")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let inline_css = opts
+        .get("css")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if !inline_html.is_empty() || !inline_css.is_empty() {
+        let extra = scrape_css_and_html(&format!("{inline_html}\n{inline_css}"), url);
+        scraped.colors.extend(extra.colors);
+        scraped.fonts.extend(extra.fonts);
+        if scraped.title.is_empty() {
+            scraped.title = extra.title;
+        }
+        if scraped.description.is_empty() {
+            scraped.description = extra.description;
+        }
+    }
+    let mut colors: Vec<String> = opts
+        .get("colors")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_string)
+        .collect();
+    colors.extend(scraped.colors);
+    let mut fonts: Vec<String> = opts
+        .get("fonts")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    fonts.extend(scraped.fonts);
+    let name = opts
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| (!scraped.title.is_empty()).then_some(scraped.title.as_str()))
+        .unwrap_or("Custom Design System");
+    let tagline = opts
+        .get("tagline")
+        .or_else(|| opts.get("description"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&scraped.description);
+    let radius = opts
+        .get("radius")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok());
+    let space_unit = opts
+        .get("spaceUnit")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok());
+    let mut seed = build_seed(
+        name,
+        tagline,
+        url,
+        &colors,
+        &fonts,
+        opts.get("accent").and_then(serde_json::Value::as_str),
+        opts.get("background").and_then(serde_json::Value::as_str),
+        opts.get("foreground").and_then(serde_json::Value::as_str),
+        opts.get("scheme").and_then(serde_json::Value::as_str),
+        radius,
+        space_unit,
+    );
+    if let Some(s) = opts.get("surface").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()) {
+        seed.color_surface = s.to_string();
+    }
+    if let Some(s) = opts.get("muted").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()) {
+        seed.color_muted = s.to_string();
+    }
+    if let Some(s) = opts.get("border").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()) {
+        seed.color_border = s.to_string();
+    }
+    if let Some(s) = opts.get("fontDisplay").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty())
+        && fonts.is_empty()
+    {
+        seed.font_display = s.to_string();
+    }
+    if let Some(s) = opts.get("fontBody").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty())
+        && fonts.is_empty()
+    {
+        seed.font_body = s.to_string();
+    }
+    if let Some(s) = opts.get("fontMono").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()) {
+        seed.font_mono = s.to_string();
+    }
+    let variables_css = build_variables_css(&seed);
+    let design_md = build_design_md(&seed, &variables_css);
+    let kit_html = build_kit_html(&seed, &variables_css);
+    let tokens_json = build_tokens_json(&seed);
+    let mut written = Vec::new();
+    if let Some(r) = root
+        && opts.get("write").and_then(serde_json::Value::as_bool) != Some(false)
+    {
+        let raw_dir = opts
+            .get("outDir")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| format!("design/{}", seed.slug), str::to_string);
+        let dir_rel = raw_dir.trim_start_matches(['/', '\\']).replace('\\', "/");
+        if !dir_rel.contains("..") {
+            let out_abs = r.join(&dir_rel);
+            if std::fs::create_dir_all(&out_abs).is_ok() {
+                for (fname, content) in [
+                    ("DESIGN.md", design_md.as_str()),
+                    ("variables.css", variables_css.as_str()),
+                    ("tokens.json", tokens_json.as_str()),
+                    ("kit.html", kit_html.as_str()),
+                ] {
+                    if std::fs::write(out_abs.join(fname), content).is_ok() {
+                        written.push(format!("{dir_rel}/{fname}"));
+                    }
+                }
+            }
+        }
+    }
+    serde_json::json!({
+        "ok": true,
+        "seed": seed,
+        "files": written,
+        "variablesCss": variables_css,
+        "designMd": design_md,
+        "kitHtml": kit_html,
+        "tokensJson": tokens_json,
+    })
 }
 
 #[cfg(test)]

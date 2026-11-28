@@ -4,13 +4,12 @@ Each studio in Zenith is self-contained inside `app/studios/<id>/` with its own 
 
 ## Layout
 
-- `registry.cjs` — Ordered master catalog of all studios (`base`, `design`, `content`, `studio3d`, `trader`, `automation`), capability flags, and lazy lookup helpers.
+- `registry.cjs` — Ordered master catalog of all studios (`base`, `design`, `trader`, `content`, `automation`), capability flags, and lazy lookup helpers.
 - `shared.cjs` — Shared tool/prompt/helper bridge re-exporting Base harness building blocks (`fs`, `shell`, `view`, `images`, `web`, `browser`, `designs`, `skills`, `managers`, `brain`, `plugins`, `decision`, `todo`, `goal`, `present`, `ask_user`). Any studio can import exact pieces it needs from here (or from another studio).
 - `base/` — **Base Studio**: Default Zenith multi-agent studio (subagents/swarm, Brain vault, Incognito, orbital stage, Managers Studio, full skill library).
 - `design/` — **Design Studio**: Reverse-engineered OpenDesign + Claude Code design/design-system harness + Base agent primitives. Single-agent mode only (no subagents, no Brain mode, no Incognito, no middle orb). Drives the Left Components Board and Middle Preview Board.
+- `trader/` — **Trader**: Separated empty template studio with its own isolated `harness.cjs`, `backend.cjs`, and empty left/middle UI panes.
 - `content/` — **Content Studio** (placeholder)
-- `studio3d/` — **3D Studio** (placeholder)
-- `trader/` — **Trader** (placeholder)
 - `automation/` — **Automation** (placeholder)
 
 ## Adding or Adapting a Studio

@@ -1,20 +1,5 @@
 'use strict';
-
-// "Always build a brain": with Brain mode on, the project has a brain before the first agent starts, so no
-// model has to remember to make one. A new brain comes with
-//   - Home.md, the map,
-//   - coloured groups for the kinds of notes it will hold (Tasks yellow, Project blue, Decisions green, …),
-//     so the graph reads by colour from the first note on,
-//   - a seed read from the workspace itself: the layout, the stack and commands, the README's opening. Only
-//     what the files say, never a guess; agents correct and extend it as they learn.
-// The task lists (Tasks/) join it when a job starts (brain-tasks.cjs).
-
-const fs = require('node:fs');
-const path = require('node:path');
-const brain = require('./brain.cjs');
-const rust = require('./rust-bridge.cjs');
-
-// The brain of the open project: made when there is none, coloured, seeded once.
+const fs = require('node:fs'), path = require('node:path'), brain = require('./brain.cjs'), rust = require('./rust-bridge.cjs');
 function ensure() {
   const root = brain.root();
   if (!root) return { ok: false, error: 'No project is open.' };
@@ -23,15 +8,10 @@ function ensure() {
   if (!name) {
     const made = brain.createBrain(brain.brainName(path.basename(root)) || 'Main', {
       purpose: 'What the agents of ' + (path.basename(root) || 'this project') + ' know and are doing: decisions, how-tos, gotchas and the task lists (Tasks/) the team works from.',
-    });
-    if (!made.ok) return { ok: false, error: made.error };
-    name = made.id;
-    created = true;
+    }); if (!made.ok) return { ok: false, error: made.error }; name = made.id; created = true;
   }
   brain.ensureKindGroups(name);
-  const seeded = [];
-  const rootDir = path.join(brain.brainsRoot(), name);
-  const marker = path.join(rootDir, '.zenith', 'seeded.json');
+  const seeded = [], rootDir = path.join(brain.brainsRoot(), name), marker = path.join(rootDir, '.zenith', 'seeded.json');
   if (!fs.existsSync(marker) && brain.list(name).count <= 1) {
     const notes = rust.callSync('knowledge.brain.seed_notes', { root, today: new Date().toISOString().slice(0, 10) });
     if (Array.isArray(notes) && notes.length) {
@@ -44,5 +24,4 @@ function ensure() {
   }
   return { ok: true, brain: name, created, seeded };
 }
-
 module.exports = { ensure };

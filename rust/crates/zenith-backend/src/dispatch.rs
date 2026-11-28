@@ -42,7 +42,6 @@ use zenith_knowledge::{
     library::{
         self as kb_library, PresetDoc, SkillDoc, load_skills, parse_frontmatter, search_skills,
     },
-    news as knowledge_news,
     projects::{ProjectsState, clean_name, ensure_project, folder_name, load_state, save_state},
 };
 use zenith_plugins::{
@@ -145,7 +144,6 @@ pub struct BackendState {
     schedulers: Mutex<BTreeMap<String, Scheduler>>,
     fs_tools: Mutex<FsToolEngine>,
     shell: ShellManager,
-    news: Mutex<knowledge_news::NewsEngine>,
     swarm_orch: Mutex<zenith_swarm::orchestrator::SwarmEngine>,
     wire_streams: Mutex<BTreeMap<u64, swarm_wires::WireStream>>,
     cli_outputs: Mutex<BTreeMap<u64, codex_engine::CliOutput>>,
@@ -1280,6 +1278,78 @@ impl BackendState {
                 let hits = search_skills(&docs, query, brain, limit);
                 Ok(serde_json::to_value(hits)?)
             }
+            "knowledge.library.smart_search" => {
+                let builtin = Path::new(req_str(p, "builtinDir")?);
+                let ext = opt_str(p, "extensionDir").map(Path::new);
+                let extra_skills: Vec<SkillDoc> = p
+                    .get("extraSkills")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                let query = opt_str(p, "query").unwrap_or("");
+                let tags = opt_str_vec(p, "tags");
+                let brain = p.get("brain").and_then(Value::as_bool).unwrap_or(false);
+                let limit = opt_usize(p, "limit").unwrap_or(8);
+                let docs = kb_library::load_skills_with_extras(builtin, ext, &extra_skills);
+                let res = kb_library::smart_search_skills(&docs, query, &tags, brain, limit);
+                Ok(serde_json::to_value(res)?)
+            }
+            "knowledge.library.skill_tree" => {
+                let builtin = Path::new(req_str(p, "builtinSkillsDir")?);
+                let ext = opt_str(p, "extSkillsDir").filter(|s| !s.is_empty()).map(Path::new);
+                let extra_skills: Vec<SkillDoc> = p
+                    .get("extraSkills")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                Ok(kb_library::skill_tree(builtin, ext, &extra_skills))
+            }
+            "knowledge.library.read_skill_file" => {
+                let builtin = Path::new(req_str(p, "builtinSkillsDir")?);
+                let ext = opt_str(p, "extSkillsDir").filter(|s| !s.is_empty()).map(Path::new);
+                let id = req_str(p, "id")?;
+                let rel = opt_str(p, "path").unwrap_or("SKILL.md");
+                Ok(kb_library::read_skill_file(builtin, ext, id, rel))
+            }
+            "knowledge.library.write_skill_file" => {
+                let builtin = Path::new(req_str(p, "builtinSkillsDir")?);
+                let ext = Path::new(req_str(p, "extSkillsDir")?);
+                let id = req_str(p, "id")?;
+                let rel = opt_str(p, "path").unwrap_or("SKILL.md");
+                let content = req_str(p, "content")?;
+                Ok(kb_library::write_skill_file(builtin, ext, id, rel, content))
+            }
+            "knowledge.library.patch_skill_file" => {
+                let builtin = Path::new(req_str(p, "builtinSkillsDir")?);
+                let ext = Path::new(req_str(p, "extSkillsDir")?);
+                let id = req_str(p, "id")?;
+                let rel = opt_str(p, "path").unwrap_or("SKILL.md");
+                let old_str = req_str(p, "oldStr")?;
+                let new_str = req_str(p, "newStr")?;
+                let replace_all = p.get("replaceAll").and_then(Value::as_bool).unwrap_or(false);
+                Ok(kb_library::patch_skill_file(builtin, ext, id, rel, old_str, new_str, replace_all))
+            }
+            "knowledge.library.rename_skill_entry" => {
+                let ext = Path::new(req_str(p, "extSkillsDir")?);
+                let old_id = req_str(p, "oldId")?;
+                let new_id = opt_str(p, "newId");
+                let old_path = opt_str(p, "oldPath");
+                let new_path = opt_str(p, "newPath");
+                Ok(kb_library::rename_skill_entry(ext, old_id, new_id, old_path, new_path))
+            }
+            "knowledge.library.delete_skill_entry" => {
+                let builtin = Path::new(req_str(p, "builtinSkillsDir")?);
+                let ext = Path::new(req_str(p, "extSkillsDir")?);
+                let id = req_str(p, "id")?;
+                let rel = opt_str(p, "path");
+                Ok(kb_library::delete_skill_entry(builtin, ext, id, rel))
+            }
+            "knowledge.library.validate_skill" => {
+                let builtin = Path::new(req_str(p, "builtinSkillsDir")?);
+                let ext = opt_str(p, "extSkillsDir").filter(|s| !s.is_empty()).map(Path::new);
+                let id = req_str(p, "id")?;
+                Ok(kb_library::validate_skill(builtin, ext, id))
+            }
             "knowledge.library.load_studio_skills" => {
                 let studio = opt_str(p, "studioDir").filter(|s| !s.is_empty()).map(Path::new);
                 let fallbacks = opt_str_vec(p, "fallbackIds");
@@ -1295,6 +1365,81 @@ impl BackendState {
                 let query = opt_str(p, "query").unwrap_or("");
                 let limit = opt_usize(p, "limit").unwrap_or(10);
                 Ok(Value::Array(kb_library::search_studio_skills(skills, query, limit)))
+            }
+            "knowledge.governance.extract_rules" => {
+                let id = req_str(p, "id")?;
+                let title = opt_str(p, "title").unwrap_or("");
+                let body = opt_str(p, "body").unwrap_or("");
+                let rules = opt_str_vec(p, "rules");
+                Ok(serde_json::to_value(
+                    zenith_knowledge::governance::extract_skill_rules(id, title, body, &rules),
+                )?)
+            }
+            "knowledge.governance.verify_active_skills" => {
+                let active: Vec<zenith_knowledge::governance::ActiveSkillRecord> = p
+                    .get("activeSkills")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                let final_text = opt_str(p, "finalText").unwrap_or("");
+                let tools_used = opt_str_vec(p, "toolsUsed");
+                let mutated = p.get("mutatedFiles").and_then(Value::as_bool).unwrap_or(false);
+                Ok(serde_json::to_value(
+                    zenith_knowledge::governance::verify_active_skills(
+                        &active,
+                        final_text,
+                        &tools_used,
+                        mutated,
+                    ),
+                )?)
+            }
+            "knowledge.governance.scan_observations" => {
+                let obs_dir = Path::new(req_str(p, "obsDir")?);
+                Ok(zenith_knowledge::governance::scan_observations(obs_dir))
+            }
+            "knowledge.governance.detect_and_log_signals" => {
+                let obs_dir = Path::new(req_str(p, "obsDir")?);
+                let user_text = opt_str(p, "userText").unwrap_or("");
+                let active_skills = opt_str_vec(p, "activeSkills");
+                let missed_queries = opt_str_vec(p, "missedQueries");
+                let violations: Vec<zenith_knowledge::governance::SkillViolation> = p
+                    .get("violations")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                Ok(zenith_knowledge::governance::detect_and_log_signals(
+                    obs_dir,
+                    user_text,
+                    &active_skills,
+                    &missed_queries,
+                    &violations,
+                ))
+            }
+            "knowledge.governance.propose_update" => {
+                let builtin = Path::new(req_str(p, "builtinSkillsDir")?);
+                let ext = opt_str(p, "extSkillsDir").filter(|s| !s.is_empty()).map(Path::new);
+                let obs_dir = Path::new(req_str(p, "obsDir")?);
+                let obs_id = req_str(p, "obsId")?;
+                Ok(zenith_knowledge::governance::propose_skill_update(
+                    builtin, ext, obs_dir, obs_id,
+                ))
+            }
+            "knowledge.governance.approve_proposal" => {
+                let builtin = Path::new(req_str(p, "builtinSkillsDir")?);
+                let ext = Path::new(req_str(p, "extSkillsDir")?);
+                let obs_dir = Path::new(req_str(p, "obsDir")?);
+                let obs_id = req_str(p, "obsId")?;
+                Ok(zenith_knowledge::governance::approve_skill_proposal(
+                    builtin, ext, obs_dir, obs_id,
+                ))
+            }
+            "knowledge.governance.dismiss_proposal" => {
+                let obs_dir = Path::new(req_str(p, "obsDir")?);
+                let obs_id = req_str(p, "obsId")?;
+                let reason = opt_str(p, "reason");
+                Ok(zenith_knowledge::governance::dismiss_skill_proposal(
+                    obs_dir, obs_id, reason,
+                ))
             }
             "knowledge.tasks.parse_item" => {
                 let line = opt_str(p, "line").unwrap_or("");
@@ -1327,79 +1472,6 @@ impl BackendState {
                 Ok(json!(brain_tasks::progress(&items)))
             }
             "knowledge.tasks.run" => dispatch_knowledge_tasks(p),
-            "knowledge.news.csv_fields" => {
-                Ok(knowledge_news::csv_fields(opt_str(p, "text").unwrap_or("")))
-            }
-            "knowledge.news.text_fields" => {
-                let text = opt_str(p, "text").unwrap_or("");
-                let tpl = opt_str(p, "template").unwrap_or("");
-                Ok(knowledge_news::text_fields(text, tpl))
-            }
-            "knowledge.news.json_fields" => {
-                let text = opt_str(p, "text").unwrap_or("");
-                match knowledge_news::json_fields(text) {
-                    Ok(v) => Ok(v),
-                    Err(e) => Ok(json!({ "error": e })),
-                }
-            }
-            "knowledge.news.cells_of" => Ok(serde_json::to_value(knowledge_news::cells_of(
-                opt_str(p, "text").unwrap_or(""),
-            ))?),
-            "knowledge.news.op" => {
-                let cmd = req_str(p, "cmd")?;
-                let now_ms = p.get("nowMs").and_then(Value::as_i64).unwrap_or(0);
-                let alive: BTreeMap<String, bool> =
-                    serde_json::from_value(p.get("alive").cloned().unwrap_or_else(|| json!({})))
-                        .unwrap_or_default();
-                let resolved = p.get("resolved").cloned().unwrap_or_else(|| json!({}));
-                let mut guard = self
-                    .news
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("NewsEngine lock poisoned"))?;
-                match cmd {
-                    "post" => {
-                        let by = opt_str(p, "by").unwrap_or("main");
-                        let who = opt_str(p, "who").unwrap_or("");
-                        let fields = p.get("fields").cloned().unwrap_or_else(|| json!({}));
-                        let src_payload = p.get("srcPayload").cloned().unwrap_or_else(|| json!({}));
-                        Ok(guard.post(by, who, &fields, now_ms, &alive, &resolved, &src_payload))
-                    }
-                    "shelf" => {
-                        let by = opt_str(p, "by").unwrap_or("main");
-                        let who = opt_str(p, "who").unwrap_or("");
-                        let entries = p
-                            .get("entries")
-                            .and_then(Value::as_array)
-                            .cloned()
-                            .unwrap_or_default();
-                        Ok(guard
-                            .shelf(by, who, &entries, now_ms, &alive, &resolved)
-                            .unwrap_or(Value::Null))
-                    }
-                    "setLive" => {
-                        let live = p.get("live").filter(|v| !v.is_null());
-                        Ok(json!({ "changed": guard.set_live(live, &resolved) }))
-                    }
-                    "list" => Ok(Value::Array(guard.list())),
-                    "count" => Ok(json!(guard.count())),
-                    "sweep" => Ok(json!({ "removed": guard.sweep(now_ms, &alive) })),
-                    "sources" => Ok(Value::Array(guard.live_sources())),
-                    "needs" => Ok(knowledge_news::all_needs()),
-                    "applyRefresh" => {
-                        let updates = p
-                            .get("updates")
-                            .and_then(Value::as_array)
-                            .cloned()
-                            .unwrap_or_default();
-                        Ok(json!({ "changed": guard.apply_refresh(&updates, now_ms) }))
-                    }
-                    "reset" => {
-                        guard.reset();
-                        Ok(json!(true))
-                    }
-                    _ => bail!("Unknown knowledge.news.op command: {cmd}"),
-                }
-            }
             _ if op.starts_with("knowledge.talk.") => dispatch_knowledge_talk(op, p),
             _ => bail!("Unknown knowledge RPC operation: {op}"),
         }
@@ -2373,9 +2445,6 @@ fn dispatch_core(op: &str, p: &Value) -> Result<Value> {
             opt_usize(p, "count").unwrap_or(0),
             p.get("area"),
         )),
-        "core.meta.check_news_image_url" => Ok(json!(core_meta::check_news_image_url(
-            opt_str(p, "url").unwrap_or("")
-        ))),
         "core.meta.check_update_url" => Ok(core_meta::check_update_url(
             opt_str(p, "url").unwrap_or(""),
             p.get("allowHttp").and_then(Value::as_bool).unwrap_or(false),
@@ -2390,14 +2459,6 @@ fn dispatch_core(op: &str, p: &Value) -> Result<Value> {
             p.get("size").and_then(Value::as_u64).unwrap_or(0),
             opt_str(p, "notes").unwrap_or(""),
         )),
-        "core.meta.news_file" => {
-            let op_kind = req_str(p, "op")?;
-            let raw = opt_str(p, "path").unwrap_or("");
-            let ws = opt_str(p, "workspace").filter(|s| !s.is_empty()).map(Path::new);
-            let home = Path::new(req_str(p, "home")?);
-            let max_bytes = opt_usize(p, "maxBytes").unwrap_or(256 * 1024);
-            Ok(core_meta::news_file_op(op_kind, raw, ws, home, max_bytes))
-        }
         "core.meta.parse_zenith_url" => {
             let url = opt_str(p, "url").unwrap_or("");
             let ws = opt_str(p, "workspace").filter(|s| !s.is_empty()).map(Path::new);
@@ -2682,6 +2743,18 @@ fn dispatch_studios(op: &str, p: &Value) -> Result<Value> {
             let input: DesignPromptInput = serde_json::from_value(p.clone())?;
             Ok(json!(build_design_prompt(&input)))
         }
+        "studios.prompt.content" => {
+            let model = opt_str(p, "model").unwrap_or("");
+            let plan = p.get("plan").and_then(Value::as_bool).unwrap_or(false);
+            let goal = p.get("goal").and_then(Value::as_bool).unwrap_or(false);
+            Ok(json!(zenith_studios::prompt::build_content_prompt(model, plan, goal)))
+        }
+        "studios.prompt.automation" => {
+            let model = opt_str(p, "model").unwrap_or("");
+            let plan = p.get("plan").and_then(Value::as_bool).unwrap_or(false);
+            let goal = p.get("goal").and_then(Value::as_bool).unwrap_or(false);
+            Ok(json!(zenith_studios::prompt::build_automation_prompt(model, plan, goal)))
+        }
         "studios.scaffolds.read_tokens" => {
             let root = opt_str(p, "root").map(Path::new);
             Ok(serde_json::to_value(read_active_tokens(root))?)
@@ -2943,6 +3016,51 @@ fn dispatch_studios(op: &str, p: &Value) -> Result<Value> {
             let custom_dir = Path::new(req_str(p, "customDir")?);
             let req = p.get("req").unwrap_or(&Value::Null);
             Ok(studio_designs::plan_open_system(custom, projs, custom_dir, req))
+        }
+        "studios.remotion.status" => {
+            let root = opt_str(p, "root").filter(|s| !s.is_empty()).map(Path::new);
+            let project_dir = opt_str(p, "projectDir").filter(|s| !s.is_empty());
+            Ok(serde_json::to_value(
+                zenith_studios::remotion::inspect_remotion_project(root, project_dir),
+            )?)
+        }
+        "studios.remotion.init" => {
+            let root = Path::new(req_str(p, "root")?);
+            let opts: zenith_studios::remotion::RemotionInitOptions =
+                serde_json::from_value(p.get("args").cloned().unwrap_or_else(|| json!({})))
+                    .unwrap_or_default();
+            match zenith_studios::remotion::scaffold_remotion_project(root, &opts) {
+                Ok(rep) => Ok(serde_json::to_value(rep)?),
+                Err(e) => Ok(json!({ "ok": false, "error": e })),
+            }
+        }
+        "studios.remotion.validate" => {
+            let root = Path::new(req_str(p, "root")?);
+            let project_dir = opt_str(p, "projectDir").filter(|s| !s.is_empty());
+            Ok(serde_json::to_value(
+                zenith_studios::remotion::audit_remotion_project(root, project_dir),
+            )?)
+        }
+        "studios.remotion.plan_cli" => {
+            let action = req_str(p, "action")?;
+            let root = Path::new(req_str(p, "root")?);
+            let args = p.get("args").unwrap_or(&Value::Null);
+            match zenith_studios::remotion::plan_remotion_cli(action, root, args) {
+                Ok(plan) => Ok(json!({ "ok": true, "plan": plan })),
+                Err(e) => Ok(json!({ "ok": false, "error": e })),
+            }
+        }
+        "studios.skillcreator.scaffold" => {
+            let id = opt_str(p, "id").unwrap_or("");
+            let title = opt_str(p, "title").unwrap_or("");
+            let domain = opt_str(p, "domain").unwrap_or("");
+            Ok(zenith_studios::skillcreator::scaffold_draft(id, title, domain))
+        }
+        "studios.skillcreator.prompt" => {
+            Ok(json!(zenith_studios::skillcreator::system_prompt()))
+        }
+        "studios.skillcreator.tool_defs" => {
+            Ok(zenith_studios::skillcreator::tool_defs())
         }
         _ => bail!("Unknown studios RPC operation: {op}"),
     }
@@ -3269,12 +3387,14 @@ fn dispatch_harness(op: &str, p: &Value) -> Result<Value> {
             } else {
                 opt_str(p, "root")
             };
-            Ok(json!(harness_runtime::environment_text(
+            let scratch = p.get("scratch").and_then(Value::as_bool).unwrap_or(false);
+            Ok(json!(harness_runtime::environment_text_with_scratch(
                 platform,
                 opt_str(p, "release").unwrap_or(""),
                 opt_str(p, "date").unwrap_or(""),
                 root,
                 opt_str(p, "seePrompt").unwrap_or(""),
+                scratch,
             )))
         }
         "harness.fit" => {

@@ -54,7 +54,7 @@ pub fn slug(input: &str) -> String {
 /// Strip folder prefix and trailing `.md` (case-insensitive) from a relative note path.
 pub fn name_of(rel: &str) -> String {
     let base = rel.rsplit('/').next().unwrap_or(rel);
-    if base.len() >= 3 && base[base.len() - 3..].eq_ignore_ascii_case(".md") {
+    if base.len() >= 3 && base.as_bytes()[base.len() - 3..].eq_ignore_ascii_case(b".md") {
         base[..base.len() - 3].to_string()
     } else {
         base.to_string()

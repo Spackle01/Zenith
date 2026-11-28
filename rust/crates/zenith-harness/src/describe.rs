@@ -40,6 +40,12 @@ pub fn is_looking(studio: &str, name: &str, args: &Value) -> bool {
     if studio == "design" {
         return is_looking_design_tool(name, args);
     }
+    if studio == "trader" {
+        return zenith_studios::trader::is_looking(name, args);
+    }
+    if studio == "skillcreator" {
+        return zenith_studios::skillcreator::is_looking(name, args);
+    }
     false
 }
 
@@ -57,6 +63,14 @@ pub fn describe(studio: &str, name: &str, args: &Value) -> Option<String> {
             ));
         }
     }
+    if studio == "trader" {
+        return zenith_studios::trader::describe(name, args);
+    }
+    if studio == "skillcreator" {
+        if let Some(d) = zenith_studios::skillcreator::describe(name, args) {
+            return Some(d);
+        }
+    }
     base_describe(name, args)
 }
 
@@ -64,10 +78,19 @@ pub fn describe(studio: &str, name: &str, args: &Value) -> Option<String> {
 pub fn base_describe(name: &str, args: &Value) -> Option<String> {
     match name {
         "read" => Some(format!("Read {}", rel(&args["path"]))),
-        "write" => Some(format!("Wrote {}", rel(&args["path"]))),
+        "write" => {
+            if s_arg(args, "path").trim().is_empty() {
+                None
+            } else {
+                Some(format!("Wrote {}", rel(&args["path"])))
+            }
+        }
         "edit" => Some(format!("Edited {}", rel(&args["path"]))),
         "apply_patch" => {
             let p = s_arg(args, "patch");
+            if p.trim().is_empty() {
+                return None;
+            }
             let count = p
                 .lines()
                 .filter(|l| {
@@ -216,14 +239,6 @@ pub fn base_describe(name: &str, args: &Value) -> Option<String> {
                 Some("Closed browser".to_string())
             }
         }
-        "news_post" => {
-            let lbl = if s_arg(args, "title").is_empty() {
-                s_arg(args, "key")
-            } else {
-                s_arg(args, "title")
-            };
-            Some(format!("News · {}", cut(lbl, 50)))
-        }
         "decision_ask" => {
             let count = args
                 .get("questions")
@@ -252,12 +267,15 @@ pub fn base_describe(name: &str, args: &Value) -> Option<String> {
             "Saved custom design {}",
             cut(s_arg(args, "name"), 36)
         )),
-        "skill_get" => {
+        "get_skill" | "skill_get" => {
             let id = s_arg(args, "id");
-            if id.is_empty() {
-                Some("Listed the skills".to_string())
+            let query = s_arg(args, "query");
+            if !id.is_empty() {
+                Some(format!("Read skill {}", cut(id, 40)))
+            } else if !query.is_empty() {
+                Some(format!("Searched skills · {}", cut(query, 44)))
             } else {
-                Some(format!("Read the skill {}", cut(id, 40)))
+                Some("Listed skills".to_string())
             }
         }
         "skill_save" => Some(format!("Saved the skill {}", cut(s_arg(args, "id"), 40))),
@@ -417,6 +435,14 @@ pub fn base_describe(name: &str, args: &Value) -> Option<String> {
                 Some("Asked the user".to_string())
             } else {
                 Some(format!("Asking: {}", cut(q, 50)))
+            }
+        }
+        "request_workspace" => {
+            let reason = s_arg(args, "reason");
+            if reason.is_empty() {
+                Some("Asking for a workspace folder".to_string())
+            } else {
+                Some(format!("Workspace needed · {}", cut(reason, 48)))
             }
         }
         "team_start" => Some("Started team".to_string()),

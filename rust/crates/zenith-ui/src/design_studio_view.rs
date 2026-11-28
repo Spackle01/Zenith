@@ -59,6 +59,7 @@ const PREVIEW_PANE_HTML: &str = "\
             <button type=\"button\" class=\"ds-pv-starter\" id=\"dsStartSys\">Browse Systems</button>\
             <button type=\"button\" class=\"ds-pv-starter\" id=\"dsStartNewSys\">Create Design System</button>\
             <button type=\"button\" class=\"ds-pv-starter\" id=\"dsStartMySys\">Your Design Systems</button>\
+            <button type=\"button\" class=\"ds-pv-starter\" id=\"dsStartAnim\">/remotion</button>\
             <button type=\"button\" class=\"ds-pv-starter\" id=\"dsStartComp\">/component</button>\
           </div>\
         </div>\
@@ -507,6 +508,7 @@ pub fn parse_tweaks(source: &str) -> Value {
 pub fn tabs_spec(
     html_files: &[Value],
     pdf_files: &[Value],
+    video_files: &[Value],
     design_files: &[Value],
     active_target: Option<&Value>,
 ) -> Value {
@@ -527,6 +529,13 @@ pub fn tabs_spec(
             "name": f.get("name").and_then(Value::as_str).unwrap_or(""),
         }));
     }
+    for v in video_files {
+        items.push(json!({
+            "kind": "file",
+            "path": v.get("path").and_then(Value::as_str).unwrap_or(""),
+            "name": v.get("name").and_then(Value::as_str).unwrap_or(""),
+        }));
+    }
     for p in pdf_files {
         items.push(json!({
             "kind": "file",
@@ -536,7 +545,8 @@ pub fn tabs_spec(
     }
     for d in design_files {
         let name = d.get("name").and_then(Value::as_str).unwrap_or("");
-        if name.to_ascii_lowercase().ends_with("design.md") {
+        let low = name.to_ascii_lowercase();
+        if low.ends_with("design.md") || low.ends_with("motion.md") {
             let path = d.get("path").and_then(Value::as_str).unwrap_or("");
             items.push(json!({ "kind": "file", "path": path, "name": path }));
         }
@@ -599,7 +609,8 @@ pub fn preview_plan(active_target: Option<&Value>, view_mode: &str, reload_nonce
     };
     let is_md = kind == "file" && ext_is("md");
     let is_pdf = kind == "file" && ext_is("pdf");
-    let mode = if is_pdf {
+    let is_video = kind == "file" && (ext_is("mp4") || ext_is("webm") || ext_is("mov") || ext_is("gif"));
+    let mode = if is_pdf || is_video {
         "preview"
     } else if is_md && view_mode == "preview" {
         "spec"
@@ -620,6 +631,7 @@ pub fn preview_plan(active_target: Option<&Value>, view_mode: &str, reload_nonce
         "empty": false,
         "mode": mode,
         "isPdf": is_pdf,
+        "isVideo": is_video,
         "url": url,
     })
 }
@@ -633,6 +645,14 @@ pub fn audit_summary(r: &Value) -> Value {
         } else {
             let n = r.get("missingSections").and_then(Value::as_array).map_or(0, Vec::len);
             format!("{n} missing")
+        }
+    } else if kind == "remotion" {
+        if ok {
+            let n = r.get("compositions").and_then(Value::as_array).map_or(0, Vec::len);
+            format!("OK \u{00b7} {n} comp(s)")
+        } else {
+            let n = r.get("errors").and_then(Value::as_array).map_or(0, Vec::len);
+            format!("{n} error(s)")
         }
     } else if ok {
         let n = r.get("odIds").and_then(Value::as_array).map_or(0, Vec::len);
@@ -705,9 +725,10 @@ pub fn dispatch(op: &str, p: &Value) -> Result<Value, String> {
             let empty = Vec::new();
             let hf = p.get("htmlFiles").and_then(Value::as_array).unwrap_or(&empty);
             let pf = p.get("pdfFiles").and_then(Value::as_array).unwrap_or(&empty);
+            let vf = p.get("videoFiles").and_then(Value::as_array).unwrap_or(&empty);
             let df = p.get("designFiles").and_then(Value::as_array).unwrap_or(&empty);
             let at = p.get("activeTarget").filter(|v| v.is_object());
-            Ok(tabs_spec(hf, pf, df, at))
+            Ok(tabs_spec(hf, pf, vf, df, at))
         }
         "ui.ds.preview_plan" => Ok(preview_plan(
             p.get("activeTarget").filter(|v| v.is_object()),
@@ -755,6 +776,7 @@ fn default_target_plan(p: &Value) -> Value {
     let empty = Vec::new();
     let hf = p.get("htmlFiles").and_then(Value::as_array).unwrap_or(&empty);
     let pf = p.get("pdfFiles").and_then(Value::as_array).unwrap_or(&empty);
+    let vf = p.get("videoFiles").and_then(Value::as_array).unwrap_or(&empty);
     let df = p.get("designFiles").and_then(Value::as_array).unwrap_or(&empty);
     let cur = p.get("activeTarget").filter(|v| v.is_object());
     if let Some(at) = cur {
@@ -763,6 +785,7 @@ fn default_target_plan(p: &Value) -> Value {
         if kind == "file"
             && !hf.iter().any(|f| path_of(f) == path)
             && !pf.iter().any(|f| path_of(f) == path)
+            && !vf.iter().any(|f| path_of(f) == path)
             && !df.iter().any(|f| path_of(f) == path)
         {
             return json!({ "action": "clear" });
@@ -773,6 +796,7 @@ fn default_target_plan(p: &Value) -> Value {
         .iter()
         .find(|f| path_of(f).to_ascii_lowercase().ends_with("kit.html"))
         .or_else(|| hf.first())
+        .or_else(|| vf.first())
         .or_else(|| pf.first())
         .or_else(|| df.iter().find(|f| path_of(f).to_ascii_lowercase().ends_with("design.md")));
     if let Some(f) = pref {

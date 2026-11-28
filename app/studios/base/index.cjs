@@ -3,19 +3,19 @@ const shared = require('../shared.cjs'), P = shared.prompts, library = shared.li
 const libraryText = (brainOn, query) => {
   const presets = library.presetList(), skills = library.compactSkillList(query, { brain: Boolean(brainOn) });
   return (presets ? 'Available Managers (preset id — name: short selection instruction):\n' + presets : '') +
-    (skills ? '\n\nRelevant skills (skill_get / pass via skills):\n' + skills : '');
+    (skills ? '\n\nRelevant skills (proactively call get_skill {query|id} before matching tasks / pass via skills):\n' + skills : '');
 };
 function systemPrompt(opts, team, ctx) {
   // Static prefix first for prompt-cache stability (inspired by OpenCode system.txt, MIT).
   const parts = [P.standing(shared.userInstructions.get())].filter(Boolean);
   const dynamic = [];
   if (opts.plan) {
-    parts.push(opts.report ? P.REPORT_RUN : P.PLAN, 'Read project instructions and relevant files first; use skill_get when useful.');
+    parts.push(opts.report ? P.REPORT_RUN : P.PLAN, 'Read project instructions and relevant files first; proactively call get_skill {query} whenever a task matches a domain or workflow.');
   } else {
     if (opts.solo) {
       parts.push(P.SOLO.replace(/\{\{model\}\}/g, () => opts.soloModel || 'the selected'));
       const skills = library.compactSkillList(opts.skillQuery, { brain: false });
-      if (skills) dynamic.push('Skills (skill_get, read relevant only):\n' + skills);
+      if (skills) dynamic.push('Skills (proactively call get_skill {query|id} before starting matching tasks):\n' + skills);
     } else {
       parts.push(P.TEAM);
       const lib = libraryText(opts.brain, opts.skillQuery);
@@ -47,6 +47,7 @@ module.exports = {
     files: true,
     componentsBoard: false,
     previewBoard: false,
+    design: true,
   },
   systemPrompt,
 };

@@ -1,40 +1,25 @@
 'use strict';
-
-const brain = require('./brain.cjs');
-const rust = require('./rust-bridge.cjs');
+const brain = require('./brain.cjs'), rust = require('./rust-bridge.cjs');
 const { clock } = require('./textutil.cjs');
-
-const FOLDER = 'Tasks';
-const state = { brain: '', master: null, byAgent: new Map(), fileOwner: new Map(), alive: () => true, resolve: null, hook: () => {} };
+const FOLDER = 'Tasks', state = { brain: '', master: null, byAgent: new Map(), fileOwner: new Map(), alive: () => true, resolve: null, hook: () => {} };
 const snapState = () => ({ brain: state.brain, master: state.master, byAgent: Object.fromEntries(state.byAgent), fileOwner: Object.fromEntries(state.fileOwner) });
 const applyState = (next) => { if (!next) return; state.master = next.master || null; state.byAgent = new Map(Object.entries(next.byAgent || {})); state.fileOwner = new Map(Object.entries(next.fileOwner || {})); };
-
 function collectResolves(cmd, opts) {
   if (typeof state.resolve !== 'function' || (cmd !== 'act' && cmd !== 'plan') || !opts) return {};
   const out = {}, refs = [...(cmd === 'act' && opts.owner ? [String(opts.owner)] : []), ...(Array.isArray(opts.items) ? opts.items : []).filter((i) => i && i.owner).map((i) => String(i.owner))];
   for (const r of refs) { const v = r && state.resolve(r); if (v) out[r.toLowerCase()] = v; }
   return out;
 }
-
 function runOp(cmd, payload, optsOrArgs) {
   const root = brain.root() || '', selected = typeof brain._selected === 'function' ? brain._selected() : '', aliveMap = {}, resolveMap = collectResolves(cmd, optsOrArgs);
   for (;;) {
     const res = rust.callSync('knowledge.tasks.run', { cmd, projectRoot: root, selected, state: snapState(), clock: clock(), aliveMap, resolveMap, ...(payload || {}) });
-    if (res && res.result && Array.isArray(res.result.needAlive) && res.result.needAlive.length) {
-      for (const id of res.result.needAlive) aliveMap[id] = Boolean(state.alive(id));
-      continue;
-    }
+    if (res && res.result && Array.isArray(res.result.needAlive) && res.result.needAlive.length) { for (const id of res.result.needAlive) aliveMap[id] = Boolean(state.alive(id)); continue; }
     applyState(res && res.state);
-    if (res && Array.isArray(res.events)) {
-      for (const ev of res.events) {
-        if (ev && ev.type === 'changed' && ev.ref && typeof brain._taskWrote === 'function') brain._taskWrote(ev.ref);
-        state.hook(ev);
-      }
-    }
+    if (res && Array.isArray(res.events)) { for (const ev of res.events) { if (ev && ev.type === 'changed' && ev.ref && typeof brain._taskWrote === 'function') brain._taskWrote(ev.ref); state.hook(ev); } }
     return res ? res.result : null;
   }
 }
-
 module.exports = {
   FOLDER,
   setBrain: (name) => { state.brain = String(name || ''); },
@@ -64,7 +49,6 @@ module.exports = {
   brainName: () => runOp('brainName', {}),
   uniqueName: (b, wanted, taken) => {
     const n = runOp('uniqueName', { brainOverride: String(b || ''), wanted: String(wanted || ''), ...(taken ? { taken: [...taken] } : {}) });
-    if (taken && n) taken.add(String(n).toLowerCase());
-    return n;
+    if (taken && n) taken.add(String(n).toLowerCase()); return n;
   },
 };

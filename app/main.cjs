@@ -1,40 +1,22 @@
 'use strict';
-
 const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, protocol, screen, session, shell, Tray } = require('electron');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { shownVersion } = require('./textutil.cjs');
-const rust = require('./rust-bridge.cjs');
-const plugins = require('./plugins.cjs');
-const automations = require('./automations.cjs');
-const projects = require('./projects.cjs');
-const brain = require('./brain.cjs');
-
-require('./crash-guard.cjs').install();
-if (process.platform === 'win32') app.setAppUserModelId('app.zenith.desktop');
-require('./proxy.cjs').apply(app);
-protocol.registerSchemesAsPrivileged([{ scheme: 'zenith', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
-
-const BG = { dark: '#000000', light: '#ffffff' };
-const SETTINGS = { width: 692, height: 600 };
-const APP_ICON = path.join(__dirname, 'icon.png');
-const WEB_PREFS = { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false };
+const rust = require('./rust-bridge.cjs'), plugins = require('./plugins.cjs'), automations = require('./automations.cjs'), projects = require('./projects.cjs'), brain = require('./brain.cjs');
+require('./crash-guard.cjs').install(); if (process.platform === 'win32') app.setAppUserModelId('app.zenith.desktop');
+require('./proxy.cjs').apply(app); protocol.registerSchemesAsPrivileged([{ scheme: 'zenith', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
+const BG = { dark: '#000000', light: '#ffffff' }, SETTINGS = { width: 692, height: 600 };
+const APP_ICON = path.join(__dirname, 'icon.png'), WEB_PREFS = { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false };
 const SETTINGS_CHANNELS = new Set(['plugins:changed', 'providers:changed', 'clis:changed', 'subagents:changed', 'decision:changed', 'instructions:changed', 'automations:changed']);
-const denied = { ok: false, error: 'Not allowed.' };
-const emptyBrain = { root: null, brain: '', exists: false, notes: [], folders: [], tags: [], truncated: false, count: 0 };
+const denied = { ok: false, error: 'Not allowed.' }, emptyBrain = { root: null, brain: '', exists: false, notes: [], folders: [], tags: [], truncated: false, count: 0 };
 const str = (v, n = 200) => (typeof v === 'string' ? v.slice(0, n) : '');
 const sameDir = (a, b) => { if (!a || !b) return false; try { return path.resolve(String(a)).toLowerCase() === path.resolve(String(b)).toLowerCase(); } catch { return false; } };
-
 let win = null, settingsWin = null, tray = null, themeNow = null, quitting = false, pluginsDisposed = false, pluginsDisposing = false;
-let _pluginUi = null, _updater = null, _providers = null, _clis = null, _catalog = null, _news = null, _chat = null, _swarm = null, _swarmListened = false;
+let _pluginUi = null, _updater = null, _providers = null, _clis = null, _catalog = null, _chat = null, _swarm = null, _swarmListened = false;
 let _git = null, _instructions = null, _attachments = null, _history = null, _designs = null, _studios = null, _designStudio = null, _library = null, _decision = null;
-let _browser = null, browserWinAttached = null, _managers = null, activeManagerUiId = '', harnessHostsReady = false, verifying = null, activeDesignBundle = null;
-
-const noteWins = new Map(), noteCtx = new Map(), skillWins = new Map(), skillCtx = new Map(), mdWins = new Map(), mdCtx = new Map(), newsPics = new Map();
-const pluginUiAttached = new WeakSet(), pluginUiErrors = new Map();
-
-const wsPath = () => (activeDesignBundle && fs.existsSync(activeDesignBundle.dir) ? activeDesignBundle.dir : projects.activePath());
+let _browser = null, browserWinAttached = null, _managers = null, activeManagerUiId = '', harnessHostsReady = false, verifying = null, activeDesignBundle = null, _maskot = null;
+const noteWins = new Map(), noteCtx = new Map(), skillWins = new Map(), skillCtx = new Map(), mdWins = new Map(), mdCtx = new Map();
+const pluginUiAttached = new WeakSet(), pluginUiErrors = new Map(), wsPath = () => (activeDesignBundle && fs.existsSync(activeDesignBundle.dir) ? activeDesignBundle.dir : projects.activePath());
 const wsState = () => {
   if (activeDesignBundle && fs.existsSync(activeDesignBundle.dir)) return { path: activeDesignBundle.dir, name: activeDesignBundle.name, home: os.homedir(), sep: path.sep, isDesignBundle: true, designId: activeDesignBundle.id };
   const p = projects.active();
@@ -44,39 +26,53 @@ const mimeFor = (p) => rust.callSync('core.meta.mime', { ext: path.extname(Strin
 const allowedPath = (p) => (typeof p === 'string' && p.trim() ? rust.callSync('core.meta.allowed_path', { path: p, workspace: wsPath() || '', home: os.homedir() }) : null);
 const safeStudioPath = (root, relPath) => rust.callSync('core.meta.safe_studio_path', { root: root || '', path: typeof relPath === 'string' ? relPath : '' });
 const pickOpenPath = (root, preferDir) => (root ? rust.callSync('studios.designs.pick_open_path', { workspaceRoot: String(root), preferDir: String(preferDir || '') }) : '');
-
-const getPluginUi = () => (_pluginUi ||= require('./plugin-ui.cjs'));
-const getProviders = () => (_providers ||= require('./providers.cjs'));
-const getClis = () => (_clis ||= require('./clis.cjs'));
-const getCatalog = () => (_catalog ||= require('./catalog.cjs'));
-const getGit = () => (_git ||= require('./git.cjs'));
-const getAttachments = () => (_attachments ||= require('./attachments.cjs'));
-const getHistory = () => (_history ||= require('./history.cjs'));
-const getStudios = () => (_studios ||= require('./studios/registry.cjs'));
-const getLibrary = () => (_library ||= require('./harness/library.cjs'));
-const getDecision = () => (_decision ||= require('./decision.cjs'));
+const getPluginUi = () => (_pluginUi ||= require('./plugin-ui.cjs')), getProviders = () => (_providers ||= require('./providers.cjs'));
+const getClis = () => (_clis ||= require('./clis.cjs')), getCatalog = () => (_catalog ||= require('./catalog.cjs'));
+const getGit = () => (_git ||= require('./git.cjs')), getAttachments = () => (_attachments ||= require('./attachments.cjs'));
+const getHistory = () => (_history ||= require('./history.cjs')), getStudios = () => (_studios ||= require('./studios/registry.cjs'));
+const getLibrary = () => (_library ||= (() => { const l = require('./harness/library.cjs'); l.onChange((ev) => broadcast('skills:changed', ev)); return l; })()), getDecision = () => (_decision ||= require('./decision.cjs'));
 const broadcastDecision = () => { const s = getDecision().status(); broadcast('decision:changed', s); return s; };
 const broadcastProviders = () => { if (_catalog) _catalog.invalidate(); broadcast('providers:changed', getProviders().list()); };
 const broadcastClis = () => { if (_catalog) _catalog.invalidate(); broadcast('clis:changed', getClis().list()); };
 const broadcastHistory = () => broadcast('history:changed', getHistory().list());
-
-const pluginState = (records) => (records || plugins.list()).map(({ id, name, version, description, repository, enabled, status, error, capabilities, kind, notes }) => ({
-  id, name, version, description, repository, enabled, status: pluginUiErrors.has(id) ? 'error' : status, error: pluginUiErrors.get(id) || error, capabilities, kind, notes,
-}));
+const pluginState = (records) => rust.callSync('core.meta.project_plugin_state', { records: records || plugins.list(), uiErrors: Object.fromEntries(pluginUiErrors) });
 function applyPluginUi(contents) {
   const ui = plugins.ui();
-  if (!ui.length && !pluginUiAttached.has(contents)) return Promise.resolve();
-  if (ui.length) pluginUiAttached.add(contents); else pluginUiAttached.delete(contents);
+  if (!ui.length && !pluginUiAttached.has(contents)) return Promise.resolve(); if (ui.length) pluginUiAttached.add(contents); else pluginUiAttached.delete(contents);
   return getPluginUi().update(contents, ui, (id, message) => { pluginUiErrors.set(id, 'Appearance: ' + message); broadcast('plugins:changed', pluginState()); });
 }
-
 const focusWin = (w) => { if (w.isMinimized()) w.restore(); w.show(); w.focus(); };
-const bgNow = () => BG[themeNow || (nativeTheme.shouldUseDarkColors ? 'dark' : 'light')];
-const senderWin = (e) => BrowserWindow.fromWebContents(e.sender);
-const updateSender = (e) => win && !win.isDestroyed() && e.sender === win.webContents;
-const brainSender = (e) => [win, settingsWin].some((w) => w && !w.isDestroyed() && w.webContents === e.sender);
-const backgroundWanted = () => !quitting && automations.getSettings().background && automations.activeCount() > 0;
-
+const bgNow = () => BG[themeNow || (nativeTheme.shouldUseDarkColors ? 'dark' : 'light')], senderWin = (e) => BrowserWindow.fromWebContents(e.sender);
+const updateSender = (e) => win && !win.isDestroyed() && e.sender === win.webContents, brainSender = (e) => [win, settingsWin].some((w) => w && !w.isDestroyed() && w.webContents === e.sender);
+const backgroundWanted = () => !quitting && ((automations.getSettings().background && automations.activeCount() > 0) || Boolean(_maskot && _maskot.isEnabled()));
+function getMaskot() {
+  if (_maskot) return _maskot;
+  _maskot = require('./maskot.cjs').createMaskotController({
+    userDataDir: app.getPath('userData'),
+    preloadPath: WEB_PREFS.preload,
+    iconPath: APP_ICON,
+    rendererHtmlPath: path.join(__dirname, 'renderer', 'maskot.html'),
+    harden,
+    getMainWin: () => win,
+    getTheme: () => themeNow || (nativeTheme.shouldUseDarkColors ? 'dark' : 'light'),
+    onStateChange: (s) => broadcast('maskot:changed', s),
+    onEnterBackground: () => {
+      if (!tray || tray.isDestroyed()) {
+        tray = new Tray(nativeImage.createFromPath(APP_ICON).resize({ width: 16, height: 16 }));
+        tray.setToolTip('Zenith');
+        tray.on('click', openWindow);
+      }
+      refreshTray();
+    },
+    onLeaveBackground: () => {
+      if (tray && !tray.isDestroyed() && !(automations.getSettings().background && automations.activeCount() > 0)) {
+        tray.destroy();
+        tray = null;
+      }
+    },
+  });
+  return _maskot;
+}
 function harden(contents) {
   contents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   contents.on('will-navigate', (e) => e.preventDefault());
@@ -87,37 +83,51 @@ function wireWinState(w) {
 }
 function wireFlushClose(w, ctx, chan) {
   w.on('close', (ev) => {
-    if (ctx.flushed || w.webContents.isDestroyed()) return;
-    ev.preventDefault();
-    if (ctx.flushing) return;
-    ctx.flushing = true;
+    if (ctx.flushed || w.webContents.isDestroyed()) return; ev.preventDefault(); if (ctx.flushing) return; ctx.flushing = true;
     ctx.timer = setTimeout(() => { ctx.flushed = true; if (!w.isDestroyed()) w.close(); }, 1500);
     try { w.webContents.send(chan); } catch (err) { ctx.flushed = true; w.close(); }
   });
 }
-const makeAuxWin = (bounds, title) => new BrowserWindow({ ...bounds, minWidth: 380, minHeight: 280, frame: false, show: false, backgroundColor: bgNow(), title, icon: APP_ICON, webPreferences: WEB_PREFS });
+function makeAuxWin(bounds, title) {
+  const w = new BrowserWindow({ ...bounds, minWidth: 380, minHeight: 280, frame: false, show: false, backgroundColor: bgNow(), title, icon: APP_ICON, webPreferences: WEB_PREFS });
+  harden(w.webContents); wireWinState(w); w.once('ready-to-show', () => w.show()); return w;
+}
+const flushDone = (contextOf) => (e) => {
+  const ctx = contextOf(e), w = senderWin(e);
+  if (!ctx || !w) return; clearTimeout(ctx.timer); ctx.flushed = true; if (!w.isDestroyed()) w.close();
+};
 const bindHandles = (guard, fallback, routes) => { for (const [ch, fn] of routes) ipcMain.handle(ch, (e, ...a) => (guard(e) ? fn(e, ...a) : (typeof fallback === 'function' ? fallback() : fallback))); };
 const bindRaw = (routes) => { for (const [ch, fn] of routes) ipcMain.handle(ch, fn); };
-
 function broadcast(channel, payload) {
   const targets = channel === 'brain:changed' ? [win, settingsWin, ...noteWins.values()]
     : channel === 'managers:changed' ? [win, ...skillWins.values()]
     : SETTINGS_CHANNELS.has(channel) ? [win, settingsWin] : [win];
   for (const w of targets) if (w && !w.isDestroyed() && !w.webContents.isDestroyed()) { try { w.webContents.send(channel, payload); } catch (e) {} }
 }
-
 function createWindow(readyBeforeLoad) {
   if (tray && !tray.isDestroyed()) { tray.destroy(); tray = null; }
   win = new BrowserWindow({
     width: 1440, height: 900, minWidth: 980, minHeight: 620, frame: false, show: false,
     backgroundColor: nativeTheme.shouldUseDarkColors ? BG.dark : BG.light, title: 'Zenith', icon: APP_ICON, webPreferences: WEB_PREFS,
+  }); Promise.resolve(readyBeforeLoad).catch(() => {}).then(() => { if (win && !win.isDestroyed()) win.loadFile(path.join(__dirname, 'renderer', 'index.html')); });
+  win.once('ready-to-show', () => win && win.show()); wireWinState(win);
+  win.webContents.once('did-finish-load', () => { ensureHarnessHosts(); getUpdater().start(); getMaskot().prewarm(); setTimeout(() => verifyConnections(), 400).unref(); });
+  win.webContents.on('did-finish-load', () => applyPluginUi(win.webContents)); harden(win.webContents);
+  win.on('close', (ev) => {
+    if (quitting || !getMaskot().isEnabled()) return;
+    ev.preventDefault();
+    getMaskot().onMainClose(win);
   });
-  Promise.resolve(readyBeforeLoad).catch(() => {}).then(() => { if (win && !win.isDestroyed()) win.loadFile(path.join(__dirname, 'renderer', 'index.html')); });
-  win.once('ready-to-show', () => win && win.show());
-  wireWinState(win);
-  win.webContents.once('did-finish-load', () => { ensureHarnessHosts(); getUpdater().start(); setTimeout(() => verifyConnections(), 400).unref(); });
-  win.webContents.on('did-finish-load', () => applyPluginUi(win.webContents));
-  harden(win.webContents);
+  win.on('minimize', () => {
+    if (!quitting && getMaskot().isEnabled() && !getMaskot().isVisible()) {
+      getMaskot().onMainMinimize(win);
+    }
+  });
+  win.on('restore', () => {
+    if (_maskot && _maskot.isVisible() && !_maskot.isDocking()) {
+      _maskot.onMainOpen(win);
+    }
+  });
   win.on('closed', () => {
     win = null;
     try { if (_browser) _browser.closeAll(); } catch (e) {}
@@ -125,42 +135,42 @@ function createWindow(readyBeforeLoad) {
     try { if (_chat) _chat.cancelAll({ keepAutomation: backgroundWanted() }); } catch (e) {}
     try { const vp = require.resolve('./vision.cjs'); if (require.cache[vp]) require(vp).dispose(); } catch (e) {}
     setTimeout(() => {
-      if ((win && !win.isDestroyed()) || backgroundWanted()) return;
-      if (!BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isVisible())) app.quit();
+      if ((win && !win.isDestroyed()) || backgroundWanted()) return; if (!BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isVisible())) app.quit();
     }, 3000);
   });
 }
-
 function openSettings() {
   if (settingsWin) return focusWin(settingsWin);
-  const b = win ? win.getBounds() : null;
+  const bounds = rust.callSync('core.meta.settings_window_bounds', { parent: win ? win.getBounds() : null, width: SETTINGS.width, height: SETTINGS.height });
   settingsWin = new BrowserWindow({
-    ...SETTINGS, ...(b ? { x: Math.round(b.x + (b.width - SETTINGS.width) / 2), y: Math.round(b.y + (b.height - SETTINGS.height) / 2) } : { center: true }),
+    ...bounds,
     parent: win || undefined, frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false, resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
     show: false, title: 'Settings', icon: APP_ICON, webPreferences: WEB_PREFS,
-  });
-  settingsWin.webContents.on('did-finish-load', () => applyPluginUi(settingsWin.webContents));
-  settingsWin.loadFile(path.join(__dirname, 'renderer', 'settings.html'));
-  settingsWin.once('ready-to-show', () => settingsWin && settingsWin.show());
-  harden(settingsWin.webContents);
-  settingsWin.on('closed', () => { settingsWin = null; });
+  }); settingsWin.webContents.on('did-finish-load', () => applyPluginUi(settingsWin.webContents));
+  settingsWin.loadFile(path.join(__dirname, 'renderer', 'settings.html')); settingsWin.once('ready-to-show', () => settingsWin && settingsWin.show());
+  harden(settingsWin.webContents); settingsWin.on('closed', () => { settingsWin = null; });
 }
-
 function openWindow() {
   if (tray && !tray.isDestroyed()) { tray.destroy(); tray = null; }
   if (!win || win.isDestroyed()) { if (app.isReady()) createWindow(); return; }
+  if (_maskot && _maskot.isVisible()) { _maskot.onMainOpen(win); return; }
   focusWin(win);
 }
 function refreshTray() {
-  if (!tray || tray.isDestroyed()) return;
-  if (!win && !backgroundWanted()) return app.quit();
+  if (!tray || tray.isDestroyed()) return; if ((!win || !win.isVisible()) && !backgroundWanted()) return app.quit();
   const n = automations.activeCount();
-  tray.setContextMenu(Menu.buildFromTemplate([
+  const items = [
     { label: 'Open Zenith', click: openWindow },
-    { label: n + (n === 1 ? ' automation on' : ' automations on'), enabled: false },
-    { type: 'separator' },
-    { label: 'Quit Zenith', click: () => { quitting = true; app.quit(); } },
-  ]));
+    { label: rust.callSync('core.meta.tray_automation_label', { count: n }), enabled: false },
+  ];
+  if (_maskot && _maskot.isEnabled()) {
+    items.push({ type: 'separator' });
+    items.push({ label: 'Reset Maskot Position', click: () => _maskot.resetPosition() });
+    items.push({ label: 'Turn Off Maskot', click: () => { _maskot.setEnabled(false); if (!win || !win.isVisible()) openWindow(); } });
+  }
+  items.push({ type: 'separator' });
+  items.push({ label: 'Quit Zenith', click: () => { quitting = true; app.quit(); } });
+  tray.setContextMenu(Menu.buildFromTemplate(items));
 }
 function enterBackground() {
   if (!tray || tray.isDestroyed()) { tray = new Tray(nativeImage.createFromPath(APP_ICON).resize({ width: 16, height: 16 })); tray.setToolTip('Zenith'); tray.on('click', openWindow); }
@@ -186,14 +196,12 @@ function setupAutomations() {
     },
     notify: (task, last) => {
       if (!Notification.isSupported()) return;
-      const n = new Notification({ title: 'Zenith · ' + task.name, body: last.ok ? last.summary : 'The run did not finish: ' + last.summary });
+      const n = new Notification(rust.callSync('core.meta.automation_notification', { name: task.name, ok: Boolean(last.ok), summary: String(last.summary || '') }));
       n.on('click', openWindow); n.show();
     },
     changed: (list) => { broadcast('automations:changed', list); refreshTray(); applyLogin(); },
-  });
-  automations.start(); applyLogin();
+  }); automations.start(); applyLogin();
 }
-
 const updateView = (s) => ({ ...s, currentShown: shownVersion(s.current), latestShown: shownVersion(s.latest) });
 function getUpdater() {
   if (_updater) return _updater;
@@ -204,25 +212,16 @@ function getUpdater() {
     onChange: (state) => broadcast('update:changed', updateView(state)),
     openExternal: (url) => shell.openExternal(url),
     confirm: async (info) => {
-      const mb = info.size ? ' (' + Math.max(1, Math.round(info.size / 1048576)) + ' MB)' : '';
-      const notes = String(info.notes || '').replace(/\r/g, '').trim().slice(0, 700);
-      const opts = {
-        type: 'question', title: 'Update Zenith', message: 'Update to ' + shownVersion(info.version) + '?',
-        detail: 'You have ' + shownVersion(info.current) + '. Zenith downloads the new version' + mb + ', closes, installs it and opens again. Agents that are working are stopped.' + (notes ? '\n\n' + notes : ''),
-        buttons: ['Later', 'Update'], defaultId: 1, cancelId: 0, noLink: true,
-      };
+      const opts = rust.callSync('core.meta.updater_confirm_spec', { current: info.current || '', version: info.version || '', size: Number(info.size) || 0, notes: info.notes || '' });
       return (win && !win.isDestroyed() ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts)).response === 1;
     },
     launch: (file) => new Promise((resolve, reject) => {
       let child; try { child = require('node:child_process').spawn(file, ['/S', '--updated', '--force-run'], { detached: true, stdio: 'ignore' }); } catch (e) { return reject(e); }
-      child.once('error', () => shell.openPath(file).then((p) => (p ? reject(new Error(p)) : resolve()), reject));
-      child.once('spawn', () => { child.unref(); resolve(); });
+      child.once('error', () => shell.openPath(file).then((p) => (p ? reject(new Error(p)) : resolve()), reject)); child.once('spawn', () => { child.unref(); resolve(); });
     }),
     quit: () => app.quit(),
-  });
-  return _updater;
+  }); return _updater;
 }
-
 projects.configure({
   file: () => path.join(app.getPath('userData'), 'projects.json'),
   legacy: () => { try { const d = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'), 'workspace.json'), 'utf8')); return d && typeof d.path === 'string' ? d.path : null; } catch (e) { return null; } },
@@ -233,26 +232,22 @@ projects.configure({
   },
 });
 async function browseProject(e, name) {
-  const owner = senderWin(e) || win;
-  const r = await dialog.showOpenDialog(owner, { defaultPath: wsPath() || app.getPath('documents'), properties: ['openDirectory', 'createDirectory', 'promptToCreate'] });
+  const owner = senderWin(e) || win, r = await dialog.showOpenDialog(owner, { defaultPath: wsPath() || app.getPath('documents'), properties: ['openDirectory', 'createDirectory', 'promptToCreate'] });
   const picked = !r.canceled && r.filePaths && r.filePaths[0];
   if (!picked) return { ok: false, cancelled: true };
   try { fs.mkdirSync(picked, { recursive: true }); } catch (err) { return { ok: false, error: 'That folder could not be opened.' }; }
-  activeDesignBundle = null;
-  return projects.add(picked, name);
+  activeDesignBundle = null; return projects.add(picked, name);
 }
 brain.configure({ root: wsPath, selected: projects.selectedBrain, onChange: () => broadcast('brain:changed', { at: Date.now() }), trash: (abs) => shell.trashItem(abs) });
 const projectOf = (id) => { const p = projects.find(str(id)); return p && fs.existsSync(p.path) ? p : null; };
 const withProj = (fn) => (_e, pid, ...rest) => { const p = projectOf(pid); return p ? fn(p, ...rest) : { ok: false, error: 'That project does not exist.' }; };
-
 const noteGeoFile = () => path.join(app.getPath('userData'), 'note-window.json');
 const readNoteGeo = () => { try { const g = JSON.parse(fs.readFileSync(noteGeoFile(), 'utf8')); return g && typeof g === 'object' ? g : null; } catch (e) { return null; } };
 const noteKey = (projectId, brainName, notePath) => [projectId, brainName.toLowerCase(), notePath.toLowerCase()].join('|');
 const notifyNotes = () => { if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('notes:changed', [...noteCtx.values()].map((c) => ({ project: c.projectId, brain: c.brain, path: c.path, focused: c.focused }))); };
 function noteBounds() {
   const geo = readNoteGeo(), base = rust.callSync('core.meta.note_bounds', { geo, count: noteWins.size });
-  if (base.x == null || base.y == null) return base;
-  return rust.callSync('core.meta.note_bounds', { geo, count: noteWins.size, area: screen.getDisplayMatching(base).workArea });
+  if (base.x == null || base.y == null) return base; return rust.callSync('core.meta.note_bounds', { geo, count: noteWins.size, area: screen.getDisplayMatching(base).workArea });
 }
 function openNoteWindow(req) {
   const p = projectOf(req && req.projectId); if (!p) return { ok: false, error: 'That project does not exist.' };
@@ -263,14 +258,12 @@ function openNoteWindow(req) {
   if (have && !have.isDestroyed()) { focusWin(have); if (req.edit === true) have.webContents.send('note:edit', { fresh: req.fresh === true }); return { ok: true }; }
   const w = makeAuxWin(noteBounds(), found.title || 'Note'), id = w.webContents.id;
   const ctx = { key, projectId: p.id, brain: name, path: found.path, edit: req.edit === true, fresh: req.fresh === true, focused: false, flushed: false, flushing: false, timer: 0 };
-  noteWins.set(key, w); noteCtx.set(id, ctx);
-  w.loadFile(path.join(__dirname, 'renderer', 'note.html')); w.once('ready-to-show', () => w.show()); harden(w.webContents); wireWinState(w); wireFlushClose(w, ctx, 'note:flush');
+  noteWins.set(key, w); noteCtx.set(id, ctx); wireFlushClose(w, ctx, 'note:flush');
   let geoT = 0;
   const remember = () => { clearTimeout(geoT); geoT = setTimeout(() => { if (!w.isDestroyed() && !w.isMinimized()) try { fs.writeFileSync(noteGeoFile(), JSON.stringify(w.getNormalBounds())); } catch (e) {} }, 400); };
   for (const ev of ['resize', 'move', 'resized', 'moved']) w.on(ev, remember);
-  w.on('focus', () => { ctx.focused = true; for (const c of noteCtx.values()) if (c !== ctx) c.focused = false; notifyNotes(); });
-  w.on('blur', () => { ctx.focused = false; notifyNotes(); });
-  w.on('closed', () => { clearTimeout(ctx.timer); clearTimeout(geoT); noteWins.delete(ctx.key); noteCtx.delete(id); notifyNotes(); });
+  w.on('focus', () => { ctx.focused = true; for (const c of noteCtx.values()) if (c !== ctx) c.focused = false; notifyNotes(); }); w.on('blur', () => { ctx.focused = false; notifyNotes(); });
+  w.on('closed', () => { clearTimeout(ctx.timer); clearTimeout(geoT); noteWins.delete(ctx.key); noteCtx.delete(id); notifyNotes(); }); w.loadFile(path.join(__dirname, 'renderer', 'note.html'));
   notifyNotes(); return { ok: true };
 }
 function closeNoteWindows(projectId, brainName) {
@@ -279,86 +272,38 @@ function closeNoteWindows(projectId, brainName) {
     const w = noteWins.get(c.key); if (w && !w.isDestroyed()) { c.flushed = true; w.close(); }
   }
 }
-
-const MD_MAX = 4 * 1024 * 1024;
-function readMarkdown(abs) {
-  try {
-    const st = fs.statSync(abs);
-    if (!st.isFile()) return { ok: false, error: 'This is not a file.' };
-    if (st.size > MD_MAX) return { ok: false, error: 'This file is too large to draw.' };
-    return { ok: true, path: abs, name: path.basename(abs), dir: path.dirname(abs), text: fs.readFileSync(abs, 'utf8') };
-  } catch (e) { return { ok: false, error: e && e.code === 'ENOENT' ? 'This file is gone.' : 'This file could not be read.' }; }
-}
+const readMarkdown = (abs) => rust.callSync('core.meta.read_markdown', { abs });
 function openMarkdownWindow(abs) {
   const first = readMarkdown(abs); if (!first.ok) return first;
   const key = abs.toLowerCase(), have = mdWins.get(key);
   if (have && !have.isDestroyed()) { focusWin(have); return { ok: true }; }
-  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
-  const width = Math.min(760, area.width - 80), height = Math.min(780, area.height - 80), n = mdWins.size % 6;
-  const w = makeAuxWin({ width, height, x: area.x + Math.round((area.width - width) / 2) + n * 28, y: area.y + Math.round((area.height - height) / 2) + n * 28 }, first.name);
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea, w = makeAuxWin(rust.callSync('core.meta.md_window_bounds', { area, count: mdWins.size }), first.name);
   const id = w.webContents.id, ctx = { path: abs, watcher: null, timer: 0 }, base = path.basename(abs).toLowerCase();
   mdWins.set(key, w); mdCtx.set(id, ctx);
   try {
     ctx.watcher = fs.watch(path.dirname(abs), { persistent: false }, (_ev, name) => {
       if (name && String(name).toLowerCase() !== base) return;
       clearTimeout(ctx.timer); ctx.timer = setTimeout(() => { if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('mdview:changed', readMarkdown(abs)); }, 150);
-    });
-    ctx.watcher.on('error', () => {});
+    }); ctx.watcher.on('error', () => {});
   } catch (e) {}
-  harden(w.webContents); w.once('ready-to-show', () => w.show()); wireWinState(w);
   w.on('closed', () => { clearTimeout(ctx.timer); try { if (ctx.watcher) ctx.watcher.close(); } catch (e) {} mdWins.delete(key); mdCtx.delete(id); });
-  w.loadFile(path.join(__dirname, 'renderer', 'mdview.html'));
-  return { ok: true };
-}
-
-const newsOp = (op, p) => (p ? rust.callSync('core.meta.news_file', { op, path: String(p), workspace: wsPath() || '', home: os.homedir() }) : null);
-function newsImage(src) {
-  const s = String(src || '').trim();
-  if (/^https:\/\/[^\s]+$/i.test(s)) return s;
-  const info = newsOp('info', s); if (!info || !info.path) return '';
-  const abs = info.path, st = fs.statSync(abs), id = require('node:crypto').createHash('sha1').update(abs + '|' + st.mtimeMs + '|' + st.size).digest('hex').slice(0, 16);
-  if (newsPics.has(id)) return 'zenith://news/' + id;
-  let pic = null;
-  try {
-    const img = nativeImage.createFromPath(abs);
-    if (!img.isEmpty()) {
-      const small = img.getSize().width > 560 ? img.resize({ width: 560, quality: 'good' }) : img, px = small.toBitmap();
-      let clear = false; for (let i = 3; i < px.length && !clear; i += 64) clear = px[i] < 250;
-      pic = clear ? { buf: small.toPNG(), mime: 'image/png' } : { buf: small.toJPEG(84), mime: 'image/jpeg' };
-    } else if (st.size <= 700 * 1024 && /\.(svg|gif|webp|avif|bmp)$/i.test(abs)) pic = { buf: fs.readFileSync(abs), mime: mimeFor(abs) || 'image/png' };
-  } catch {}
-  if (!pic) return '';
-  if (newsPics.size >= 40) newsPics.delete(newsPics.keys().next().value);
-  newsPics.set(id, pic);
-  return 'zenith://news/' + id;
-}
-function getNews() {
-  if (_news) return _news;
-  _news = require('./news.cjs');
-  _news.configure({ image: newsImage, file: (p) => newsOp('info', p), stat: (p) => newsOp('stat', p), read: (p) => newsOp('read', p) });
-  _news.onChange((list) => broadcast('news:changed', list));
-  return _news;
+  w.loadFile(path.join(__dirname, 'renderer', 'mdview.html')); return { ok: true };
 }
 function getSwarm() {
-  getNews();
   if (!_swarm) _swarm = require('./swarm.cjs');
   if (!_swarmListened) { _swarmListened = true; _swarm.onChange((list) => broadcast('swarm:changed', list)); }
   return _swarm;
 }
 function getChat() {
-  if (_chat) return _chat;
-  ensureHarnessHosts(); getSwarm();
-  _chat = require('./chat.cjs');
-  _chat.configure({ root: wsPath, onTurnComplete: async ({ studio, root }) => { if (studio === 'design' && root) await getDesigns().syncFromWorkspace(root); } });
+  if (_chat) return _chat; ensureHarnessHosts(); getSwarm(); getLibrary();
+  _chat = require('./chat.cjs'); _chat.configure({ root: wsPath, onTurnComplete: async ({ studio, root }) => { if (studio === 'design' && root) await getDesigns().syncFromWorkspace(root); } });
   return _chat;
 }
 const getInstructions = () => (_instructions ||= (() => { const i = require('./instructions.cjs'); i.onChange((t) => broadcast('instructions:changed', t)); return i; })());
 const getDesigns = () => (_designs ||= (() => { const d = require('./designs.cjs'); d.onChange(() => broadcast('designs:changed', d.list())); return d; })());
 function getDesignStudio() {
-  if (_designStudio) return _designStudio;
-  _designStudio = getStudios().get('design');
-  _designStudio.components.onChange(() => broadcast('designStudio:components', _designStudio.components.list(wsPath())));
-  _designStudio.tools.onPreview((ev) => broadcast('designStudio:preview', ev));
+  if (_designStudio) return _designStudio; _designStudio = getStudios().get('design');
+  _designStudio.components.onChange(() => broadcast('designStudio:components', _designStudio.components.list(wsPath()))); _designStudio.tools.onPreview((ev) => broadcast('designStudio:preview', ev));
   return _designStudio;
 }
 function verifyConnections() {
@@ -371,12 +316,9 @@ function ensureBrowser() {
   return _browser;
 }
 const ensureManagers = () => (_managers ||= (() => { const m = require('./managers.cjs'); m.onChange(() => broadcast('managers:changed', m.listState())); return m; })());
-
-const skillKey = (managerId, nodeId) => [String(managerId || '').toLowerCase(), String(nodeId || '')].join('|');
-const skillOf = (e) => skillCtx.get(e.sender.id) || null;
+const skillKey = (managerId, nodeId) => [String(managerId || '').toLowerCase(), String(nodeId || '')].join('|'), skillOf = (e) => skillCtx.get(e.sender.id) || null;
 const noteOf = (e) => noteCtx.get(e.sender.id) || null;
 const inNote = (e, fn, fb) => { const c = noteOf(e); if (!c) return fb || denied; const p = projectOf(c.projectId); return p ? brain.inProject(p.path, () => fn(c)) : { ok: false, error: 'That project does not exist.' }; };
-
 function openSkillWindow(req) {
   const managerId = str(req && req.managerId, 60).toLowerCase(), nodeId = str(req && req.nodeId, 80);
   if (!managerId || !nodeId) return { ok: false, error: 'Missing skill target.' };
@@ -386,22 +328,18 @@ function openSkillWindow(req) {
     if (!wExisting || wExisting.isDestroyed()) continue;
     const cExisting = skillCtx.get(wExisting.webContents.id);
     if (cExisting && (k === skillKey(managerId, found.nodeId) || cExisting.managerId === managerId)) {
-      focusWin(wExisting); cExisting.nodeId = found.nodeId; skillWins.delete(cExisting.key);
-      cExisting.key = skillKey(managerId, found.nodeId); skillWins.set(cExisting.key, wExisting);
+      focusWin(wExisting); cExisting.nodeId = found.nodeId; skillWins.delete(cExisting.key); cExisting.key = skillKey(managerId, found.nodeId); skillWins.set(cExisting.key, wExisting);
       wExisting.webContents.send('skillwin:edit', { path: found.path }); return { ok: true };
     }
   }
   const key = skillKey(managerId, found.nodeId), w = makeAuxWin(noteBounds(), found.title || 'Skill'), wid = w.webContents.id;
   const ctx = { key, managerId, nodeId: found.nodeId, docPath: found.path, edit: true, fresh: false, flushed: false, flushing: false, timer: 0 };
-  skillWins.set(key, w); skillCtx.set(wid, ctx);
-  w.loadFile(path.join(__dirname, 'renderer', 'note.html'), { query: { mode: 'skill' } }); w.once('ready-to-show', () => w.show()); harden(w.webContents); wireWinState(w); wireFlushClose(w, ctx, 'skillwin:flush');
-  w.on('closed', () => { clearTimeout(ctx.timer); skillWins.delete(ctx.key); skillCtx.delete(wid); });
+  skillWins.set(key, w); skillCtx.set(wid, ctx); wireFlushClose(w, ctx, 'skillwin:flush');
+  w.on('closed', () => { clearTimeout(ctx.timer); skillWins.delete(ctx.key); skillCtx.delete(wid); }); w.loadFile(path.join(__dirname, 'renderer', 'note.html'), { query: { mode: 'skill' } });
   return { ok: true };
 }
-
 function ensureHarnessHosts() {
-  if (harnessHostsReady) return;
-  harnessHostsReady = true;
+  if (harnessHostsReady) return; harnessHostsReady = true;
   const harness = require('./harness/index.cjs');
   harness.setBrowserHost(ensureBrowser());
   harness.setManagerHost({
@@ -418,7 +356,6 @@ function ensureHarnessHosts() {
     reload: (id) => plugins.reload(id), connectUrl: (url, plugin) => plugins.install(url, { plugin: plugin || '' }), connectPackage: (input) => plugins.connectMcp(input),
   });
 }
-
 /* ---------- IPC Bindings ---------- */
 bindHandles(brainSender, [], [['automations:list', () => automations.list()], ['plugins:list', () => pluginState()]]);
 bindHandles(brainSender, {}, [['automations:settings', () => automations.getSettings()]]);
@@ -446,8 +383,7 @@ bindHandles(brainSender, denied, [
   ['brains:remove', withProj(async (p, id) => { const r = await brain.removeBrain(str(id, 80), p.path); if (r.ok) closeNoteWindows(p.id, str(id, 80)); if (r.ok && projects.list().active === p.id && projects.selectedBrain().toLowerCase() === r.id.toLowerCase()) projects.pickBrain(''); return r; })],
   ['brains:reveal', withProj(async (p, id) => { const n = brain.brainNames(p.path).find((x) => x.toLowerCase() === str(id, 80).toLowerCase()); if (!n) return { ok: false, error: 'That brain does not exist.' }; const f = await shell.openPath(path.join(brain.brainsRoot(p.path), n)); return f ? { ok: false, error: f } : { ok: true }; })],
   ['brains:move', (_e, fromId, id, toId) => { const from = projectOf(fromId), to = projectOf(toId); if (!from || !to) return { ok: false, error: 'That project does not exist.' }; const r = brain.moveBrain(str(id, 80), from.path, to.path); if (r.ok) { closeNoteWindows(from.id, str(id, 80)); if (projects.list().active === from.id && projects.selectedBrain().toLowerCase() === r.from.toLowerCase()) { projects.select(to.id); projects.pickBrain(r.id); } } return r; }],
-]);
-bindHandles(brainSender, () => emptyBrain, [['brain:list', (_e, id) => brain.list(str(id, 80))]]);
+]); bindHandles(brainSender, () => emptyBrain, [['brain:list', (_e, id) => brain.list(str(id, 80))]]);
 bindHandles(brainSender, () => [], [['brain:search', (_e, q, limit, id) => brain.search(q, limit, str(id, 80))]]);
 bindHandles(brainSender, () => ({ brain: '', nodes: [], edges: [], folders: [] }), [['brain:graph', (_e, id) => brain.graph(str(id, 80))]]);
 bindHandles(brainSender, denied, [
@@ -462,8 +398,7 @@ bindHandles(brainSender, denied, [
   ['git:commit', (_e, req) => getGit().commit(wsPath(), req && req.message, req)],
   ['git:init', () => getGit().init(wsPath())],
   ['attachments:add', (_e, f) => getAttachments().add(wsPath(), f)],
-]);
-bindHandles(brainSender, '', [['instructions:get', () => getInstructions().get()]]);
+]); bindHandles(brainSender, '', [['instructions:get', () => getInstructions().get()]]);
 bindHandles(brainSender, false, [['instructions:set', (_e, text) => typeof text === 'string' && getInstructions().set(text)]]);
 bindHandles(updateSender, denied, [
   ['browser:state', () => ensureBrowser().state()], ['browser:open', (_e, req) => ensureBrowser().open(req && typeof req === 'object' ? req : {})],
@@ -478,10 +413,8 @@ bindHandles(updateSender, denied, [
   ['managers:node', (_e, req) => ensureManagers().mutateNode(req && typeof req === 'object' ? req : {})],
   ['managers:inspectPath', (_e, p) => ensureManagers().inspectPath(str(p, 600))],
   ['managers:createFile', (_e, spec) => ensureManagers().createFile(spec && typeof spec === 'object' ? spec : {})],
-]);
-bindHandles(updateSender, () => ({ sections: [], managers: [], skills: [] }), [['managers:list', () => ensureManagers().listState()]]);
+]); bindHandles(updateSender, () => ({ sections: [], managers: [], skills: [] }), [['managers:list', () => ensureManagers().listState()]]);
 bindHandles(updateSender, null, [['managers:get', (_e, id) => ensureManagers().getGraph(str(id, 60))]]);
-
 bindRaw([
   ['app:version', () => app.getVersion()], ['app:shownVersion', () => shownVersion(app.getVersion())],
   ['update:state', (e) => (updateSender(e) ? updateView(getUpdater().state()) : null)],
@@ -502,22 +435,29 @@ bindRaw([
   ['note:remove', (e, p) => inNote(e, (c) => brain.remove(c.brain, str(p, 300)))],
   ['fs:open', async (_e, p) => {
     const target = allowedPath(p); if (!target) return denied;
-    if (/\.(html?|htm)$/i.test(target) && win && !win.isDestroyed()) return ensureBrowser().open({ path: target, newTab: true });
-    if (/\.(md|markdown)$/i.test(target)) { const d = openMarkdownWindow(target); if (d.ok) return d; }
+    const kind = rust.callSync('core.meta.classify_open_target', { path: target });
+    if (kind === 'browser' && win && !win.isDestroyed()) return ensureBrowser().open({ path: target, newTab: true });
+    if (kind === 'markdown') { const d = openMarkdownWindow(target); if (d.ok) return d; }
     const err = await shell.openPath(target); return err ? { ok: false, error: err } : { ok: true };
   }],
   ['fs:reveal', (_e, p) => { const t = allowedPath(p); if (!t) return denied; shell.showItemInFolder(t); return { ok: true }; }],
-  ['fs:saveAs', async (e, req) => {
-    const text = req && typeof req.text === 'string' ? req.text : '';
-    const rawName = String((req && req.name) || 'snippet.txt').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').trim() || 'snippet.txt';
+  ['fs:download', async (e, p) => {
+    const src = allowedPath(p); if (!src) return denied;
+    const rawName = rust.callSync('core.meta.sanitize_save_filename', { name: path.basename(src) || 'file' });
     const owner = senderWin(e) || win;
-    const r = await dialog.showSaveDialog(owner && !owner.isDestroyed() ? owner : undefined, { defaultPath: path.join(wsPath() || app.getPath('documents') || os.homedir(), rawName.slice(0, 120)) });
+    const r = await dialog.showSaveDialog(owner && !owner.isDestroyed() ? owner : undefined, { defaultPath: path.join(app.getPath('downloads') || app.getPath('documents') || os.homedir(), rawName) });
+    if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+    try { await fs.promises.copyFile(src, r.filePath); return { ok: true, path: r.filePath }; } catch (err) { return { ok: false, error: (err && err.message) || 'Could not save file.' }; }
+  }],
+  ['fs:saveAs', async (e, req) => {
+    const text = req && typeof req.text === 'string' ? req.text : '', rawName = rust.callSync('core.meta.sanitize_save_filename', { name: String((req && req.name) || 'snippet.txt') });
+    const owner = senderWin(e) || win;
+    const r = await dialog.showSaveDialog(owner && !owner.isDestroyed() ? owner : undefined, { defaultPath: path.join(wsPath() || app.getPath('documents') || os.homedir(), rawName) });
     if (r.canceled || !r.filePath) return { ok: false, canceled: true };
     try { require('./fsutil.cjs').writeAtomic(r.filePath, text); return { ok: true, path: r.filePath }; } catch (err) { return { ok: false, error: (err && err.message) || 'Could not save file.' }; }
   }],
   ['mdview:get', (e) => { const c = mdCtx.get(e.sender.id); return c ? readMarkdown(c.path) : { ok: false, error: 'No file.' }; }],
   ['mdview:external', async (e) => { const c = mdCtx.get(e.sender.id); if (!c) return { ok: false }; const err = await shell.openPath(c.path); return err ? { ok: false, error: err } : { ok: true }; }],
-  ['news:list', () => getNews().list()],
   ['chat:send', (e, req) => getChat().send(e.sender, req)],
   ['chat:note', (_e, req) => Boolean(_chat && req && _chat.note(String(req.id || ''), req.text, req.note))],
   ['chat:compact', (_e, req) => getChat().compact(req)],
@@ -538,11 +478,11 @@ bindRaw([
   ['studios:list', () => getStudios().rendererList()],
   ['studios:set', (_e, id) => { const s = getStudios().get(String(id || 'base')); require('./harness/index.cjs').setStudio(s.id); return { id: s.id, name: s.name, placeholder: Boolean(s.placeholder), capabilities: s.capabilities }; }],
   ['designStudio:state', () => { const ds = getDesignStudio(), root = wsPath(); return { root, tokensCss: ds.components.readWorkspaceTokensCss(root), ...ds.tools.scanWorkspacePreviews(root), ...ds.components.list(root) }; }],
-  ['designStudio:readFile', (_e, rel) => { const loc = safeStudioPath(wsPath(), rel); if (!loc) return { ok: false, error: 'Invalid workspace file path.' }; try { return { ok: true, path: loc.rel, content: fs.readFileSync(loc.abs, 'utf8') }; } catch { return { ok: false, error: 'Could not read ' + loc.rel }; } }],
+  ['designStudio:readFile', (_e, rel) => rust.callSync('core.meta.studio_file_op', { op: 'read', root: wsPath() || '', rel: typeof rel === 'string' ? rel : '' })],
   ['designStudio:writeFile', (_e, req) => {
-    const root = wsPath(), loc = safeStudioPath(root, req && req.path), text = typeof (req && req.content) === 'string' ? req.content : null;
-    if (!loc) return { ok: false, error: 'Invalid workspace file path.' }; if (text === null) return { ok: false, error: 'Missing content.' };
-    try { fs.mkdirSync(path.dirname(loc.abs), { recursive: true }); fs.writeFileSync(loc.abs, text, 'utf8'); if (/^(?:design\/)?components\//i.test(loc.rel)) broadcast('designStudio:components', getDesignStudio().components.list(root)); return { ok: true, path: loc.rel }; } catch (e) { return { ok: false, error: e.message }; }
+    const root = wsPath() || '';
+    const r = rust.callSync('core.meta.studio_file_op', { op: 'write', root, rel: typeof (req && req.path) === 'string' ? req.path : '', content: typeof (req && req.content) === 'string' ? req.content : null });
+    if (r.ok && r.isComponent) broadcast('designStudio:components', getDesignStudio().components.list(root)); return r;
   }],
   ['designStudio:tweak', (_e, req) => getDesignStudio().tools.call('design_preview', { action: 'tweak', path: req && req.path, tweaks: req && req.tweaks }, { root: wsPath() })],
   ['designStudio:validate', (_e, rel) => getDesignStudio().tools.call('design_validate', { path: rel, kind: 'auto' }, { root: wsPath() })],
@@ -564,8 +504,7 @@ bindRaw([
     } else {
       const baseName = String(plan.name || 'Design System').slice(0, 50);
       for (let i = 1; i < 50 && !proj; i++) { const a = projects.create(i === 1 ? baseName : `${baseName} ${i}`); if (a && a.ok && a.project) proj = a.project; }
-      if (!proj) return { ok: false, error: 'Could not create workspace folder for this design system.' };
-      targetRoot = proj.path; designsApi.use(plan.id, targetRoot);
+      if (!proj) return { ok: false, error: 'Could not create workspace folder for this design system.' }; targetRoot = proj.path; designsApi.use(plan.id, targetRoot);
     }
     if (plan.id) { designsApi.ensureBundle(plan.id, targetRoot); if (!plan.hasWorkspacePath) try { designsApi.update(plan.id, { workspacePath: targetRoot }); } catch {} }
     const activeRoot = wsPath() || targetRoot;
@@ -577,6 +516,27 @@ bindRaw([
   ['designStudio:components:use', (_e, req) => getDesignStudio().components.use(req && req.id, wsPath(), req && req.targetPath)],
   ['designStudio:components:remove', (_e, id) => getDesignStudio().components.remove(String(id || ''), wsPath())],
   ['library:list', () => { const l = getLibrary(); l.reload(); const sk = (id) => { const k = l.skill(id); return k ? { id: k.id, title: k.title, own: k.source === 'extension' } : null; }; return l.presets().map((p) => ({ id: p.id, title: p.title, own: p.source === 'extension', phase: p.phase, skills: p.skills.map(sk).filter(Boolean) })); }],
+  ['skills:list', () => getStudios().get('skillcreator').backend.listSkills()],
+  ['skills:tree', () => getStudios().get('skillcreator').backend.tree()],
+  ['skills:get', (_e, id) => getStudios().get('skillcreator').backend.getSkill(id)],
+  ['skills:search', (_e, query, opts) => getStudios().get('skillcreator').backend.searchSkills(query, opts || {})],
+  ['skills:readFile', (_e, id, relPath) => getStudios().get('skillcreator').backend.readFile(id, relPath)],
+  ['skills:writeFile', (_e, id, relPath, content) => getStudios().get('skillcreator').backend.writeFile(id, relPath, content, { source: 'ui' })],
+  ['skills:patchFile', (_e, id, relPath, oldStr, newStr, replaceAll) => getStudios().get('skillcreator').backend.patchFile(id, relPath, oldStr, newStr, Boolean(replaceAll), { source: 'ui' })],
+  ['skills:rename', (_e, req) => getStudios().get('skillcreator').backend.renameEntry(req || {}, { source: 'ui' })],
+  ['skills:delete', (_e, id, relPath) => getStudios().get('skillcreator').backend.deleteEntry(id, relPath, { source: 'ui' })],
+  ['skills:validate', (_e, id) => getStudios().get('skillcreator').backend.validate(id)],
+  ['skills:importGithub', (_e, url, opts) => getStudios().get('skillcreator').backend.importGithub(url, { ...(opts || {}), source: 'ui' })],
+  ['skills:save', (_e, spec, replace) => getStudios().get('skillcreator').backend.saveSkill(spec, Boolean(replace))],
+  ['skills:scaffold', (_e, opts) => getStudios().get('skillcreator').backend.scaffoldDraft(opts || {})],
+  ['skills:observations', () => getLibrary().governance.scanObservations()],
+  ['skills:proposeUpdate', (_e, obsId) => getLibrary().governance.proposeUpdate(obsId)],
+  ['skills:approveProposal', (_e, obsId) => getLibrary().governance.approveProposal(obsId)],
+  ['skills:dismissProposal', (_e, obsId, reason) => getLibrary().governance.dismissProposal(obsId, reason)],
+  ['maskot:state', () => getMaskot().state()],
+  ['maskot:setEnabled', (_e, on) => getMaskot().setEnabled(Boolean(on))],
+  ['maskot:reset', () => getMaskot().resetPosition()],
+  ['maskot:resizeScale', (_e, sc) => getMaskot().resizeScale(sc)],
   ['library:open', async () => { const dir = path.join(app.getPath('userData'), 'extensions'); try { for (const d of ['presets', 'skills']) fs.mkdirSync(path.join(dir, d), { recursive: true }); const rm = path.join(dir, 'README.md'); if (!fs.existsSync(rm)) fs.writeFileSync(rm, rust.callSync('core.meta.extensions_readme', {})); } catch { return false; } return !(await shell.openPath(dir)); }],
   ['connections:verify', () => verifyConnections()],
   ['catalog:get', (_e, opts) => getCatalog().get({ enabledOnly: Boolean(opts && opts.enabledOnly) })],
@@ -600,45 +560,42 @@ bindRaw([
   ['skillwin:write', (e, doc) => { const c = skillOf(e); return c ? ensureManagers().skillDocWrite(c.managerId, doc && typeof doc === 'object' ? doc : {}) : denied; }],
   ['skillwin:create', (e, opts) => { const c = skillOf(e); return c ? ensureManagers().skillDocCreate(c.managerId, opts && typeof opts === 'object' ? opts : {}) : denied; }],
   ['skillwin:remove', (e, p) => { const c = skillOf(e); return c ? ensureManagers().skillDocRemove(c.managerId, str(p, 300)) : denied; }],
-]);
-
-ipcMain.on('settings:open', openSettings);
+]); ipcMain.on('settings:open', openSettings);
 ipcMain.on('note:navigate', (e, p) => { const c = noteOf(e); if (!c || typeof p !== 'string') return; const w = noteWins.get(c.key); noteWins.delete(c.key); c.path = str(p, 300); c.key = noteKey(c.projectId, c.brain, c.path); if (w) noteWins.set(c.key, w); notifyNotes(); });
-ipcMain.on('note:flushed', (e) => { const c = noteOf(e), w = senderWin(e); if (c && w) { clearTimeout(c.timer); c.flushed = true; if (!w.isDestroyed()) w.close(); } });
-ipcMain.on('chat:cancel', (_e, id) => { if (_chat) _chat.cancel(id); });
+ipcMain.on('note:flushed', flushDone(noteOf)); ipcMain.on('chat:cancel', (_e, id) => { if (_chat) _chat.cancel(id); });
 ipcMain.on('chat:approve', (_e, key, ok) => { if (_chat) _chat.approve(String(key || ''), ok === true); });
-ipcMain.on('chat:answer', (_e, key, resp) => { if (_chat) _chat.answer(String(key || ''), resp); });
-ipcMain.on('access:set', (_e, mode) => getChat().setAccess(mode));
+ipcMain.on('chat:answer', (_e, key, resp) => { if (_chat) _chat.answer(String(key || ''), resp); }); ipcMain.on('access:set', (_e, mode) => getChat().setAccess(mode));
 ipcMain.on('browser:bounds', (e, rect) => { if (updateSender(e)) ensureBrowser().setBounds(rect); });
 ipcMain.on('managers:active', (e, id) => { if (updateSender(e)) activeManagerUiId = str(id, 60).toLowerCase(); });
 ipcMain.on('skillwin:navigate', (e, p) => { const c = skillOf(e); if (!c || typeof p !== 'string') return; const w = skillWins.get(c.key); skillWins.delete(c.key); c.docPath = str(p, 300); const idx = c.docPath.lastIndexOf('/'); c.nodeId = idx >= 0 ? c.docPath.slice(idx + 1) : c.docPath; c.key = skillKey(c.managerId, c.nodeId); if (w) skillWins.set(c.key, w); });
-ipcMain.on('skillwin:flushed', (e) => { const c = skillOf(e), w = senderWin(e); if (c && w) { clearTimeout(c.timer); c.flushed = true; if (!w.isDestroyed()) w.close(); } });
-ipcMain.on('window:minimize', (e) => { const w = senderWin(e); if (w && w.isMinimizable()) w.minimize(); });
+ipcMain.on('skillwin:flushed', flushDone(skillOf)); ipcMain.on('window:minimize', (e) => {
+  const w = senderWin(e);
+  if (!w || !w.isMinimizable()) return;
+  if (w === win && getMaskot().isEnabled()) { getMaskot().onMainMinimize(win); return; }
+  w.minimize();
+});
 ipcMain.on('window:toggle-maximize', (e) => { const w = senderWin(e); if (w && w.isMaximizable()) w.isMaximized() ? w.unmaximize() : w.maximize(); });
 ipcMain.on('window:close', (e) => { const w = senderWin(e); if (w) w.close(); });
+ipcMain.on('maskot:openApp', () => openWindow());
+ipcMain.on('maskot:anchor', (_e, data) => { if (_maskot) _maskot.receiveAnchor(data); });
+ipcMain.on('maskot:dragStart', () => { if (_maskot) _maskot.dragBegin(); });
+ipcMain.on('maskot:dragMove', () => { if (_maskot) _maskot.dragMove(); });
+ipcMain.on('maskot:dragEnd', () => { if (_maskot) _maskot.dragEnd(); });
+ipcMain.on('maskot:ignoreMouse', (_e, ignore) => { if (_maskot) _maskot.setIgnoreMouse(ignore); });
 ipcMain.on('theme:set', (_e, theme) => {
-  if (theme !== 'dark' && theme !== 'light') return;
-  themeNow = theme;
-  if (_browser) _browser.setTheme(theme);
-  if (win) win.setBackgroundColor(BG[theme]);
+  if (theme !== 'dark' && theme !== 'light') return; themeNow = theme; if (_browser) _browser.setTheme(theme); if (_maskot) _maskot.setTheme(theme); if (win) win.setBackgroundColor(BG[theme]);
   for (const w of [...noteWins.values(), ...skillWins.values(), ...mdWins.values()]) if (!w.isDestroyed()) w.setBackgroundColor(BG[theme]);
 });
-
 app.on('before-quit', (event) => {
   quitting = true; automations.stop();
+  if (_maskot) _maskot.destroy();
   if (tray && !tray.isDestroyed()) { tray.destroy(); tray = null; }
-  if (_chat) _chat.cancelAll();
-  if (_updater) _updater.stop();
-  if (pluginsDisposed) return;
-  event.preventDefault();
-  if (pluginsDisposing) return;
-  pluginsDisposing = true;
+  if (_chat) _chat.cancelAll(); if (_updater) _updater.stop(); if (pluginsDisposed) return; event.preventDefault(); if (pluginsDisposing) return; pluginsDisposing = true;
   let timeout;
   Promise.race([(_chat ? _chat.sessionEnd('other', 3000) : Promise.resolve()).then(() => plugins.dispose()), new Promise((r) => { timeout = setTimeout(r, 5000); })])
     .catch(() => {})
     .finally(() => { clearTimeout(timeout); try { require('./rust-bridge.cjs').shutdown(); } catch {} pluginsDisposed = true; app.quit(); });
 });
-
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -647,10 +604,6 @@ if (!app.requestSingleInstanceLock()) {
     const cacheCleared = session.defaultSession.clearCache().catch(() => {});
     protocol.handle('zenith', async (req) => {
       const parsed = rust.callSync('core.meta.parse_zenith_url', { url: String(req.url || ''), workspace: wsPath() || '', home: os.homedir() });
-      if (parsed.kind === 'news') {
-        const pic = newsPics.get(parsed.id);
-        return pic ? new Response(pic.buf, { headers: { 'content-type': pic.mime, 'cache-control': 'max-age=3600' } }) : new Response('Not found', { status: 404 });
-      }
       if (parsed.kind === 'component') {
         const root = wsPath(), ds = getDesignStudio(), comp = ds.components.get(parsed.id, root);
         return comp ? new Response(require('./studios/design/bridge.cjs').injectPreviewBridge(ds.components.wrapComponentPreview(comp, root)), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' } }) : new Response('Component not found', { status: 404 });
@@ -665,9 +618,7 @@ if (!app.requestSingleInstanceLock()) {
         }
         return new Response(raw, { headers: { 'content-type': parsed.mime, 'cache-control': 'no-cache' } });
       } catch { return new Response('Not found', { status: 404 }); }
-    });
-    setupAutomations();
-    if (process.argv.includes('--hidden') && backgroundWanted()) enterBackground(); else createWindow(cacheCleared);
+    }); setupAutomations(); if (process.argv.includes('--hidden') && backgroundWanted()) enterBackground(); else createWindow(cacheCleared);
     setImmediate(() => {
       if (quitting) return;
       plugins.init({
@@ -681,13 +632,9 @@ if (!app.requestSingleInstanceLock()) {
           const opts = { type: 'warning', title: d.title, message: d.message, detail: d.detail, buttons: ['Cancel', d.confirm], defaultId: 0, cancelId: 0, noLink: true };
           return (win && !win.isDestroyed() ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts)).response === 1;
         },
-        changed: (list) => {
-          pluginUiErrors.clear(); broadcast('plugins:changed', pluginState(list));
-          for (const w of [win, settingsWin]) if (w && !w.isDestroyed()) applyPluginUi(w.webContents);
-        },
+        changed: (list) => { pluginUiErrors.clear(); broadcast('plugins:changed', pluginState(list)); for (const w of [win, settingsWin]) if (w && !w.isDestroyed()) applyPluginUi(w.webContents); },
         progress: (info) => broadcast('plugins:progress', info),
       }).catch((error) => { if (!quitting) dialog.showErrorBox('Plugins could not start', error.message || String(error)); });
     });
-  });
-  app.on('window-all-closed', () => { if (backgroundWanted()) enterBackground(); else app.quit(); });
+  }); app.on('window-all-closed', () => { if (backgroundWanted()) enterBackground(); else app.quit(); });
 }

@@ -1,31 +1,20 @@
 'use strict';
-
-const fs = require('node:fs');
-const path = require('node:path');
-const rust = require('./rust-bridge.cjs');
-
-const FOLDER = 'Brains', COLORS = ['red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'pink'], MAX_CHARS = 6000, MAX_LINES = 140;
+const fs = require('node:fs'), path = require('node:path');
+const rust = require('./rust-bridge.cjs'), FOLDER = 'Brains', COLORS = ['red', 'orange', 'yellow', 'green', 'cyan', 'blue', 'purple', 'pink'], MAX_CHARS = 6000, MAX_LINES = 140;
 let rootOf = () => null, selectedOf = () => '', notify = () => {}, trash = async (abs) => { fs.rmSync(abs, { recursive: true, force: true }); }, writes = 0;
 const writeListeners = new Set();
 const wrote = (ev) => { for (const fn of writeListeners) { try { fn(ev); } catch (e) {} } };
-const projArg = (p) => p || rootOf() || '';
-const selArg = () => String(selectedOf() || '');
-
+const projArg = (p) => p || rootOf() || '', selArg = () => String(selectedOf() || '');
 function recordWrite(ev) {
-  if (!ev) return;
-  if (!ev.bookkeeping) writes++;
-  notify({ op: ev.op || 'update', brain: ev.brain, path: ev.path, title: ev.title || ev.path });
+  if (!ev) return; if (!ev.bookkeeping) writes++; notify({ op: ev.op || 'update', brain: ev.brain, path: ev.path, title: ev.title || ev.path });
   wrote({ op: ev.op || 'update', brain: ev.brain, path: ev.path, by: typeof ev.by === 'string' ? ev.by : '', body: ev.body || '' });
 }
-
 const opWithRoot = (op, buildParams, onOk, fb) => {
   const p = rootOf();
   if (!p) return fb || { ok: false, error: 'That brain does not exist.' };
   const r = rust.callSync(op, buildParams(p));
-  if (r && r.ok && onOk) onOk(r);
-  return r;
+  if (r && r.ok && onOk) onOk(r); return r;
 };
-
 module.exports = {
   FOLDER, COLORS, MAX_CHARS, MAX_LINES, recordWrite, writeCount: () => writes,
   onWrite(fn) { writeListeners.add(fn); return () => writeListeners.delete(fn); },
@@ -49,14 +38,12 @@ module.exports = {
     const project = projArg(opts && opts.project);
     if (!project) return { ok: false, error: 'No project is open.' };
     const r = rust.callSync('knowledge.brain.create_brain', { project, name: String(name || ''), purpose: String((opts && opts.purpose) || '') });
-    if (r.ok) notify({ op: 'brain', path: r.id });
-    return r;
+    if (r.ok) notify({ op: 'brain', path: r.id }); return r;
   },
   renameBrain(id, name, project) {
     const p = projArg(project); if (!p) return { ok: false, error: 'That brain does not exist.' };
     const r = rust.callSync('knowledge.brain.rename_brain', { project: p, ...(id ? { id } : {}), name: String(name || ''), selected: selArg() });
-    if (r.ok) notify({ op: 'brain', path: r.id });
-    return r;
+    if (r.ok) notify({ op: 'brain', path: r.id }); return r;
   },
   async removeBrain(id, project) {
     const p = projArg(project), name = p ? rust.callSync('knowledge.brain.resolve_name', { project: p, ...(id ? { id } : {}), selected: selArg() }) : null;
@@ -67,8 +54,7 @@ module.exports = {
   moveBrain(id, fromProject, toProject) {
     if (!toProject || path.resolve(fromProject).toLowerCase() === path.resolve(toProject).toLowerCase()) return { ok: false, error: 'Pick another project.' };
     const r = rust.callSync('knowledge.brain.move_brain', { fromProject, toProject, ...(id ? { id } : {}) });
-    if (r.ok) notify({ op: 'brain', path: r.id });
-    return r;
+    if (r.ok) notify({ op: 'brain', path: r.id }); return r;
   },
   list: (id, opts) => opWithRoot('knowledge.brain.list', (p) => ({ project: p, ...(id ? { id } : {}), selected: selArg(), folder: (opts && opts.folder) || '', namesOnly: Boolean(opts && opts.namesOnly) }), null, { root: null, brain: '', exists: false, notes: [], folders: [], tags: [], truncated: false, count: 0 }),
   read: (id, notePath) => opWithRoot('knowledge.brain.read', (p) => ({ project: p, ...(id ? { id } : {}), selected: selArg(), path: String(notePath || '') })),

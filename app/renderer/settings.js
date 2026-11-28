@@ -6,43 +6,32 @@
   applyTheme(); addEventListener('storage', (e) => { if (e.key === 'zenith-theme') applyTheme(); });
   const pulseAttr = (el, attr, ms) => { el.removeAttribute(attr); void el.offsetWidth; el.setAttribute(attr, ''); if (ms) { clearTimeout(el._pt); el._pt = setTimeout(() => el.removeAttribute(attr), ms); } };
   const slideGlow = (glow, target, instant) => { if (!glow || !target) return; if (instant) glow.style.transition = 'none'; glow.style.width = target.offsetWidth + 'px'; glow.style.transform = `translateX(${target.offsetLeft}px)`; if (instant) { void glow.offsetWidth; glow.style.transition = ''; } };
-
-  const SEG_DEFS = W().call('ui.panel.settings_seg_defaults', {});
-  const segDefault = (k) => (k === 'zenith-theme' ? (getComputedStyle(root).colorScheme.includes('light') ? 'light' : 'dark') : SEG_DEFS[k]);
+  const SEG_DEFS = W().call('ui.panel.settings_seg_defaults', {}), segDefault = (k) => (k === 'zenith-theme' ? (getComputedStyle(root).colorScheme.includes('light') ? 'light' : 'dark') : SEG_DEFS[k]);
   const segs = [...document.querySelectorAll('.seg')].map((el) => ({ el, key: el.dataset.key, glow: el.querySelector('.seg-glow'), opts: [...el.querySelectorAll('button')] }));
   const segValue = (s) => { const v = store.get(s.key); return s.opts.some((o) => o.dataset.v === v) ? v : segDefault(s.key); };
   function segPaint(s, instant) {
     const v = segValue(s);
-    s.opts.forEach((o) => { const on = o.dataset.v === v; o.setAttribute('aria-checked', on); o.tabIndex = on ? 0 : -1; });
-    slideGlow(s.glow, s.opts.find((o) => o.dataset.v === v), instant);
+    s.opts.forEach((o) => { const on = o.dataset.v === v; o.setAttribute('aria-checked', on); o.tabIndex = on ? 0 : -1; }); slideGlow(s.glow, s.opts.find((o) => o.dataset.v === v), instant);
   }
   function segPick(s, v, focus) {
-    store.set(s.key, v);
-    if (s.key === 'zenith-theme') applyTheme();
-    if (s.key === 'zenith-access') shell?.access?.set(v);
-    if (s.key.startsWith('zenith-au-')) shell?.automations?.setSettings({ background: store.get('zenith-au-background') !== 'off', login: store.get('zenith-au-login') === 'on' }).catch(() => {});
+    store.set(s.key, v); if (s.key === 'zenith-theme') applyTheme(); if (s.key === 'zenith-access') shell?.access?.set(v);
     segPaint(s); if (focus) s.opts.find((o) => o.dataset.v === v)?.focus();
   }
   segs.forEach((s) => {
     s.opts.forEach((o) => o.addEventListener('click', () => segPick(s, o.dataset.v)));
     s.el.addEventListener('keydown', (e) => { const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (d) { e.preventDefault(); e.stopPropagation(); const i = s.opts.findIndex((o) => o.dataset.v === segValue(s)); segPick(s, s.opts[(i + d + s.opts.length) % s.opts.length].dataset.v, true); } });
-  });
-  addEventListener('storage', (e) => { const s = segs.find((x) => x.key === e.key); if (s) segPaint(s); });
-
+  }); addEventListener('storage', (e) => { const s = segs.find((x) => x.key === e.key); if (s) segPaint(s); });
   const instr = q('instructions'); let instrTimer = 0;
   const instrSave = () => { clearTimeout(instrTimer); instrTimer = 0; shell?.instructions?.set(instr.value); };
   if (shell?.instructions) {
     shell.instructions.get().then((t) => { const old = store.get('zenith-instructions') || ''; if (!t && old) { instr.value = old; shell.instructions.set(old); store.set('zenith-instructions', ''); } else instr.value = t || ''; }).catch(() => {});
     shell.instructions.onChange((t) => { if (document.activeElement !== instr) instr.value = t || ''; });
   }
-  instr.addEventListener('input', () => { clearTimeout(instrTimer); instrTimer = setTimeout(instrSave, 300); });
-  addEventListener('pagehide', () => { if (instrTimer) instrSave(); });
-
+  instr.addEventListener('input', () => { clearTimeout(instrTimer); instrTimer = setTimeout(instrSave, 300); }); addEventListener('pagehide', () => { if (instrTimer) instrSave(); });
   document.querySelectorAll('.grp').forEach((g) => {
     if (!g.querySelector('.grp-body')) return;
     const h = g.querySelector('.grp-head'); h.addEventListener('click', () => { const on = !g.hasAttribute('data-open'); g.toggleAttribute('data-open', on); h.setAttribute('aria-expanded', on); });
   });
-
   const provList = q('provList'), provSearch = q('provSearch'), provSearchWrap = q('provSearchWrap'), provNone = q('provNone'), provs = [];
   const GO_ICON = '<svg class="go-arrow" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6h7M6.5 3l3 3-3 3"/></svg><i class="go-spin" aria-hidden="true"></i>';
   function provState(p, s) { p.el.dataset.state = s; p.act.setAttribute('aria-expanded', s === 'form' || s === 'busy'); p.act.setAttribute('aria-label', (s === 'on' ? 'Disconnect ' : 'Connect ') + p.name); p.key.tabIndex = p.go.tabIndex = (s === 'form' || s === 'busy') ? 0 : -1; }
@@ -62,16 +51,14 @@
       if (s === 'off') { provState(p, 'form'); requestAnimationFrame(() => p.key.focus({ preventScroll: true })); }
       else if (s === 'form') { p.key.value = ''; provState(p, 'off'); }
       else if (s === 'on' && shell?.providers) { const r = await shell.providers.disconnect(p.id).catch(() => null); if (r?.ok) provState(p, 'off'); }
-    });
-    p.go.addEventListener('click', () => provSubmit(p));
+    }); p.go.addEventListener('click', () => provSubmit(p));
     p.key.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); provSubmit(p); } else if (e.key === 'Escape' && p.el.dataset.state === 'form') { e.stopPropagation(); p.key.value = ''; provState(p, 'off'); p.act.focus(); } });
     provs.push(p); return p;
   }
   function filterProvs() {
     const qr = (provSearch?.value || '').trim().toLowerCase(); let shown = 0;
     for (const p of provs) if (provList?.contains(p.el)) { const hit = !qr || p.name.toLowerCase().includes(qr); p.el.hidden = !hit; if (hit) shown++; }
-    if (provNone) provNone.hidden = !(qr && shown === 0);
-    if (provList) provList.toggleAttribute('data-fade', provList.scrollHeight > provList.clientHeight + 2);
+    if (provNone) provNone.hidden = !(qr && shown === 0); if (provList) provList.toggleAttribute('data-fade', provList.scrollHeight > provList.clientHeight + 2);
   }
   document.querySelectorAll('.prov').forEach(adoptProv); provSearch?.addEventListener('input', filterProvs);
   let fQ = false; if (provList && 'ResizeObserver' in window) new ResizeObserver(() => { if (!fQ) { fQ = true; requestAnimationFrame(() => { fQ = false; filterProvs(); }); } }).observe(provList);
@@ -80,15 +67,12 @@
       const items = Array.isArray(list) ? list : [];
       for (const item of items) if (item.kind !== 'decision' && provList && !provs.some((p) => p.id === item.id)) { const w = document.createElement('div'); w.innerHTML = W().call('ui.panel.prov_card_html', { item, goIcon: GO_ICON }); provList.appendChild(w.firstElementChild); adoptProv(provList.lastElementChild); }
       if (provSearchWrap) provSearchWrap.hidden = provs.length <= 6; filterProvs(); provPaint(items);
-    }).catch(() => {});
-    shell.providers.onChange((l) => { provPaint(l); refreshDecision(); });
+    }).catch(() => {}); shell.providers.onChange((l) => { provPaint(l); refreshDecision(); });
   }
-
   const useSw = q('decisionUse'), paintDecision = (s) => { if (useSw) { useSw.setAttribute('aria-checked', String(Boolean(s?.enabled))); useSw.disabled = !(s?.connected); } };
   const refreshDecision = () => shell?.decision?.get().then(paintDecision).catch(() => {});
   useSw?.addEventListener('click', async () => { if (!shell?.decision || useSw.disabled) return; const on = useSw.getAttribute('aria-checked') !== 'true'; useSw.setAttribute('aria-checked', String(on)); try { paintDecision(await shell.decision.set({ enabled: on })); } catch (e) { useSw.setAttribute('aria-checked', String(!on)); } });
   if (shell?.decision) { refreshDecision(); shell.decision.onChange(paintDecision); }
-
   const clis = [...document.querySelectorAll('.cli')].map((el) => ({ el, id: el.dataset.id, name: el.querySelector('.prov-name').textContent, act: el.querySelector('.cli-act'), ver: el.querySelector('.cli-ver') }));
   const cliState = (c, s) => { c.el.dataset.state = s; c.act.setAttribute('aria-busy', s === 'finding' || s === 'updating'); c.act.setAttribute('aria-label', (s === 'off' || s === 'finding' ? 'Connect ' : 'Update ') + c.name); };
   const cliVer = (c, v) => { const t = v || ''; if (c.ver.textContent !== t) { c.ver.textContent = t; pulseAttr(c.ver, 'data-swap'); } };
@@ -102,7 +86,6 @@
     });
   });
   if (shell?.clis) { shell.clis.list().then(cliPaint).catch(() => {}); shell.clis.onChange(cliPaint); }
-
   const saTree = q('saTree'), saPane = q('saPane'), saNotes = q('saNotes'), stClosed = new Set();
   let stSeen = new Set(), stDrawn = '', stTimer = 0, stBusy = false, stAgain = false;
   const Tiers = (() => {
@@ -131,8 +114,7 @@
           let el = have.get(r); if (el?.hasAttribute('data-missing') && names.has(r)) { const fr = chip(r); fr.style.animation = 'none'; el.replaceWith(fr); el = fr; }
           if (!el) el = chip(r); const at = box.querySelectorAll('.chip')[i]; if (at !== el) box.insertBefore(el, at || null);
           el.toggleAttribute('data-off', isOff(r)); el.setAttribute('aria-pressed', String(!isOff(r)));
-        });
-        tags[lv].textContent = want.length ? want.filter((r) => !isOff(r)).length + '/' + want.length : '';
+        }); tags[lv].textContent = want.length ? want.filter((r) => !isOff(r)).length + '/' + want.length : '';
       }
       saTree.querySelectorAll('.st-item[data-ref]').forEach((it) => { const r = it.dataset.ref, lv = levelOf(r), t = it.querySelector('.lv'); it.toggleAttribute('data-off', isOff(r)); it.setAttribute('aria-pressed', String(!isOff(r))); if (t.textContent !== (lv ? SHORT[lv] : '')) t.textContent = lv ? SHORT[lv] : ''; });
     }
@@ -164,35 +146,17 @@
   async function stLoad() { if (!shell?.catalog) return stRender({ api: [], subs: [] }); if (stBusy) { stAgain = true; return; } stBusy = true; try { stRender(await shell.catalog.get()); } catch (e) {} stBusy = false; if (stAgain) { stAgain = false; stLoad(); } }
   const stReload = () => { clearTimeout(stTimer); stTimer = setTimeout(stLoad, 150); };
   shell?.providers?.onChange(stReload); shell?.clis?.onChange(stReload); stLoad(); shell?.connections?.verify?.().catch(() => {});
-
-  const mgList = q('mgList'); let mgDrawn = '', mgBusy = false;
-  async function mgLoad() {
-    if (!shell?.library || mgBusy) return; mgBusy = true; const list = await shell.library.list().catch(() => null); mgBusy = false;
-    const sig = Array.isArray(list) ? JSON.stringify(list) : ''; if (!sig || sig === mgDrawn) return; mgDrawn = sig;
-    mgList.innerHTML = W().call('ui.panel.settings_managers_html', { list, open: [...mgList.querySelectorAll('.grp[data-open]')].map((g) => g.dataset.id) });
-  }
-  mgList.addEventListener('click', (e) => { const h = e.target.closest('.grp-head'), g = h?.closest('.grp'); if (g) { const on = !g.hasAttribute('data-open'); g.toggleAttribute('data-open', on); h.setAttribute('aria-expanded', on); } });
-  mgLoad(); addEventListener('focus', mgLoad); shell?.plugins?.onChange(mgLoad); q('mgOpen').addEventListener('click', () => shell?.library?.open().catch(() => {}));
-
-  const auList = q('auList'), auById = new Map(), when = (ms) => (ms ? new Date(ms).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : '');
-  const paintAu = (rows) => { auById.clear(); auList.innerHTML = W().call('ui.panel.settings_automations_html', { rows: rows.map((t) => (auById.set(t.id, t), { ...t, nextText: when(t.next), lastRun: t.lastRun ? { ...t.lastRun, atText: when(t.lastRun.at) } : null })) }); };
-  const paintAuSet = (s) => { if (s) { store.set('zenith-au-background', s.background === false ? 'off' : 'on'); store.set('zenith-au-login', s.login ? 'on' : 'off'); segs.filter((x) => x.key.startsWith('zenith-au-')).forEach((x) => segPaint(x, true)); } };
-  auList.addEventListener('click', (e) => { const b = e.target.closest('[data-act]'), t = auById.get(b?.closest('.au-row')?.dataset.id); if (t && shell?.automations) { if (b.dataset.act === 'run') shell.automations.run(t.id).catch(() => {}); else if (b.dataset.act === 'toggle') shell.automations.toggle(t.id, !t.enabled).catch(() => {}); else shell.automations.remove(t.id).catch(() => {}); } });
-  if (shell?.automations) { shell.automations.list().then(paintAu).catch(() => {}); shell.automations.settings().then(paintAuSet).catch(() => {}); shell.automations.onChange(paintAu); }
-
   if (shell?.app) shell.app.shownVersion().then((v) => { q('appVersion').textContent = v; }).catch(() => {});
   const tabs = [...document.querySelectorAll('.tab')], glow = document.querySelector('.tab-glow'), panels = [...document.querySelectorAll('.tab-panel')];
   let current = 'general', closing = false;
   function show(name, focus) {
     current = name; tabs.forEach((b) => { const on = b.dataset.tab === name; b.setAttribute('aria-selected', on); b.tabIndex = on ? 0 : -1; if (on && focus) b.focus(); });
-    panels.forEach((p) => p.toggleAttribute('data-on', p.dataset.panel === name));
-    segs.forEach((s) => { if (s.el.closest('.tab-panel').dataset.panel === name) segPaint(s, true); });
+    panels.forEach((p) => p.toggleAttribute('data-on', p.dataset.panel === name)); segs.forEach((s) => { if (s.el.closest('.tab-panel').dataset.panel === name) segPaint(s, true); });
     slideGlow(glow, tabs.find((b) => b.dataset.tab === current), false);
   }
   const close = () => { if (!closing) { closing = true; document.body.removeAttribute('data-open'); setTimeout(() => (shell ? shell.window.close() : window.close()), 260); } };
   tabs.forEach((b) => b.addEventListener('click', () => show(b.dataset.tab)));
   document.querySelector('.tabs').addEventListener('keydown', (e) => { const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (d) { e.preventDefault(); const i = tabs.findIndex((b) => b.dataset.tab === current); show(tabs[(i + d + tabs.length) % tabs.length].dataset.tab, true); } });
-  document.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) close(); });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+  document.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) close(); }); document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
   document.fonts.ready.then(() => { slideGlow(glow, tabs.find((b) => b.dataset.tab === current), true); segs.forEach((s) => segPaint(s, true)); requestAnimationFrame(() => requestAnimationFrame(() => document.body.setAttribute('data-open', ''))); tabs[0].focus({ preventScroll: true }); });
 })();

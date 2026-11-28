@@ -1,12 +1,9 @@
 (() => {
   'use strict';
-
   const shell = window.zenith || null, api = shell?.managers || null, W = window.ZWASM;
   const appEl = document.querySelector('.app'), navBtn = document.getElementById('btnManager'), pane = document.getElementById('managersPane');
   if (!appEl || !navBtn || !pane) return;
-
-  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const uid = (p) => p + '-' + Math.random().toString(36).slice(2, 8);
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v)), uid = (p) => p + '-' + Math.random().toString(36).slice(2, 8);
   const DEFAULT_HINT = 'Drag nodes or spaces · Drag port to port to connect · Right-click to create · Wheel to zoom';
   const SH = W.call('ui.mgr.shell', {}); pane.innerHTML = SH.html;
   const $ = (id) => document.getElementById(id);
@@ -23,11 +20,9 @@
     palList: $('mgrPalList'), ctxMenu: $('mgrCtxMenu'), ctxList: $('mgrCtxList'), ctxNewFile: $('mgrCtxNewFile'),
     ctxFileName: $('mgrCtxFileName'), ctxFileBody: $('mgrCtxFileBody'), ctxFileBack: $('mgrCtxFileBack'),
   };
-
   let isOpen = false, state = { sections: [], managers: [], skills: [] }, activeId = '', activeGraph = null, activeBuiltIn = false;
   let query = '', paletteOpen = false, palQuery = '', secFormOpen = false, mgrFormOpen = false, dragCardId = '';
   let saveTimer = 0, savingNow = false, interactingNow = false, wireDrag = null, ctxState = null, pendingPlace = null, lastPtrX = 0, lastPtrY = 0;
-
   function startDrag(onMove, onUp) {
     interactingNow = true;
     const wrapUp = (e) => { window.removeEventListener('pointermove', onMove); window.removeEventListener('pointerup', wrapUp); interactingNow = false; onUp?.(e); };
@@ -35,16 +30,13 @@
   }
   const hasFiles = (dt) => dt && [...(dt.types || [])].includes('Files');
   const fileNodeSpec = (info, fp, fbName, forceDir) => ({ type: forceDir || info?.isDir ? 'folder' : 'file', path: info?.ok ? info.path : fp, name: info?.ok ? info.name : (fbName || 'File'), isDir: forceDir ? true : Boolean(info?.isDir), preview: info?.ok ? info.preview : '', note: '' });
-
   async function refresh() {
     if (!api) return;
     try { const nx = await api.list(); if (nx && Array.isArray(nx.sections)) state = nx; } catch (e) {}
     renderList(); renderPalette();
     if (activeId) {
       const got = await api.get(activeId).catch(() => null);
-      if (got?.graph && !savingNow && !interactingNow) {
-        activeGraph = got.graph; activeBuiltIn = Boolean(state.managers.find((m) => m.id === activeId && m.builtIn)); renderStudio();
-      }
+      if (got?.graph && !savingNow && !interactingNow) { activeGraph = got.graph; activeBuiltIn = Boolean(state.managers.find((m) => m.id === activeId && m.builtIn)); renderStudio(); }
     }
   }
   function show(v) {
@@ -60,20 +52,16 @@
     if (!api) return; const cleanId = String(id || '').trim().toLowerCase(); closeCreateMenu(); cancelStickyPlacement();
     if (!cleanId) { activeId = ''; activeGraph = null; pane.removeAttribute('data-studio'); appEl.removeAttribute('data-managers-studio'); api.setActive?.(''); return show(true); }
     const same = activeId === cleanId && pane.hasAttribute('data-studio'), got = await api.get(cleanId).catch(() => null);
-    if (!got?.graph) return;
-    activeId = cleanId; activeGraph = got.graph; activeBuiltIn = Boolean(state.managers.find((m) => m.id === cleanId)?.builtIn);
-    if (!isOpen) show(true); api.setActive?.(cleanId);
-    pane.setAttribute('data-studio', '1'); appEl.setAttribute('data-managers-studio', '1');
+    if (!got?.graph) return; activeId = cleanId; activeGraph = got.graph; activeBuiltIn = Boolean(state.managers.find((m) => m.id === cleanId)?.builtIn);
+    if (!isOpen) show(true); api.setActive?.(cleanId); pane.setAttribute('data-studio', '1'); appEl.setAttribute('data-managers-studio', '1');
     renderStudio(); if (!same) requestAnimationFrame(fitView);
   }
   function closeStudio() {
     closeCreateMenu(); cancelStickyPlacement(); flushSave(); activeId = ''; activeGraph = null;
     pane.removeAttribute('data-studio'); appEl.removeAttribute('data-managers-studio'); api?.setActive?.(''); refresh();
   }
-
   navBtn.addEventListener('click', () => show(!isOpen)); el.close.addEventListener('click', () => show(false));
   el.studioClose.addEventListener('click', () => show(false)); el.back.addEventListener('click', closeStudio);
-
   function renderList() {
     const res = W.call('ui.mgr.list_html', { sections: state.sections || [], managers: state.managers || [], query });
     el.newSection.innerHTML = res.options_html; if (res.default_section) el.newSection.value = res.default_section; el.listScroll.innerHTML = res.list_html;
@@ -89,8 +77,7 @@
         const commit = async (ok) => { if (done) return; done = true; const nt = ok ? inp.value.trim() : sec.title; if (ok && nt && nt !== sec.title && api) await api.section({ action: 'rename', id: sec.id, section_id: sec.id, title: nt }).catch(() => {}); refresh(); };
         inp.addEventListener('keydown', (ev) => { ev.stopPropagation(); if (ev.key === 'Enter') { ev.preventDefault(); commit(true); } if (ev.key === 'Escape') { ev.preventDefault(); commit(false); } });
         inp.addEventListener('blur', () => commit(true));
-      };
-      head.querySelector('.mgr-sec-ren').addEventListener('click', (e) => { e.stopPropagation(); rename(); });
+      }; head.querySelector('.mgr-sec-ren').addEventListener('click', (e) => { e.stopPropagation(); rename(); });
       head.querySelector('.mgr-sec-title').addEventListener('dblclick', (e) => { e.stopPropagation(); rename(); });
       head.querySelector('.mgr-sec-del')?.addEventListener('click', async (e) => { e.stopPropagation(); await api?.section({ action: 'delete', id: sec.id, section_id: sec.id }).catch(() => {}); refresh(); });
       secEl.addEventListener('dragover', (e) => { if (dragCardId) { e.preventDefault(); secEl.setAttribute('data-drop', '1'); } });
@@ -112,7 +99,6 @@
       });
     });
   }
-
   el.search.addEventListener('input', () => { query = el.search.value; renderList(); });
   el.btnSec.addEventListener('click', () => { secFormOpen = !secFormOpen; if (secFormOpen) mgrFormOpen = false; el.secBar.toggleAttribute('data-open', secFormOpen); el.newBar.removeAttribute('data-open'); if (secFormOpen) requestAnimationFrame(() => el.secInput.focus()); });
   el.secCancel.addEventListener('click', () => { secFormOpen = false; el.secBar.removeAttribute('data-open'); });
@@ -125,7 +111,6 @@
     el.newTitle.value = el.newUse.value = el.newPrompt.value = ''; mgrFormOpen = false; el.newBar.removeAttribute('data-open');
     if (cr?.id) { await refresh(); openManager(cr.id); }
   });
-
   function scheduleSave(imm) {
     if (!activeId || !activeGraph || !api) return; clearTimeout(saveTimer); el.saveState.textContent = 'Saving…';
     const commit = async () => { if (!activeId || !activeGraph) return; savingNow = true; try { await api.saveGraph(activeId, activeGraph); el.saveState.textContent = 'Saved'; } catch (e) { el.saveState.textContent = 'Save error'; } finally { savingNow = false; } };
@@ -157,7 +142,6 @@
     });
   }
   const autoSizeNodeText = (card) => card.querySelectorAll('.mgr-textarea').forEach((ta) => { ta.style.flexGrow = '0'; ta.style.height = '1px'; ta.style.height = Math.max(44, ta.scrollHeight) + 'px'; ta.style.flexGrow = ''; });
-
   function bindPortDot(dot) {
     const { node: nodeId, dir, port } = dot.dataset;
     dot.addEventListener('pointerdown', (e) => {
@@ -178,27 +162,23 @@
         (me) => { if (!wireDrag) return; const m = screenToWorld(me.clientX, me.clientY); Object.assign(wireDrag, { worldX: m.x, worldY: m.y }); el.nodesLayer.querySelectorAll('.mgr-port[data-hot]').forEach((p) => p.removeAttribute('data-hot')); findTarget(me.clientX, me.clientY)?.setAttribute('data-hot', '1'); renderWires(); },
         (ue) => {
           el.nodesLayer.querySelectorAll('.mgr-port[data-hot]').forEach((p) => p.removeAttribute('data-hot'));
-          const tgt = findTarget(ue.clientX, ue.clientY);
-          const edge = tgt ? W.call('ui.mgr.connect_edge', { drag: wireDrag, tgt: tgt.dataset, edges: activeGraph.edges || [] }) : null;
+          const tgt = findTarget(ue.clientX, ue.clientY), edge = tgt ? W.call('ui.mgr.connect_edge', { drag: wireDrag, tgt: tgt.dataset, edges: activeGraph.edges || [] }) : null;
           if (edge) { activeGraph.edges.push({ id: uid('e'), ...edge }); scheduleSave(true); }
           wireDrag = null; renderStudio();
         },
       );
     });
   }
-
   function renderStudio() {
     if (!activeGraph) return;
     const out = W.call('ui.mgr.studio_html', { graph: activeGraph, active_id: activeId, active_built_in: activeBuiltIn });
     el.editTitle.value = out.title; el.deleteBtn.textContent = out.delete_label; el.saveState.textContent = 'Saved';
     applyWorldTransform(); el.spacesLayer.innerHTML = out.spaces_html; el.nodesLayer.innerHTML = out.nodes_html;
     const spMap = new Map((activeGraph.spaces || []).map((s) => [s.id, s])), nodeMap = new Map((activeGraph.nodes || []).map((n) => [n.id, n]));
-
     el.spacesLayer.querySelectorAll('.mgr-space').forEach((box) => {
       const sp = spMap.get(box.dataset.id); if (!sp) return;
       const ti = box.querySelector('.mgr-space-title');
-      ti.addEventListener('pointerdown', (e) => e.stopPropagation());
-      ti.addEventListener('input', () => { sp.title = ti.value; scheduleSave(false); });
+      ti.addEventListener('pointerdown', (e) => e.stopPropagation()); ti.addEventListener('input', () => { sp.title = ti.value; scheduleSave(false); });
       box.querySelector('.mgr-node-x').addEventListener('click', (e) => { e.stopPropagation(); activeGraph.spaces = activeGraph.spaces.filter((x) => x.id !== sp.id); renderStudio(); scheduleSave(true); });
       box.querySelector('.mgr-space-head').addEventListener('pointerdown', (e) => {
         if (e.button !== 0 || e.target.closest('input, button')) return; e.preventDefault(); e.stopPropagation();
@@ -212,7 +192,6 @@
         startDrag((me) => { const c = screenToWorld(me.clientX, me.clientY); sp.w = Math.max(180, Math.round(ow + c.x - start.x)); sp.h = Math.max(120, Math.round(oh + c.y - start.y)); box.style.width = sp.w + 'px'; box.style.height = sp.h + 'px'; }, () => scheduleSave(false));
       });
     });
-
     el.nodesLayer.querySelectorAll('.mgr-node').forEach((card) => {
       const node = nodeMap.get(card.dataset.id); if (!node) return;
       const head = card.querySelector('.mgr-node-head'), body = card.querySelector('.mgr-node-body');
@@ -236,8 +215,7 @@
         if (e.button !== 0 || e.target.closest('input, textarea, select, button, label, .mgr-port, .mgr-node-preview, .mgr-node-path, .mgr-node-resize')) return;
         e.preventDefault(); e.stopPropagation(); const start = screenToWorld(e.clientX, e.clientY), ox = node.x, oy = node.y;
         startDrag((me) => { const c = screenToWorld(me.clientX, me.clientY); node.x = Math.round(ox + c.x - start.x); node.y = Math.round(oy + c.y - start.y); card.style.left = node.x + 'px'; card.style.top = node.y + 'px'; renderWires(); }, () => scheduleSave(false));
-      });
-      card.querySelectorAll('.mgr-port').forEach(bindPortDot);
+      }); card.querySelectorAll('.mgr-port').forEach(bindPortDot);
       body.addEventListener('pointerdown', (e) => { if (e.target.closest('input, textarea, select, button, label, .mgr-node-preview, .mgr-node-path')) e.stopPropagation(); });
       body.addEventListener('wheel', (e) => { if (e.target.closest('textarea, .mgr-node-preview')) e.stopPropagation(); }, { passive: true });
       if (node.type === 'manager') {
@@ -260,12 +238,9 @@
           (me) => { const c = screenToWorld(me.clientX, me.clientY); node.w = clamp(Math.round(ow + c.x - start.x), 190, 760); node.h = clamp(Math.round(oh + c.y - start.y), 90, 960); card.style.width = node.w + 'px'; card.style.minHeight = node.h + 'px'; autoSizeNodeText(card); renderWires(); },
           () => { card.removeAttribute('data-resizing'); renderWires(); scheduleSave(false); },
         );
-      });
-      autoSizeNodeText(card);
-    });
-    requestAnimationFrame(() => { el.nodesLayer.querySelectorAll('.mgr-node').forEach(autoSizeNodeText); renderWires(); });
+      }); autoSizeNodeText(card);
+    }); requestAnimationFrame(() => { el.nodesLayer.querySelectorAll('.mgr-node').forEach(autoSizeNodeText); renderWires(); });
   }
-
   function addNodeAtCenter(spec, autoPort) {
     if (!activeGraph) return;
     const pt = W.call('ui.mgr.center_coords', { nodes: activeGraph.nodes || [], type: spec.type });
@@ -278,7 +253,6 @@
     const ht = el.nodesLayer.querySelector('.mgr-node[data-type="manager"] .mgr-node-htitle'), nt = el.nodesLayer.querySelector('.mgr-node[data-type="manager"] .mgr-n-title');
     if (ht) ht.textContent = el.editTitle.value || activeId; if (nt) nt.value = el.editTitle.value; scheduleSave(false);
   });
-
   function placeItemsAtWorld(items, wx, wy) {
     if (!activeGraph || !items?.length) return;
     const res = W.call('ui.mgr.place_items', { items, wx, wy }), hub = activeGraph.nodes.find((n) => n.type === 'manager');
@@ -299,8 +273,7 @@
     if (!activeGraph || !items?.length) return; cancelStickyPlacement(); interactingNow = true;
     const spec = W.call('ui.mgr.ghost_html', { items }), ghost = document.createElement('div');
     ghost.className = spec.cls; ghost.style.width = spec.w + 'px'; if (spec.h) ghost.style.height = spec.h + 'px'; ghost.innerHTML = spec.html;
-    el.canvasWrap.appendChild(ghost); el.canvasWrap.setAttribute('data-placing', '1');
-    if (el.hint) el.hint.textContent = 'Move onto canvas and click to place · Esc or right-click to cancel';
+    el.canvasWrap.appendChild(ghost); el.canvasWrap.setAttribute('data-placing', '1'); if (el.hint) el.hint.textContent = 'Move onto canvas and click to place · Esc or right-click to cancel';
     pendingPlace = { items, w: spec.w, ghostEl: ghost }; const r = el.canvasWrap.getBoundingClientRect();
     positionPlaceGhost(cx > 0 ? cx : (lastPtrX > 0 ? lastPtrX : r.left + r.width * 0.35), cy > 0 ? cy : (lastPtrY > 0 ? lastPtrY : r.top + r.height * 0.4));
   }
@@ -316,7 +289,6 @@
     ctxState = { mode, worldX: wp.x, worldY: wp.y }; el.ctxMenu.hidden = false; el.createBtn.setAttribute('aria-expanded', String(Boolean(anchorEl)));
   }
   const commitItems = (items, cx, cy) => { const snap = ctxState; closeCreateMenu(); if (items?.length) { if (snap?.mode === 'at') placeItemsAtWorld(items, snap.worldX, snap.worldY); else startStickyPlacement(items, cx, cy); } };
-
   el.createBtn.addEventListener('click', (e) => { e.stopPropagation(); if (!el.ctxMenu.hidden && ctxState?.mode === 'sticky') closeCreateMenu(); else openCreateMenu({ mode: 'sticky', anchorEl: el.createBtn }); });
   el.ctxList.addEventListener('click', async (e) => {
     const btn = e.target.closest('.mgr-ctx-row'); if (!btn) return; const act = btn.dataset.act, snap = ctxState, preset = W.call('ui.mgr.ctx_items', { act });
@@ -326,8 +298,7 @@
       closeCreateMenu(); const picked = await api.pickPath(act === 'folder' ? 'folder' : 'file').catch(() => []);
       if (picked?.length) { ctxState = snap; commitItems(picked.map((f) => ({ kind: 'node', spec: fileNodeSpec(f, f.path, f.name, act === 'folder'), autoPort: 'context' })), e.clientX, e.clientY); }
     }
-  });
-  el.ctxFileBack.addEventListener('click', () => { el.ctxNewFile.hidden = true; el.ctxList.hidden = false; });
+  }); el.ctxFileBack.addEventListener('click', () => { el.ctxNewFile.hidden = true; el.ctxList.hidden = false; });
   el.ctxNewFile.addEventListener('submit', async (e) => {
     e.preventDefault(); if (!api) return; const snap = ctxState, content = el.ctxFileBody.value;
     const res = await api.createFile({ managerId: activeId, name: el.ctxFileName.value.trim() || 'notes.md', content: content !== '' ? content : undefined }).catch(() => null);
@@ -338,17 +309,14 @@
   window.addEventListener('pointermove', (e) => { lastPtrX = e.clientX; lastPtrY = e.clientY; if (pendingPlace) positionPlaceGhost(e.clientX, e.clientY); });
   el.canvasWrap.addEventListener('pointerdown', (e) => { if (!pendingPlace) return; if (e.button === 2) { e.preventDefault(); e.stopPropagation(); return cancelStickyPlacement(); } if (e.button === 0) { e.preventDefault(); e.stopPropagation(); const wp = screenToWorld(e.clientX, e.clientY), it = pendingPlace.items; cancelStickyPlacement(); placeItemsAtWorld(it, wp.x, wp.y); } }, true);
   window.addEventListener('pointerdown', (e) => {
-    if (!el.ctxMenu.hidden && !e.target.closest('#mgrCtxMenu, #mgrCreateBtn')) closeCreateMenu();
-    if (e.target.closest('.chat')) flushSave();
+    if (!el.ctxMenu.hidden && !e.target.closest('#mgrCtxMenu, #mgrCreateBtn')) closeCreateMenu(); if (e.target.closest('.chat')) flushSave();
     if (pendingPlace && e.button === 0 && !e.target.closest('#mgrCanvasWrap, #mgrCtxMenu, #mgrCreateBtn')) cancelStickyPlacement();
-  });
-  window.addEventListener('blur', flushSave); el.fit.addEventListener('click', fitView);
+  }); window.addEventListener('blur', flushSave); el.fit.addEventListener('click', fitView);
   el.deleteBtn.addEventListener('click', async () => {
     if (!activeId || !api) return; await api.delete(activeId).catch(() => {});
     if (activeBuiltIn) { const g = await api.get(activeId).catch(() => null); if (g?.graph) { activeGraph = g.graph; renderStudio(); return refresh(); } }
     closeStudio();
   });
-
   function renderPalette() {
     el.palList.innerHTML = W.call('ui.mgr.palette_html', { skills: state.skills || [], query: palQuery }).html;
     const skMap = new Map((state.skills || []).map((s) => [s.id, s]));
@@ -360,7 +328,6 @@
   }
   el.togglePal.addEventListener('click', () => { paletteOpen = !paletteOpen; el.palette.hidden = !paletteOpen; if (paletteOpen) { renderPalette(); requestAnimationFrame(() => el.palSearch.focus()); } });
   el.palSearch.addEventListener('input', () => { palQuery = el.palSearch.value; renderPalette(); });
-
   el.canvasWrap.addEventListener('pointerdown', (e) => {
     if ((e.target !== el.canvasWrap && e.target !== el.world && e.target !== el.spacesLayer && e.target !== el.nodesLayer && e.target !== el.wiresSvg && !e.target.classList?.contains('mgr-space')) || (e.button !== 0 && e.button !== 1)) return;
     e.preventDefault(); el.canvasWrap.focus({ preventScroll: true }); el.canvasWrap.setAttribute('data-panning', '1');
@@ -371,8 +338,7 @@
     if (!activeGraph) return; e.preventDefault();
     const r = el.canvasWrap.getBoundingClientRect(), z = W.call('ui.mgr.wheel_zoom', { pan: activeGraph.pan || { x: 0, y: 0, k: 1 }, mx: e.clientX - r.left, my: e.clientY - r.top, deltaY: e.deltaY });
     activeGraph.pan = z.pan; applyWorldTransform(z); scheduleSave(false);
-  }, { passive: false });
-  el.canvasWrap.addEventListener('dragover', (e) => { if (activeGraph) { e.preventDefault(); e.stopPropagation(); el.canvasWrap.setAttribute('data-drop-file', '1'); } });
+  }, { passive: false }); el.canvasWrap.addEventListener('dragover', (e) => { if (activeGraph) { e.preventDefault(); e.stopPropagation(); el.canvasWrap.setAttribute('data-drop-file', '1'); } });
   el.canvasWrap.addEventListener('dragleave', (e) => { if (!el.canvasWrap.contains(e.relatedTarget)) el.canvasWrap.removeAttribute('data-drop-file'); });
   el.canvasWrap.addEventListener('drop', async (e) => {
     if (!activeGraph) return; e.preventDefault(); e.stopPropagation(); el.canvasWrap.removeAttribute('data-drop-file');

@@ -484,18 +484,23 @@ pub fn present_cards_html(p: &Value) -> Value {
         if sz > 0 {
             bits.push(format_bytes(sz));
         }
-        let tip = format!("{fpath}\nShift-click to show it in the folder");
+        let tip = format!("{fpath}\nClick to open · Shift-click to show in folder");
+        let safe_path = esc_html(fpath);
+        let safe_name = esc_html(fname);
         let _ = write!(
             html,
-            "<button type=\"button\" class=\"dlv-card\" data-path=\"{}\" title=\"{}\">\
-               <span class=\"dlv-ico\">{}</span>\
-               <span class=\"dlv-txt\"><span class=\"dlv-name\">{}</span><span class=\"dlv-desc\">{}</span></span>\
-               <span class=\"dlv-act\">Open</span>\
-             </button>",
-            esc_html(fpath),
+            "<div class=\"dlv-card\" data-path=\"{safe_path}\">\
+               <button type=\"button\" class=\"dlv-main\" title=\"{}\">\
+                 <span class=\"dlv-ico\">{}</span>\
+                 <span class=\"dlv-txt\"><span class=\"dlv-name\">{safe_name}</span><span class=\"dlv-desc\">{}</span></span>\
+                 <span class=\"dlv-act\">Open</span>\
+               </button>\
+               <button type=\"button\" class=\"dlv-dl\" title=\"Download {safe_name}\" aria-label=\"Download {safe_name}\">\
+                 <svg width=\"13\" height=\"13\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 2.5v7.5M5 7.5 8 10.5l3-3M3 13h10\"/></svg>\
+               </button>\
+             </div>",
             esc_html(&tip),
             dlv_icon_for(fname),
-            esc_html(fname),
             esc_html(&bits.join(" · "))
         );
     }
@@ -1029,6 +1034,182 @@ pub fn history_tree_html(p: &Value) -> Value {
     json!({ "html": html, "empty": shown.is_empty() })
 }
 
+fn compact_age(ts_ms: f64, now_ms: f64) -> String {
+    if ts_ms <= 0.0 || now_ms <= 0.0 {
+        return String::new();
+    }
+    let diff_s = ((now_ms - ts_ms) / 1000.0).max(0.0);
+    if diff_s < 60.0 {
+        return "now".to_string();
+    }
+    let mins = (diff_s / 60.0).floor();
+    if mins < 60.0 {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        return format!("{}m", mins as u64);
+    }
+    let hours = (mins / 60.0).floor();
+    if hours < 24.0 {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        return format!("{}h", hours as u64);
+    }
+    let days = (hours / 24.0).floor();
+    if days < 365.0 {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        return format!("{}d", days as u64);
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let years = (days / 365.0).floor() as u64;
+    format!("{years}y")
+}
+
+const FOLDER_SVG: &str = r#"<svg class="ch-proj-ico" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"><path d="M1.8 3.6h4.4l1.4 1.4h6.6v7.6H1.8z"/></svg>"#;
+const PLUS_MINI_SVG: &str = r#"<svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>"#;
+const X_MINI_SVG: &str = r#"<svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><path d="M3 3l6 6M9 3l-6 6"/></svg>"#;
+
+pub fn chats_sidebar_html(p: &Value) -> Value {
+    let projects = p
+        .get("projects")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let items = p
+        .get("items")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let matches_opt: Option<HashSet<&str>> = p
+        .get("matches")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect());
+    let closed: HashSet<&str> = p
+        .get("closed")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let chat_id = str_field(p, "chatId");
+    let active_project = str_field(p, "activeProject");
+    let now_ms = p.get("nowMs").and_then(Value::as_f64).unwrap_or(0.0);
+    let filtering = matches_opt.is_some();
+
+    let known_projects: HashSet<&str> = projects.iter().map(|pr| str_field(pr, "id")).collect();
+    let mut by_proj: HashMap<&str, Vec<&Value>> = HashMap::new();
+    let mut unassigned: Vec<&Value> = Vec::new();
+
+    for c in items {
+        let cid = str_field(c, "id");
+        if let Some(ref m) = matches_opt
+            && !m.contains(cid)
+        {
+            continue;
+        }
+        let pid = str_field(c, "projectId");
+        if !pid.is_empty() && known_projects.contains(pid) {
+            by_proj.entry(pid).or_default().push(c);
+        } else {
+            unassigned.push(c);
+        }
+    }
+
+    let mut html = String::new();
+    let mut rendered_any = false;
+
+    let render_rows = |out: &mut String, list: &[&Value], pid_attr: &str| {
+        for c in list {
+            let cid = str_field(c, "id");
+            let raw_title = str_field(c, "title").trim();
+            let title = if raw_title.is_empty() { "Untitled" } else { raw_title };
+            let ts = c
+                .get("updatedAt")
+                .and_then(Value::as_f64)
+                .or_else(|| c.get("createdAt").and_then(Value::as_f64))
+                .unwrap_or(0.0);
+            let age = compact_age(ts, now_ms);
+            let active_attr = if cid == chat_id { " data-active" } else { "" };
+            let _ = write!(
+                out,
+                "<div class=\"ch-row\"{active_attr} data-id=\"{}\" data-project=\"{}\">\
+                   <button type=\"button\" class=\"ch-item\" data-id=\"{}\" data-project=\"{}\">\
+                     <span class=\"ch-t\">{}</span>\
+                     <span class=\"ch-age\">{}</span>\
+                   </button>\
+                   <button type=\"button\" class=\"ch-del\" data-id=\"{}\" title=\"Delete conversation\" aria-label=\"Delete conversation\">{X_MINI_SVG}</button>\
+                 </div>",
+                esc_html(cid),
+                esc_html(pid_attr),
+                esc_html(cid),
+                esc_html(pid_attr),
+                esc_html(title),
+                esc_html(&age),
+                esc_html(cid),
+            );
+        }
+    };
+
+    for pr in projects {
+        let pid = str_field(pr, "id");
+        let pname = str_field(pr, "name");
+        let list = by_proj.get(pid).map_or(&[][..], Vec::as_slice);
+        if filtering && list.is_empty() {
+            continue;
+        }
+        rendered_any = true;
+        let is_open = filtering || !closed.contains(pid);
+        let is_active_proj = !active_project.is_empty() && pid == active_project;
+        let _ = write!(
+            html,
+            "<section class=\"ch-proj\" data-project=\"{}\"{}{}>\
+               <div class=\"ch-proj-top\">\
+                 <button type=\"button\" class=\"ch-proj-head\" aria-expanded=\"{is_open}\">{FOLDER_SVG}<span class=\"ch-proj-name\">{}</span></button>\
+                 <div class=\"ch-proj-acts\">\
+                   <button type=\"button\" class=\"ch-proj-new\" data-project=\"{}\" title=\"New conversation in {}\" aria-label=\"New conversation in {}\">{PLUS_MINI_SVG}</button>\
+                   <button type=\"button\" class=\"ch-proj-del\" data-project=\"{}\" title=\"Delete project (click twice)\" aria-label=\"Delete project {}\">{X_MINI_SVG}</button>\
+                 </div>\
+               </div>\
+               <div class=\"ch-proj-body\"><div class=\"ch-proj-fold\"><div class=\"ch-proj-items\">",
+            esc_html(pid),
+            if is_open { " data-open" } else { "" },
+            if is_active_proj { " data-current" } else { "" },
+            esc_html(pname),
+            esc_html(pid),
+            esc_html(pname),
+            esc_html(pname),
+            esc_html(pid),
+            esc_html(pname),
+        );
+        if list.is_empty() {
+            html.push_str("<div class=\"ch-empty-proj\">No conversations yet</div>");
+        } else {
+            render_rows(&mut html, list, pid);
+        }
+        html.push_str("</div></div></div></section>");
+    }
+
+    if !unassigned.is_empty() {
+        rendered_any = true;
+        let other_key = "__other__";
+        let is_open = filtering || !closed.contains(other_key);
+        let _ = write!(
+            html,
+            "<section class=\"ch-proj\" data-project=\"{other_key}\"{}>\
+               <div class=\"ch-proj-top\">\
+                 <button type=\"button\" class=\"ch-proj-head\" aria-expanded=\"{is_open}\">{FOLDER_SVG}<span class=\"ch-proj-name\">Other</span></button>\
+               </div>\
+               <div class=\"ch-proj-body\"><div class=\"ch-proj-fold\"><div class=\"ch-proj-items\">",
+            if is_open { " data-open" } else { "" },
+        );
+        render_rows(&mut html, &unassigned, "");
+        html.push_str("</div></div></div></section>");
+    }
+
+    if !rendered_any {
+        if filtering {
+            html.push_str("<div class=\"ch-none\">No matching conversations</div>");
+        } else {
+            html.push_str("<div class=\"ch-none\">No projects yet</div>");
+        }
+    }
+
+    json!({ "html": html, "empty": !rendered_any })
+}
+
 fn unix_ms_to_ymd_hm(ms: f64, tz_offset_min: i64) -> (i64, usize, usize, i64, i64) {
     #[allow(clippy::cast_possible_truncation)]
     let total_sec = (ms / 1000.0).floor() as i64 - tz_offset_min * 60;
@@ -1242,9 +1423,15 @@ pub fn approval_html(a: &Value) -> String {
 #[must_use]
 pub fn settled_question_html(title: &str, items: &[Value]) -> String {
     let mut inner = String::new();
-    if !title.is_empty() {
-        let _ = write!(inner, "<div class=\"qc-title\">{}</div>", esc_html(title));
-    }
+    let heading = if title.is_empty() { "Answered" } else { title };
+    let _ = write!(
+        inner,
+        "<div class=\"qc-done-head\">\
+           <span class=\"qc-done-ico\" aria-hidden=\"true\"><svg width=\"12\" height=\"12\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3.5 8.5 6.5 11.5 12.5 5\"/></svg></span>\
+           <span class=\"qc-title\">{}</span>\
+         </div>",
+        esc_html(heading)
+    );
     for it in items {
         let q = str_field(it, "question");
         let a = str_field(it, "answer");
@@ -1265,10 +1452,29 @@ pub fn questions_html(q: &Value) -> Value {
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
     let title = str_field(q, "title");
+    let heading = if !title.is_empty() {
+        title
+    } else if list.len() > 1 {
+        "A few quick questions"
+    } else {
+        "Quick question"
+    };
     let mut box_html = String::new();
-    if !title.is_empty() {
-        let _ = write!(box_html, "<div class=\"qc-title\">{}</div>", esc_html(title));
-    }
+    let prog_html = if list.len() > 1 {
+        format!("<span class=\"qc-prog\" data-total=\"{}\">0 / {}</span>", list.len(), list.len())
+    } else {
+        String::new()
+    };
+    let _ = write!(
+        box_html,
+        "<div class=\"qc-head\">\
+           <span class=\"qc-badge\" aria-hidden=\"true\"><svg width=\"13\" height=\"13\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"8\" cy=\"8\" r=\"6.2\"/><path d=\"M6.4 6.2a1.6 1.6 0 1 1 2.2 1.5c-.4.2-.6.5-.6 1v.3\"/><circle cx=\"8\" cy=\"11.4\" r=\".5\" fill=\"currentColor\" stroke=\"none\"/></svg></span>\
+           <span class=\"qc-title\">{}</span>\
+           {prog_html}\
+         </div>",
+        esc_html(heading)
+    );
+    let multi_q = list.len() > 1;
     for (qi, item) in list.iter().enumerate() {
         let question = str_field(item, "question");
         let multi = item.get("multi").and_then(Value::as_bool).unwrap_or(false);
@@ -1277,12 +1483,21 @@ pub fn questions_html(q: &Value) -> Value {
             .and_then(Value::as_bool)
             .unwrap_or(true);
         let hint = if multi {
-            "<span class=\"qc-q-hint\">Multiple</span>"
+            "<span class=\"qc-q-hint\">Select multiple</span>"
         } else {
-            ""
+            "<span class=\"qc-q-hint\">Choose one</span>"
+        };
+        let num_html = if multi_q {
+            format!("<span class=\"qc-q-num\">{}</span>", qi + 1)
+        } else {
+            String::new()
         };
         let mut opts_html = String::new();
+        let mut has_desc = false;
         if let Some(opts) = item.get("options").and_then(Value::as_array) {
+            has_desc = opts
+                .iter()
+                .any(|o| !str_field(o, "description").is_empty());
             for (oi, opt) in opts.iter().enumerate() {
                 let lbl = str_field(opt, "label");
                 let desc = str_field(opt, "description");
@@ -1291,28 +1506,111 @@ pub fn questions_html(q: &Value) -> Value {
                 } else {
                     format!("<span class=\"qc-opt-desc\">{}</span>", esc_html(desc))
                 };
+                let check_kind = if multi { "box" } else { "dot" };
                 let _ = write!(
                     opts_html,
-                    "<button type=\"button\" class=\"qc-opt\" aria-pressed=\"false\" data-qi=\"{qi}\" data-oi=\"{oi}\"><span class=\"qc-opt-lbl\">{}</span>{desc_html}</button>",
+                    "<button type=\"button\" class=\"qc-opt\" aria-pressed=\"false\" data-qi=\"{qi}\" data-oi=\"{oi}\" data-kind=\"{check_kind}\">\
+                       <span class=\"qc-check\" aria-hidden=\"true\"><svg width=\"10\" height=\"10\" viewBox=\"0 0 12 12\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M2.5 6.3 5 8.8 9.5 3.5\"/></svg></span>\
+                       <span class=\"qc-opt-body\"><span class=\"qc-opt-lbl\">{}</span>{desc_html}</span>\
+                     </button>",
                     esc_html(lbl)
                 );
             }
         }
+        let opts_cls = if has_desc { "qc-opts qc-opts-grid" } else { "qc-opts" };
         let custom_html = if allow_custom {
             format!(
-                "<input type=\"text\" class=\"qc-custom\" data-qi=\"{qi}\" placeholder=\"Or type your own answer…\">"
+                "<div class=\"qc-custom-wrap\">\
+                   <svg class=\"qc-custom-ico\" width=\"12\" height=\"12\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M11.2 2.8a1.5 1.5 0 0 1 2.1 2.1L5.8 12.4 2.8 13.2l.8-3z\"/></svg>\
+                   <input type=\"text\" class=\"qc-custom\" data-qi=\"{qi}\" placeholder=\"Or type your own answer…\">\
+                 </div>"
             )
         } else {
             String::new()
         };
         let _ = write!(
             box_html,
-            "<div class=\"qc-q\"><div class=\"qc-q-head\"><span class=\"qc-q-text\">{}</span>{hint}</div><div class=\"qc-opts\">{opts_html}</div>{custom_html}</div>",
+            "<div class=\"qc-q\" data-qi=\"{qi}\">\
+               <div class=\"qc-q-head\"><div class=\"qc-q-title\">{num_html}<span class=\"qc-q-text\">{}</span></div>{hint}</div>\
+               <div class=\"{opts_cls}\">{opts_html}</div>\
+               {custom_html}\
+             </div>",
             esc_html(question)
         );
     }
-    box_html.push_str("<div class=\"qc-foot\"><button type=\"button\" class=\"qc-btn\" data-ok disabled>Continue</button><button type=\"button\" class=\"qc-btn\" data-skip>Skip</button></div>");
+    box_html.push_str(
+        "<div class=\"qc-foot\">\
+           <button type=\"button\" class=\"qc-btn\" data-skip>Skip</button>\
+           <span class=\"qc-foot-gap\"></span>\
+           <button type=\"button\" class=\"qc-btn\" data-ok disabled><span>Continue</span><svg width=\"12\" height=\"12\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M3.5 8h9M9 4.5 12.5 8 9 11.5\"/></svg></button>\
+         </div>",
+    );
     json!({ "html": format!("<div>{box_html}</div>") })
+}
+
+#[must_use]
+pub fn workspace_prompt_html(p: &Value) -> Value {
+    let reason = str_field(p, "reason");
+    let suggested = str_field(p, "suggestedName");
+    let projects = p
+        .get("projects")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let reason_text = if reason.is_empty() {
+        "This task needs a project folder so Zenith can create and manage files cleanly."
+    } else {
+        reason
+    };
+    let mut existing_html = String::new();
+    let usable: Vec<&Value> = projects
+        .iter()
+        .filter(|pr| pr.get("exists").and_then(Value::as_bool).unwrap_or(true))
+        .take(6)
+        .collect();
+    if !usable.is_empty() {
+        existing_html.push_str("<div class=\"qc-ws-sec\"><span class=\"qc-ws-lbl\">Or open an existing project</span><div class=\"qc-ws-chips\">");
+        for pr in usable {
+            let pid = esc_html(str_field(pr, "id"));
+            let pname = esc_html(str_field(pr, "name"));
+            if pid.is_empty() || pname.is_empty() {
+                continue;
+            }
+            let _ = write!(
+                existing_html,
+                "<button type=\"button\" class=\"qc-ws-chip\" data-pick-proj=\"{pid}\">\
+                   <svg width=\"12\" height=\"12\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.4 1.6H12.5A1.5 1.5 0 0 1 14 6.1v5.4A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5z\"/></svg>\
+                   <span>{pname}</span>\
+                 </button>"
+            );
+        }
+        existing_html.push_str("</div></div>");
+    }
+    let html = format!(
+        "<div>\
+           <div class=\"qc-head\">\
+             <span class=\"qc-badge\" aria-hidden=\"true\"><svg width=\"13\" height=\"13\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.4 1.6H12.5A1.5 1.5 0 0 1 14 6.1v5.4A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5z\"/></svg></span>\
+             <span class=\"qc-title\">Workspace needed</span>\
+           </div>\
+           <p class=\"qc-ws-reason\">{}</p>\
+           <div class=\"qc-ws-create\">\
+             <input type=\"text\" class=\"qc-ws-input\" placeholder=\"New project name…\" value=\"{}\" maxlength=\"80\">\
+             <button type=\"button\" class=\"qc-btn\" data-ws-create data-ok>Create Project</button>\
+           </div>\
+           {existing_html}\
+           <div class=\"qc-ws-err\" hidden></div>\
+           <div class=\"qc-foot\">\
+             <button type=\"button\" class=\"qc-btn\" data-ws-cancel>Not now</button>\
+             <span class=\"qc-foot-gap\"></span>\
+             <button type=\"button\" class=\"qc-btn qc-btn-sec\" data-ws-browse>\
+               <svg width=\"12\" height=\"12\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.4 1.6H12.5A1.5 1.5 0 0 1 14 6.1v5.4A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5z\"/></svg>\
+               <span>Choose Folder…</span>\
+             </button>\
+           </div>\
+         </div>",
+        esc_html(reason_text),
+        esc_html(suggested),
+    );
+    json!({ "html": html })
 }
 
 #[must_use]

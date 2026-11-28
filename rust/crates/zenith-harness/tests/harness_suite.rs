@@ -58,8 +58,6 @@ fn tool_defs_and_describe_and_is_looking() {
         coach: false,
         brain_talk: true,
         preset_ids: vec!["idea".to_string()],
-        news_templates: vec!["stats".to_string()],
-        news_tones: vec!["info".to_string()],
     });
     assert_ne!(main_tools.len(), 0);
     assert!(main_tools.iter().any(|d| d["name"] == "subagent_spawn"));
@@ -72,8 +70,6 @@ fn tool_defs_and_describe_and_is_looking() {
         coach: false,
         brain_talk: false,
         preset_ids: Vec::new(),
-        news_templates: Vec::new(),
-        news_tones: Vec::new(),
     });
     assert!(!worker_tools.iter().any(|d| d["name"] == "team_start"));
 

@@ -70,6 +70,7 @@ pub async fn run_stdio_server() -> anyhow::Result<()> {
         join_handles.push(handle);
     }
 
+    state.close_sessions().await;
     for handle in join_handles {
         let _ = handle.await;
     }

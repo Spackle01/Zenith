@@ -10,7 +10,8 @@ const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
 const RUST = path.join(ROOT, 'rust');
-const WASM_PATH = path.join(RUST, 'target', 'wasm32-unknown-unknown', 'release', 'zenith_ui_wasm.wasm');
+const TARGET_DIR = path.resolve(RUST, process.env.CARGO_TARGET_DIR || 'target');
+const WASM_PATH = path.join(TARGET_DIR, 'wasm32-unknown-unknown', 'release', 'zenith_ui_wasm.wasm');
 const OUT_JS = path.join(ROOT, 'app', 'renderer', 'dom.js');
 const OLD_WASM_JS = path.join(ROOT, 'app', 'renderer', 'zenith-wasm.js');
 

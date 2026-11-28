@@ -189,14 +189,12 @@ fn kill_pid_sync(pid: u32) {
     }
 }
 
-fn spawn_stream_reader<R>(reader: Option<R>, out: Arc<Mutex<JobOutput>>)
+fn spawn_stream_reader<R>(reader: Option<R>, out: Arc<Mutex<JobOutput>>) -> Option<tokio::task::JoinHandle<()>>
 where
     R: AsyncRead + Unpin + Send + 'static,
 {
-    let Some(mut stream) = reader else {
-        return;
-    };
-    tokio::spawn(async move {
+    let mut stream = reader?;
+    Some(tokio::spawn(async move {
         let mut tmp = [0u8; 4096];
         while let Ok(n) = stream.read(&mut tmp).await {
             if n == 0 {
@@ -206,7 +204,7 @@ where
             let mut guard = out.lock().await;
             guard.append(&chunk);
         }
-    });
+    }))
 }
 
 impl ShellManager {
@@ -416,8 +414,8 @@ impl ShellManager {
         let pid = child.id();
         let stdin = child.stdin.take();
         let out_buf = Arc::new(Mutex::new(JobOutput::default()));
-        spawn_stream_reader(child.stdout.take(), Arc::clone(&out_buf));
-        spawn_stream_reader(child.stderr.take(), Arc::clone(&out_buf));
+        let out_task = spawn_stream_reader(child.stdout.take(), Arc::clone(&out_buf));
+        let err_task = spawn_stream_reader(child.stderr.take(), Arc::clone(&out_buf));
 
         if background {
             self.insert_job(ShellJob {
@@ -446,7 +444,15 @@ impl ShellManager {
 
         match outcome {
             Ok(Ok(status)) => {
-                tokio::time::sleep(Duration::from_millis(15)).await;
+                let drain = async {
+                    if let Some(t) = out_task {
+                        let _ = t.await;
+                    }
+                    if let Some(t) = err_task {
+                        let _ = t.await;
+                    }
+                };
+                let _ = timeout(Duration::from_millis(120), drain).await;
                 let (text, _) = out_buf.lock().await.snapshot_all();
                 let cleaned = format_output_with_spill(&text, spill_dir, &id);
                 let code = status.code().unwrap_or(0);

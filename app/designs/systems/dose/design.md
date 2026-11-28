@@ -85,8 +85,8 @@ Moulded plastic triggers, frosted organiser trays, and stamped schedule labels.
 ### Markup
 
 ```html
-<button class="dose-btn dose-btn--primary">Confirm Dose</button>
-<button class="dose-btn">Skip Today</button>
+<button class="btn btn-primary">Confirm Dose</button>
+<button class="btn btn-secondary">Skip Today</button>
 <section class="dose-plastic" data-od-id="schedule-tray">
   <span class="dose-mono">08:00 · MORNING</span>
   <h3>Routine confirmed in green, missed items stay quiet grey.</h3>
@@ -96,19 +96,21 @@ Moulded plastic triggers, frosted organiser trays, and stamped schedule labels.
 ### Component CSS
 
 ```css
-.dose-btn {
+.btn {
   height: 52px; padding: 0 24px; border: 0; border-radius: 10px;
   font: 500 15px/1 'Instrument Sans', system-ui, sans-serif;
-  background: #f9f6ee; color: #121c19;
-  box-shadow: inset 0 1px 0 #ffffff, 0 0 0 1px #cdd5cc, 0 3px 0 #cdd5cc;
   transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
   cursor: pointer;
 }
-.dose-btn--primary {
+.btn-primary {
   background: linear-gradient(#0c7c59, #096246); color: #fbfefd;
   box-shadow: 0 0 0 1px #096246, 0 3px 0 #096246;
 }
-.dose-btn:active { transform: translateY(3px); }
+.btn-secondary {
+  background: #f9f6ee; color: #121c19;
+  box-shadow: inset 0 1px 0 #ffffff, 0 0 0 1px #cdd5cc, 0 3px 0 #cdd5cc;
+}
+.btn:active { transform: translateY(3px); }
 .dose-plastic {
   border-radius: 14px; padding: 24px;
   background: linear-gradient(rgba(255,255,255,0.34), transparent 22%), color-mix(in oklab, oklch(86.5% 0.075 160) 62%, transparent);

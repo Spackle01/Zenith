@@ -8,7 +8,7 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use zenith_harness::prompts::{
-    self, NEWS_MANAGER, PARALLEL, REPORT, portion_prompt, rules_for, standing, talk_words,
+    self, PARALLEL, REPORT, portion_prompt, rules_for, standing, talk_words,
 };
 
 fn tw(talk_on: bool, s: &str) -> String {
@@ -608,9 +608,6 @@ impl SwarmEngine {
         } else {
             rules_for(ctx.talk_on)
         });
-        if a.role == "manager" {
-            head.push(NEWS_MANAGER.to_string());
-        }
         if a.delegate {
             let pass_txt = if a.pass_skills.is_empty() {
                 "omitted = none".to_string()

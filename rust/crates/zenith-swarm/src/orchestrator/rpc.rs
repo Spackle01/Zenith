@@ -1,5 +1,6 @@
 //! Structured JSON-RPC dispatcher (`swarm.orch.*`) over `SwarmEngine`.
 
+use super::host;
 use super::{
     AgentRecord, HostContext, MainOptions, ModelRef, SwarmEngine, clip_chars, label_of, now_ms,
 };
@@ -112,7 +113,7 @@ impl SwarmEngine {
                 } else {
                     Value::Null
                 };
-                Ok(json!({
+                let mut info = json!({
                     "role": role,
                     "isPending": is_pending,
                     "isWorking": is_working,
@@ -124,7 +125,11 @@ impl SwarmEngine {
                     "idleStops": a.map_or(0, |x| x.idle_stops),
                     "hasParent": a.is_some_and(|x| x.parent != "main"),
                     "parent": a.map_or("", |x| x.parent.as_str()),
-                }))
+                });
+                if let (Some(cache), Some(role)) = (p.get("toolCache"), role.as_deref()) {
+                    info["toolCache"] = host::tool_cache_key(cache, role, &tool_flags, caller);
+                }
+                Ok(info)
             }
             "swarm.orch.children_of" => {
                 let caller = opt_str(p, "caller");
@@ -297,24 +302,6 @@ impl SwarmEngine {
             "swarm.orch.load_of" => {
                 Ok(self.load_of_provider(opt_str(p, "provider"), opt_str(p, "id")))
             }
-            "swarm.orch.news_source" => {
-                let ctx = parse_ctx(p);
-                Ok(self.news_source(opt_str(p, "kind"), opt_str(p, "by"), &ctx))
-            }
-            "swarm.orch.live_job" => {
-                let ctx = parse_ctx(p);
-                Ok(self.live_job(&ctx))
-            }
-            "swarm.orch.news_alive" => {
-                let by = opt_str(p, "by");
-                let main_active = bool_arg(p, "mainActive");
-                let alive = if by == "main" {
-                    main_active || !self.pending_children("main").is_empty()
-                } else {
-                    self.agents.get(by).is_some_and(Self::is_pending)
-                };
-                Ok(json!(alive))
-            }
             _ => self.dispatch_rpc_exec(op, p),
         }
     }
@@ -445,13 +432,6 @@ impl SwarmEngine {
                 Ok(Value::Array(Self::steps_completed_by(
                     caller, name, args, prev,
                 )))
-            }
-            "swarm.orch.shelve_info" => {
-                let caller = opt_str(p, "caller");
-                let name = opt_str(p, "name");
-                let args = p.get("args").unwrap_or(&Value::Null);
-                let res = p.get("result").unwrap_or(&Value::Null);
-                Ok(self.shelve_info(caller, name, args, res))
             }
             _ => self.dispatch_rpc_tools(op, p),
         }
@@ -628,10 +608,11 @@ impl SwarmEngine {
                     &lim,
                 ))
             }
-            "swarm.orch.record_plan_told" => {
-                self.record_plan_told(opt_str(p, "key"));
-                Ok(json!({ "ok": true }))
-            }
+            "swarm.orch.plan_check_prompt" => Ok(self.plan_check_prompt(p)),
+            "swarm.orch.plan_check_result" => Ok(self.plan_check_result(p)),
+            "swarm.orch.plan_note" => Ok(self.plan_note(p)),
+            "swarm.orch.task_mail" => Ok(self.task_mail(p)),
+            "swarm.orch.fork_history" => Ok(host::fork_history(&p["history"])),
             "swarm.orch.team_start_commit" => {
                 let ctx = parse_ctx(p);
                 let lim = str_slice_vec(p, "limitedProviders");
@@ -673,7 +654,14 @@ impl SwarmEngine {
                 let is_team_start = bool_arg(p, "isTeamStart");
                 let reproach = bool_arg(p, "reproach");
                 let ctx = parse_ctx(p);
-                Ok(self.describe_after_release(&ids, caller, is_team_start, reproach, &ctx))
+                let after =
+                    self.describe_after_release(&ids, caller, is_team_start, reproach, &ctx);
+                let start = &p["started"];
+                if is_team_start {
+                    Ok(host::team_start_reply(start, &after, opt_str(p, "job")))
+                } else {
+                    Ok(host::spawn_reply(start, &after, &p["listed"]))
+                }
             }
             _ => self.dispatch_rpc_subagents_talk_portions(op, p),
         }
@@ -961,12 +949,6 @@ impl SwarmEngine {
                         out.insert("goal_check".to_string(), json!(chk));
                     }
                 }
-                if !done_ids.is_empty() {
-                    out.insert(
-                        "news".to_string(),
-                        json!("News: if these reports change what the user should see, update your news block now (news_post)."),
-                    );
-                }
                 if !all_finished {
                     let prefix = if !done_ids.is_empty() {
                         "Look at what came in"
@@ -1107,6 +1089,117 @@ impl SwarmEngine {
                 Ok(json!({ "ok": true }))
             }
             "swarm.orch.simple_tool" => self.dispatch_simple_tool(p),
+            "swarm.orch.looks_only" => {
+                let name = opt_str(p, "name");
+                let args = p.get("args").unwrap_or(&Value::Null);
+                let harness_looking = bool_arg(p, "harnessLooking");
+                Ok(json!(host::looks_only(name, args, harness_looking)))
+            }
+            "swarm.orch.classify_tool" => {
+                let raw_name = opt_str(p, "name");
+                let name = host::normalize_tool_name(raw_name);
+                let caller = opt_str(p, "caller");
+                Ok(json!({
+                    "name": name,
+                    "kind": host::tool_kind(name),
+                    "isDescriber": host::is_describer(caller),
+                    "role": self.role_of(caller),
+                    "agentName": self.agents.get(caller).map_or("", |a| a.name.as_str()),
+                }))
+            }
+            "swarm.orch.portions_validate" => {
+                Ok(host::portions_validate(opt_str(p, "root"), p.get("args").unwrap_or(&Value::Null)))
+            }
+            "swarm.orch.portions_check_found" => {
+                let patterns = str_slice_vec(p, "patterns");
+                Ok(host::portions_check_found(p.get("found").unwrap_or(&Value::Null), &patterns))
+            }
+            "swarm.orch.talk_prepare" => {
+                let caller = opt_str(p, "caller");
+                let args = p.get("args").unwrap_or(&Value::Null);
+                let talk_on = bool_arg(p, "talkOn");
+                let existing = str_slice_vec(p, "existingPeople");
+                Ok(self.talk_prepare(caller, args, talk_on, &existing))
+            }
+            "swarm.orch.brain_talks_format" => {
+                let pn = opt_str(p, "planNoteName");
+                let board = self.board_read(true, pn);
+                let overview = opt_str(p, "overview");
+                Ok(json!(host::format_brain_talks(&board, pn, overview)))
+            }
+            "swarm.orch.finish_call" => {
+                let caller = opt_str(p, "caller");
+                let name = opt_str(p, "name");
+                let args = p.get("args").unwrap_or(&Value::Null);
+                let result = p.get("result").cloned().unwrap_or(Value::Null);
+                let ms = p.get("ms").and_then(Value::as_u64).unwrap_or(0);
+                let via_cli = bool_arg(p, "viaCli");
+                let root = opt_str(p, "root");
+                let extra_notes = str_slice_vec(p, "extraNotes");
+                let log_info = host::format_tool_log(caller, name, args, ms, &result);
+                let ok = log_info["ok"].as_bool().unwrap_or(false);
+                let post = self.post_call_guard(caller, name, args, ok, via_cli, root, extra_notes);
+                let notes = post["notes"].as_array().cloned().unwrap_or_default();
+                let wrapped = host::wrap_call_result(result, &notes);
+                Ok(json!({
+                    "log": log_info["log"],
+                    "callbacks": post["callbacks"],
+                    "result": wrapped,
+                }))
+            }
+            "swarm.orch.format_hook_block" => {
+                Ok(json!(host::format_hook_task_block(opt_str(p, "subject"), opt_str(p, "block"))))
+            }
+            "swarm.orch.is_blocked_report" => {
+                Ok(json!(host::is_blocked_report(opt_str(p, "text"))))
+            }
+            "swarm.orch.wait_timeout_mail" => {
+                let ids = str_slice_vec(p, "ids");
+                let secs = p.get("waitMaxSecs").and_then(Value::as_u64).unwrap_or(1800);
+                Ok(json!(host::wait_timeout_mail(&ids, secs)))
+            }
+            "swarm.orch.export_agents_full" => {
+                let records = self.export_agents_meta().as_array().cloned().unwrap_or_default();
+                let max_bytes = usize::try_from(
+                    p.get("maxBytes").and_then(Value::as_u64).unwrap_or(250_000),
+                )
+                .unwrap_or(250_000);
+                Ok(host::export_agents_with_history(
+                    records,
+                    p.get("messages").unwrap_or(&Value::Null),
+                    p.get("cli").unwrap_or(&Value::Null),
+                    max_bytes,
+                ))
+            }
+            "swarm.orch.wait_eval" => {
+                let target_ids = str_slice_vec(p, "targetIds");
+                let who = opt_str(p, "who");
+                let target_refs: Vec<&AgentRecord> = target_ids
+                    .iter()
+                    .filter_map(|id| self.agents.get(id))
+                    .collect();
+                let any_pending = target_refs.iter().any(|a| Self::is_pending(a));
+                let all_ended = !any_pending;
+                let any_ended =
+                    target_refs.is_empty() || target_refs.iter().any(|a| !Self::is_pending(a));
+                let urgent = self.urgent_of(who);
+                let aborted = bool_arg(p, "aborted");
+                let began_ms = p.get("beganMs").and_then(Value::as_u64).unwrap_or(0);
+                let quiet_ms = p.get("quietMs").and_then(Value::as_u64).unwrap_or(0);
+                Ok(host::eval_wait(&host::WaitEvalInput {
+                    kind: opt_str(p, "kind"),
+                    status: host::WaitStatus {
+                        all_ended,
+                        any_ended,
+                        urgent,
+                    },
+                    aborted,
+                    last_settle_at: self.last_settle_at,
+                    now_ms: now_ms(),
+                    began_ms,
+                    quiet_ms,
+                }))
+            }
             _ => Err(format!("Unknown swarm.orch op: {op}")),
         }
     }
@@ -1191,7 +1284,8 @@ impl SwarmEngine {
                 if let Some(s) = r["step"].as_str() {
                     fx.steps.push(s.to_string());
                 }
-                fx.logs.push(json!(["goal.set", { "goal": r["goal"], "success": r["success"] }]));
+                fx.logs
+                    .push(json!(["goal.set", { "goal": r["goal"], "success": r["success"] }]));
                 fx.changed = true;
                 Ok(r["result"].clone())
             }
@@ -1208,7 +1302,11 @@ impl SwarmEngine {
                         fx.plan_note = Some(e["planNote"].clone());
                     }
                     if !e["log"].is_null() {
-                        let k = if r["release"].as_bool() == Some(true) { "structure" } else { "blueprint" };
+                        let k = if r["release"].as_bool() == Some(true) {
+                            "structure"
+                        } else {
+                            "blueprint"
+                        };
                         fx.logs.push(json!([k, e["log"]]));
                     }
                 }
@@ -1232,14 +1330,17 @@ impl SwarmEngine {
                 fx.changed = true;
                 Ok(r["result"].clone())
             }
-            "board_read" => Ok(json!(self.board_read(bool_arg(p, "talkOn"), opt_str(p, "planNoteName")))),
+            "board_read" => Ok(json!(
+                self.board_read(bool_arg(p, "talkOn"), opt_str(p, "planNoteName"))
+            )),
             "team_message" => {
                 let r = self.team_message(caller, args);
                 if r.get("error").is_some() {
                     return Ok(r);
                 }
                 if let Some(arr) = r["steps"].as_array() {
-                    fx.steps.extend(arr.iter().filter_map(Value::as_str).map(String::from));
+                    fx.steps
+                        .extend(arr.iter().filter_map(Value::as_str).map(String::from));
                 }
                 if !r["log"].is_null() {
                     fx.logs.push(json!(["message", r["log"]]));

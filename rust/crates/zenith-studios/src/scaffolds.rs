@@ -382,7 +382,7 @@ const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{edit_defaults}/*EDITMODE-END*/;
 }
 
 /// Build `OpenMotion` seekable HTML animation scaffold.
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn build_animation_scaffold(opts: &ScaffoldOptions, root: Option<&Path>) -> String {
     let tok = read_active_tokens(root);
     let title = opts
@@ -472,19 +472,27 @@ pub fn build_animation_scaffold(opts: &ScaffoldOptions, root: Option<&Path>) -> 
   .om-card span {{ display: block; margin-top: 10px; font: 400 22px/1.3 var(--font-body); color: var(--muted); }}
   .om-bar {{
     position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 30;
-    display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-radius: 999px;
-    background: rgba(16, 17, 22, 0.86); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
+    display: flex; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 999px;
+    background: rgba(16, 17, 22, 0.88); border: 1px solid rgba(255,255,255,0.08);
+    -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
     color: var(--fg); font: 500 12px/1 var(--font-mono); font-variant-numeric: tabular-nums;
   }}
   .om-btn {{ border: 0; background: var(--accent); color: #fff; border-radius: 999px; height: 26px; padding: 0 12px; font: 600 11.5px/1 var(--font-body); cursor: pointer; }}
-  .om-rate {{ border: 0; background: rgba(255,255,255,0.08); color: var(--fg); border-radius: 999px; height: 26px; padding: 0 10px; font: 500 11px/1 var(--font-mono); cursor: pointer; }}
+  .om-rate {{ border: 0; background: rgba(255,255,255,0.08); color: var(--fg); border-radius: 999px; height: 26px; padding: 0 9px; font: 500 11px/1 var(--font-mono); cursor: pointer; }}
+  .om-rate[aria-pressed="true"] {{ background: color-mix(in srgb, var(--accent) 28%, transparent); color: var(--fg); }}
   .om-scrub {{ width: 170px; accent-color: var(--accent); cursor: pointer; }}
+  .om-safe {{
+    position: absolute; left: {safe_x}px; right: {safe_x}px; top: {safe_y}px; bottom: {safe_y}px;
+    border: 1.5px dashed rgba(255,255,255,0.28); pointer-events: none; z-index: 25; display: none;
+  }}
+  #stage[data-safe="1"] .om-safe {{ display: block; }}
   @media (prefers-reduced-motion: reduce) {{ #stage * {{ transition: none !important; }} }}
 </style>
 </head>
 <body>
 <div class="om-viewport">
   <div id="stage" data-composition-id="{comp_id}" data-width="{w}" data-height="{h}" data-duration="{duration}" data-fps="{fps}" data-od-id="motion-stage">
+    <div class="om-safe" aria-hidden="true"></div>
     <div class="om-grid" id="omGrid" aria-hidden="true"></div>
     <svg class="om-trace" viewBox="0 0 {w} {h}" aria-hidden="true">
       <path id="omArc" d="M 120 {y0} C {x1} {y1}, {x2} {y2}, {x3} {y3}" fill="none" stroke="var(--accent)" stroke-opacity="0.32" stroke-width="3" stroke-linecap="round"/>
@@ -494,16 +502,16 @@ pub fn build_animation_scaffold(opts: &ScaffoldOptions, root: Option<&Path>) -> 
     <section class="scene" data-start="0" data-duration="{half_dur}" data-od-id="scene-01">
       <div class="om-kicker" data-anim="fade-up">01 · KINETIC OPENING</div>
       <span class="om-mask"><h1 class="om-hero" data-anim="clip-up" data-od-id="scene-01-title">{esc_title}</h1></span>
-      <p class="om-sub" data-anim="fade-up">Multi-track choreography with masked typography, SVG path tracing, and spring follow-through.</p>
+      <p class="om-sub" data-anim="fade-up">Remotion-compatible frame engine with interpolate(), spring physics, and SVG path tracing.</p>
     </section>
 
     <section class="scene" data-start="{half_dur}" data-duration="{half_dur}" data-od-id="scene-02">
       <div class="om-kicker" data-anim="fade-up">02 · CHOREOGRAPHED GRID</div>
       <span class="om-mask"><h2 class="om-hero" style="font-size:88px" data-anim="clip-up" data-od-id="scene-02-title">Precision at {fps}fps</h2></span>
       <div class="om-cards">
-        <div class="om-card" data-anim="stagger-0"><strong>60fps</strong><span>Locked temporal grid</span></div>
-        <div class="om-card" data-anim="stagger-1"><strong>Spring</strong><span>Overshoot settle physics</span></div>
-        <div class="om-card" data-anim="stagger-2"><strong>Seekable</strong><span>Zero wall-clock jitter</span></div>
+        <div class="om-card" data-anim="stagger-0"><strong>{fps}fps</strong><span>Frame-pure timeline</span></div>
+        <div class="om-card" data-anim="stagger-1"><strong>Spring</strong><span>Damped harmonic physics</span></div>
+        <div class="om-card" data-anim="stagger-2"><strong>Seekable</strong><span>Remotion math parity</span></div>
       </div>
     </section>
   </div>
@@ -511,9 +519,12 @@ pub fn build_animation_scaffold(opts: &ScaffoldOptions, root: Option<&Path>) -> 
 
 <div class="om-bar" id="omBar">
   <button type="button" class="om-btn" id="omPlayBtn">Pause</button>
+  <button type="button" class="om-rate" id="omPrevF" title="Step back 1 frame">-1f</button>
+  <button type="button" class="om-rate" id="omNextF" title="Step forward 1 frame">+1f</button>
   <input type="range" class="om-scrub" id="omScrub" min="0" max="{duration}" step="0.01" value="0" aria-label="Seek timeline">
   <span id="omClock">0.00s · F000</span>
   <button type="button" class="om-rate" id="omRateBtn">1x</button>
+  <button type="button" class="om-rate" id="omSafeBtn" aria-pressed="false" title="Toggle video safe area">Safe</button>
 </div>
 
 <script>
@@ -525,11 +536,15 @@ const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{edit_defaults}/*EDITMODE-END*/;
   const orb = document.getElementById('omOrb');
   const scenes = [...stage.querySelectorAll('[data-start][data-duration]')];
   const playBtn = document.getElementById('omPlayBtn');
+  const prevFBtn = document.getElementById('omPrevF');
+  const nextFBtn = document.getElementById('omNextF');
   const rateBtn = document.getElementById('omRateBtn');
+  const safeBtn = document.getElementById('omSafeBtn');
   const scrub = document.getElementById('omScrub');
   const clock = document.getElementById('omClock');
   const duration = Math.max(0.5, Number(stage.dataset.duration) || {duration});
   const fps = Number(stage.dataset.fps) || {fps};
+  const totalFrames = Math.max(1, Math.round(duration * fps));
   const W = Number(stage.dataset.width) || {w};
   const H = Number(stage.dataset.height) || {h};
   const arcLen = arc && arc.getTotalLength ? arc.getTotalLength() : 1000;
@@ -538,14 +553,66 @@ const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{edit_defaults}/*EDITMODE-END*/;
   let curTime = 0, playing = true, rate = 1, lastTs = 0;
 
   const clamp01 = (x) => Math.max(0, Math.min(1, x));
-  const easeOutExpo = (x) => {{ const c = clamp01(x); return c >= 1 ? 1 : 1 - Math.pow(2, -10 * c); }};
-  const easeInOutQuart = (x) => {{ const c = clamp01(x); return c < 0.5 ? 8 * c * c * c * c : 1 - Math.pow(-2 * c + 2, 4) / 2; }};
-  const springOut = (x) => {{
-    const c = clamp01(x);
-    if (c === 0 || c === 1) return c;
-    return Math.pow(2, -10 * c) * Math.sin((c * 10 - 0.75) * ((2 * Math.PI) / 3)) + 1;
+  const cubicBezier = (x1, y1, x2, y2) => (t) => {{
+    const x = clamp01(t);
+    if (x === 0 || x === 1) return x;
+    const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx;
+    const cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
+    let u = x;
+    for (let i = 0; i < 6; i++) {{
+      const fx = ((ax * u + bx) * u + cx) * u - x;
+      const dfx = (3 * ax * u + 2 * bx) * u + cx;
+      if (Math.abs(fx) < 1e-5 || Math.abs(dfx) < 1e-6) break;
+      u = clamp01(u - fx / dfx);
+    }}
+    return ((ay * u + by) * u + cy) * u;
   }};
-  const stagger = (sec, index, step = 0.1, dur = 0.55) => easeOutExpo((sec - index * step) / dur);
+  const spring = ({{ frame, fps: sFps = fps, config = {{}} }}) => {{
+    const damping = config.damping ?? 10, stiffness = config.stiffness ?? 100, mass = config.mass ?? 1;
+    const t = Math.max(0, Number(frame) || 0) / Math.max(1, sFps);
+    const w0 = Math.sqrt(stiffness / mass);
+    const zeta = damping / (2 * Math.sqrt(stiffness * mass));
+    let val;
+    if (zeta < 1) {{
+      const wd = w0 * Math.sqrt(1 - zeta * zeta);
+      val = 1 - Math.exp(-zeta * w0 * t) * (Math.cos(wd * t) + (zeta * w0 / wd) * Math.sin(wd * t));
+    }} else {{
+      val = 1 - Math.exp(-w0 * t) * (1 + w0 * t);
+    }}
+    return config.overshootClamping ? clamp01(val) : val;
+  }};
+  const Easing = {{
+    linear: (x) => x,
+    bezier: cubicBezier,
+    outExpo: (x) => {{ const c = clamp01(x); return c >= 1 ? 1 : 1 - Math.pow(2, -10 * c); }},
+    inOutQuart: (x) => {{ const c = clamp01(x); return c < 0.5 ? 8 * c * c * c * c : 1 - Math.pow(-2 * c + 2, 4) / 2; }},
+    spring: (cfg = {{ damping: 200 }}) => (t) => spring({{ frame: clamp01(t) * fps, fps, config: cfg }}),
+  }};
+  const interpolate = (input, inputRange, outputRange, opts = {{}}) => {{
+    const extL = opts.extrapolateLeft || 'extend', extR = opts.extrapolateRight || 'extend';
+    const easings = Array.isArray(opts.easing) ? opts.easing : [opts.easing || Easing.linear];
+    let i = 0;
+    for (let k = 1; k < inputRange.length - 1; k++) if (input >= inputRange[k]) i = k;
+    const in0 = inputRange[i], in1 = inputRange[i + 1], out0 = outputRange[i], out1 = outputRange[i + 1];
+    let p = in1 === in0 ? 1 : (input - in0) / (in1 - in0);
+    if (p < 0 && extL === 'clamp') p = 0;
+    if (p > 1 && extR === 'clamp') p = 1;
+    const easeFn = easings[Math.min(i, easings.length - 1)] || Easing.linear;
+    const e = p >= 0 && p <= 1 ? easeFn(p) : p;
+    if (opts.output === 'perceptual-scale' && out0 > 0 && out1 > 0) return out0 * Math.pow(out1 / out0, e);
+    return out0 + (out1 - out0) * e;
+  }};
+  const random = (seed) => {{
+    let h = 2166136261;
+    const s = String(seed ?? '0');
+    for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+    h = (h ^ (h >>> 15)) >>> 0;
+    return h / 4294967296;
+  }};
+  const easeOutExpo = Easing.outExpo;
+  const easeInOutQuart = Easing.inOutQuart;
+  const springOut = (x) => spring({{ frame: clamp01(x) * fps * 0.85, fps, config: {{ damping: 14, stiffness: 160 }} }});
+  const stagger = (sec, index, step = 0.08, dur = 0.5) => easeOutExpo((sec - index * step) / dur);
 
   function fitStage() {{
     document.documentElement.style.setProperty('--stage-scale', String(Math.min(window.innerWidth / W, window.innerHeight / H)));
@@ -553,12 +620,13 @@ const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{edit_defaults}/*EDITMODE-END*/;
 
   function renderAt(t) {{
     curTime = ((Number(t) || 0) % duration + duration) % duration;
+    const curFrame = Math.round(curTime * fps);
     const totalP = clamp01(curTime / duration);
 
     if (grid) {{
       const gx = Math.sin(totalP * Math.PI * 2) * 18;
       const gy = Math.cos(totalP * Math.PI * 2) * 12;
-      grid.style.transform = 'translate3d(' + gx.toFixed(1) + 'px,' + gy.toFixed(1) + 'px,0)';
+      grid.style.translate = gx.toFixed(1) + 'px ' + gy.toFixed(1) + 'px';
     }}
     if (arc && orb) {{
       const drawP = easeInOutQuart(totalP);
@@ -572,34 +640,37 @@ const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{edit_defaults}/*EDITMODE-END*/;
       const start = Number(s.dataset.start) || 0;
       const len = Math.max(0.1, Number(s.dataset.duration) || 1);
       const local = curTime - start;
+      const localFrame = local * fps;
       const active = local >= 0 && local < len;
       s.dataset.active = active ? '1' : '0';
       if (!active) {{ s.style.opacity = '0'; continue; }}
 
       const p = clamp01(local / len);
-      const exitOp = local > len - 0.35 ? clamp01((len - local) / 0.35) : 1;
+      const exitOp = interpolate(local, [len - 0.32, len], [1, 0], {{ extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: Easing.outExpo }});
       s.style.opacity = exitOp.toFixed(3);
       s.style.setProperty('--scene-t', p.toFixed(4));
 
       for (const el of s.querySelectorAll('[data-anim]')) {{
         const kind = el.dataset.anim;
         if (kind === 'clip-up') {{
-          const k = springOut(Math.min(1, local / 0.8));
-          el.style.transform = 'translateY(' + ((1 - k) * 90).toFixed(1) + '%)';
+          const k = spring({{ frame: localFrame, fps, config: {{ damping: 18, stiffness: 170 }} }});
+          el.style.translate = '0px ' + ((1 - k) * 90).toFixed(1) + '%';
         }} else if (kind === 'fade-up') {{
-          const k = easeOutExpo(Math.min(1, (local - 0.12) / 0.6));
+          const k = interpolate(localFrame, [0.1 * fps, 0.55 * fps], [0, 1], {{ extrapolateLeft: 'clamp', extrapolateRight: 'clamp', easing: Easing.bezier(0.16, 1, 0.3, 1) }});
           el.style.opacity = k.toFixed(3);
-          el.style.transform = 'translateY(' + ((1 - k) * 24).toFixed(1) + 'px)';
+          el.style.translate = '0px ' + ((1 - k) * 24).toFixed(1) + 'px';
         }} else if (kind.startsWith('stagger-')) {{
           const idx = Number(kind.split('-')[1]) || 0;
-          const k = springOut(clamp01((local - (0.18 + idx * 0.11)) / 0.65));
+          const delayF = Math.round(0.14 * fps) + idx * 5;
+          const k = spring({{ frame: Math.max(0, localFrame - delayF), fps, config: {{ damping: 16, stiffness: 180 }} }});
           el.style.opacity = clamp01(k * 1.4).toFixed(3);
-          el.style.transform = 'translateY(' + ((1 - k) * 38).toFixed(1) + 'px) scale(' + (0.94 + k * 0.06).toFixed(3) + ')';
+          el.style.translate = '0px ' + ((1 - k) * 38).toFixed(1) + 'px';
+          el.style.scale = (0.94 + k * 0.06).toFixed(3);
         }}
       }}
     }}
     if (scrub) scrub.value = curTime.toFixed(2);
-    if (clock) clock.textContent = curTime.toFixed(2) + 's · F' + String(Math.round(curTime * fps)).padStart(3, '0');
+    if (clock) clock.textContent = curTime.toFixed(2) + 's · F' + String(curFrame).padStart(3, '0') + '/' + totalFrames;
   }}
 
   function tick(ts) {{
@@ -610,20 +681,27 @@ const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{edit_defaults}/*EDITMODE-END*/;
     requestAnimationFrame(tick);
   }}
 
+  const pauseAndRender = (t) => {{ playing = false; if (playBtn) playBtn.textContent = 'Play'; renderAt(t); }};
   if (playBtn) playBtn.addEventListener('click', () => {{ playing = !playing; playBtn.textContent = playing ? 'Pause' : 'Play'; }});
+  if (prevFBtn) prevFBtn.addEventListener('click', () => pauseAndRender(curTime - 1 / fps));
+  if (nextFBtn) nextFBtn.addEventListener('click', () => pauseAndRender(curTime + 1 / fps));
   if (rateBtn) rateBtn.addEventListener('click', () => {{ rate = rate === 1 ? 0.5 : rate === 0.5 ? 2 : 1; rateBtn.textContent = rate + 'x'; }});
-  if (scrub) scrub.addEventListener('input', () => {{ playing = false; if (playBtn) playBtn.textContent = 'Play'; renderAt(Number(scrub.value)); }});
+  if (safeBtn) safeBtn.addEventListener('click', () => {{ const on = stage.dataset.safe !== '1'; stage.dataset.safe = on ? '1' : '0'; safeBtn.setAttribute('aria-pressed', String(on)); }});
+  if (scrub) scrub.addEventListener('input', () => pauseAndRender(Number(scrub.value)));
   window.addEventListener('resize', fitStage);
 
   window.Motion = {{
-    duration, fps,
+    duration, fps, totalFrames,
     time: () => curTime,
+    frame: () => Math.round(curTime * fps),
     playing: () => playing,
     rate: () => rate,
-    seek: (t) => {{ playing = false; if (playBtn) playBtn.textContent = 'Play'; renderAt(t); }},
+    seek: (t) => pauseAndRender(t),
+    seekFrame: (f) => pauseAndRender((Number(f) || 0) / fps),
     play: () => {{ playing = true; if (playBtn) playBtn.textContent = 'Pause'; }},
     pause: () => {{ playing = false; if (playBtn) playBtn.textContent = 'Play'; }},
     setRate: (r) => {{ rate = Math.max(0.25, Math.min(4, Number(r) || 1)); if (rateBtn) rateBtn.textContent = rate + 'x'; }},
+    interpolate, spring, Easing, random,
     math: {{ clamp01, easeOutExpo, easeInOutQuart, springOut, stagger }},
   }};
 
@@ -646,6 +724,8 @@ const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{edit_defaults}/*EDITMODE-END*/;
         fmono = tok.font_mono,
         w = w,
         h = h,
+        safe_x = ((f64::from(w) / 1080.0) * 80.0).round() as u32,
+        safe_y = ((f64::from(h) / 1080.0) * 100.0).round() as u32,
         duration = duration,
         fps = fps,
         half_dur = half_dur,
@@ -717,105 +797,45 @@ pub fn build_website_scaffold(opts: &ScaffoldOptions, root: Option<&Path>) -> St
     --ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
   }}
   * {{ box-sizing: border-box; }}
-  html, body {{ margin: 0; background: var(--bg); color: var(--fg); font: 400 16px/1.5 var(--font-body); overflow-x: clip; }}
-  .poster-stage {{
-    position: relative; min-height: 100dvh; display: flex; flex-direction: column; justify-content: space-between;
-    padding: 28px 36px; overflow: hidden;
-    background-image: linear-gradient(color-mix(in srgb, var(--fg) 7%, transparent) 1px, transparent 1px),
-                      linear-gradient(90deg, color-mix(in srgb, var(--fg) 7%, transparent) 1px, transparent 1px);
-    background-size: 48px 48px;
-  }}
-  .vf-corner {{ position: absolute; width: 18px; height: 18px; border-color: var(--accent); border-style: solid; pointer-events: none; z-index: 4; }}
-  .vf-tl {{ top: 16px; left: 16px; border-width: 2px 0 0 2px; }} .vf-tr {{ top: 16px; right: 16px; border-width: 2px 2px 0 0; }}
-  .vf-bl {{ bottom: 16px; left: 16px; border-width: 0 0 2px 2px; }} .vf-br {{ bottom: 16px; right: 16px; border-width: 0 2px 2px 0; }}
-  .nav {{ position: relative; z-index: 3; display: flex; align-items: center; justify-content: space-between; padding-bottom: 18px; border-bottom: 1.5px solid var(--fg); }}
-  .brand {{ font: 800 22px/1 var(--font-display); letter-spacing: 0.02em; text-transform: uppercase; color: var(--accent); }}
-  .nav-links {{ display: flex; gap: 22px; font: 500 13px/1 var(--font-mono); text-transform: uppercase; }}
-  .poster-grid {{ position: relative; z-index: 3; display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 36px; align-items: end; margin: auto 0; padding: 36px 0; }}
-  .poster-h1 {{ margin: 0; font: 800 clamp(64px, 11vw, 152px)/0.86 var(--font-display); letter-spacing: -0.025em; text-transform: uppercase; color: var(--accent); }}
-  .poster-wave {{ position: relative; z-index: 2; width: 100%; height: 320px; display: block; }}
-  .poster-foot {{ position: relative; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 18px; }}
-  .cta-pill {{
-    display: inline-flex; align-items: center; gap: 10px; height: 46px; padding: 0 22px; border: 0; border-radius: 999px;
-    background: var(--accent); color: #111318; font: 700 14px/1 var(--font-body); cursor: pointer;
-    transition: transform 160ms var(--ease-expo);
-  }}
-  .cta-pill:hover {{ transform: translateY(-2px); }}
-  .toy-bar {{ display: flex; align-items: center; gap: 16px; font: 500 12.5px/1 var(--font-mono); }}
-  .toy-bar input[type="range"] {{ width: 130px; accent-color: var(--accent); cursor: pointer; }}
-  .pager {{ display: inline-flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--bg); font: 600 14px/1 var(--font-mono); color: var(--accent); }}
-  .pager button {{ border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; padding: 4px; }}
-  @media (max-width: 820px) {{ .poster-grid {{ grid-template-columns: 1fr; }} }}
+  html, body {{ margin: 0; background: var(--bg); color: var(--fg); font: 400 16px/1.55 var(--font-body); overflow-x: clip; }}
+  .site-shell {{ min-height: 100dvh; display: flex; flex-direction: column; justify-content: space-between; padding: 28px 36px; }}
+  .nav {{ display: flex; align-items: center; justify-content: space-between; padding-bottom: 18px; border-bottom: 1px solid color-mix(in srgb, var(--fg) 16%, transparent); }}
+  .brand {{ font: 700 20px/1 var(--font-display); letter-spacing: -0.01em; color: var(--fg); }}
+  .nav-links {{ display: flex; gap: 22px; font: 500 13px/1 var(--font-mono); color: color-mix(in srgb, var(--fg) 72%, transparent); }}
+  .hero-band {{ display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 36px; align-items: end; margin: auto 0; padding: 48px 0; }}
+  .hero-h1 {{ margin: 0; font: 800 clamp(48px, 8.5vw, 124px)/0.92 var(--font-display); letter-spacing: -0.03em; color: var(--fg); }}
+  .hero-lead {{ margin: 18px 0 0; max-width: 48ch; color: color-mix(in srgb, var(--fg) 72%, transparent); }}
+  .hero-panel {{ background: var(--surface); border: 1px solid color-mix(in srgb, var(--fg) 14%, transparent); border-radius: var(--radius); padding: 24px; }}
+  .site-foot {{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; padding-top: 20px; border-top: 1px solid color-mix(in srgb, var(--fg) 16%, transparent); }}
+  .cta-btn {{ display: inline-flex; align-items: center; gap: 10px; height: 44px; padding: 0 22px; border: 0; border-radius: var(--radius); background: var(--accent); color: var(--bg); font: 600 14px/1 var(--font-body); cursor: pointer; transition: opacity 150ms ease, transform 150ms ease; }}
+  .cta-btn:hover {{ opacity: 0.92; transform: translateY(-1px); }}
+  @media (max-width: 820px) {{ .hero-band {{ grid-template-columns: 1fr; }} }}
   @media (prefers-reduced-motion: reduce) {{ * {{ transition: none !important; }} }}
 </style>
 </head>
 <body>
-<main class="poster-stage" data-od-id="site-main">
-  <span class="vf-corner vf-tl" aria-hidden="true"></span><span class="vf-corner vf-tr" aria-hidden="true"></span>
-  <span class="vf-corner vf-bl" aria-hidden="true"></span><span class="vf-corner vf-br" aria-hidden="true"></span>
-
+<main class="site-shell" data-od-id="site-main">
   <header class="nav" data-od-id="site-nav">
     <span class="brand" data-od-id="site-brand">{esc_title}</span>
-    <div class="nav-links" data-od-id="site-nav-links"><span>Archive</span><span>Specimens</span></div>
+    <nav class="nav-links" data-od-id="site-nav-links"><span>Overview</span><span>Work</span><span>Contact</span></nav>
   </header>
 
-  <section class="poster-grid" data-od-id="site-hero">
-    <h1 class="poster-h1" id="siteHeadline" data-od-id="site-hero-title">{esc_title}</h1>
-    <svg class="poster-wave" id="siteWave" viewBox="0 0 600 320" aria-hidden="true"></svg>
+  <section class="hero-band" data-od-id="site-hero">
+    <div>
+      <h1 class="hero-h1" id="siteHeadline" data-od-id="site-hero-title">{esc_title}</h1>
+      <p class="hero-lead" data-od-id="site-hero-lead">Replace this starter band with a bespoke layout, visual hierarchy, and domain-specific interactive artifact.</p>
+    </div>
+    <aside class="hero-panel" data-od-id="site-hero-panel">
+      <button type="button" class="cta-btn" data-od-id="site-primary-cta">Primary Action</button>
+    </aside>
   </section>
 
-  <footer class="poster-foot" data-od-id="site-controls">
-    <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
-      <button type="button" class="cta-pill" id="sitePlayWave" data-od-id="site-primary-cta">▶ Bend Signal</button>
-      <label class="toy-bar">Bend <input id="siteBend" type="range" min="15" max="125" value="76" data-od-id="site-bend-slider"></label>
-    </div>
-    <div class="pager" data-od-id="site-pager">
-      <button type="button" id="sitePrev" aria-label="Previous mode">←</button>
-      <span id="sitePageLbl">01 / 02</span>
-      <button type="button" id="siteNext" aria-label="Next mode">→</button>
-    </div>
+  <footer class="site-foot" data-od-id="site-footer">
+    <span>{esc_title}</span>
   </footer>
 </main>
 <script>
 const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{edit_defaults}/*EDITMODE-END*/;
-(() => {{
-  const svg = document.getElementById('siteWave');
-  const bend = document.getElementById('siteBend');
-  const lbl = document.getElementById('sitePageLbl');
-  const h1 = document.getElementById('siteHeadline');
-  let t = 0, running = true, frame = 1;
-
-  function draw() {{
-    if (!svg) return;
-    const a = Number(bend.value) || 76;
-    svg.innerHTML = [0, 0.55, 1.15].map((off, idx) => {{
-      let d = '';
-      for (let x = 0; x <= 600; x += 14) {{
-        const env = Math.sin((x / 600) * Math.PI);
-        const y = 160 + Math.sin(x * 0.015 + t + off + frame * 1.1) * a * env;
-        d += (x === 0 ? 'M' : 'L') + x + ' ' + y.toFixed(1) + ' ';
-      }}
-      return '<path d="' + d + '" fill="none" stroke="var(--accent)" stroke-width="6.5" stroke-linecap="round" opacity="' + (1 - idx * 0.2) + '"/>';
-    }}).join('');
-  }}
-  function switchFrame(n) {{
-    frame = n === 2 ? 2 : 1;
-    if (lbl) lbl.textContent = '0' + frame + ' / 02';
-    if (h1) h1.style.transform = frame === 2 ? 'skewX(-4deg)' : 'none';
-    draw();
-  }}
-  document.getElementById('sitePrev').addEventListener('click', () => switchFrame(frame === 1 ? 2 : 1));
-  document.getElementById('siteNext').addEventListener('click', () => switchFrame(frame === 1 ? 2 : 1));
-  document.getElementById('sitePlayWave').addEventListener('click', (e) => {{
-    running = !running;
-    e.currentTarget.textContent = running ? '❚❚ Freeze Wave' : '▶ Bend Signal';
-  }});
-  bend.addEventListener('input', draw);
-  const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  function tick() {{ if (running) {{ t += 0.036; draw(); }} if (!reduced) requestAnimationFrame(tick); }}
-  draw();
-  if (!reduced) requestAnimationFrame(tick);
-}})();
 </script>
 </body>
 </html>"#,
@@ -911,5 +931,246 @@ pub fn build_document_scaffold(opts: &ScaffoldOptions) -> String {
 <script>const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{edit_defaults}/*EDITMODE-END*/;</script>
 </body>
 </html>"#
+    )
+}
+
+/// Build interactive 3D WebGL / Three.js PBR studio scene scaffold (with offline Canvas2D fallback).
+#[allow(clippy::too_many_lines)]
+pub fn build_3d_scaffold(opts: &ScaffoldOptions, root: Option<&Path>) -> String {
+    let title = opts.title.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("3D Studio Scene");
+    let esc_title = esc_html(title);
+    let tok = read_active_tokens(root);
+    let bg = if tok.bg.is_empty() { "#0b19ff".to_string() } else { tok.bg.clone() };
+    let fg = if tok.fg.is_empty() { "#f7f9ff".to_string() } else { tok.fg.clone() };
+    let accent = opts
+        .accent
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| if tok.accent.is_empty() { "#ff9f43".to_string() } else { tok.accent.clone() });
+    let edit_defaults = json!({
+        "accent": accent,
+        "bg": bg,
+        "metalness": 0.25,
+        "roughness": 0.18,
+        "floatSpeed": 1.0,
+    });
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>{esc_title}</title>
+<style>
+  :root {{
+    --bg: {bg}; --surface: {surface}; --fg: {fg}; --accent: {accent};
+    --font-display: {fdisp}; --font-body: {fbody}; --font-mono: {fmono};
+    --radius: 16px;
+  }}
+  * {{ box-sizing: border-box; }}
+  html, body {{ margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--fg); font-family: var(--font-body); }}
+  .stage-3d {{ position: relative; width: 100vw; height: 100dvh; overflow: hidden; }}
+  #sceneCanvas {{ position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }}
+  #sceneCanvas:active {{ cursor: grabbing; }}
+  .hud-top {{ position: relative; z-index: 4; display: flex; align-items: center; justify-content: space-between; padding: 24px 36px; pointer-events: none; }}
+  .hud-top > * {{ pointer-events: auto; }}
+  .brand {{ font: 700 16px/1 var(--font-display); letter-spacing: -0.01em; }}
+  .nav-pill {{ display: inline-flex; align-items: center; gap: 18px; font: 500 13px/1 var(--font-body); }}
+  .tag-pill {{ padding: 8px 16px; border-radius: 999px; background: color-mix(in srgb, var(--fg) 14%, transparent); backdrop-filter: blur(10px); font: 600 12px/1 var(--font-mono); }}
+  .hud-bottom {{ position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 24px; padding: 32px 36px; pointer-events: none; }}
+  .hud-bottom > * {{ pointer-events: auto; }}
+  .hero-copy {{ max-width: 14ch; }}
+  .eyebrow {{ margin: 0 0 10px; font: 600 14px/1.2 var(--font-body); opacity: 0.88; }}
+  .hero-h1 {{ margin: 0; font: 900 clamp(44px, 7.2vw, 108px)/0.92 var(--font-display); letter-spacing: -0.03em; text-transform: uppercase; }}
+  .side-note {{ max-width: 28ch; font: 400 13.5px/1.55 var(--font-body); opacity: 0.88; text-align: right; }}
+  .ctrl-row {{ display: flex; gap: 10px; justify-content: flex-end; margin-top: 14px; }}
+  .ctrl-btn {{ border: 1px solid color-mix(in srgb, var(--fg) 28%, transparent); background: color-mix(in srgb, var(--fg) 12%, transparent); color: var(--fg); backdrop-filter: blur(10px); border-radius: 999px; padding: 8px 14px; font: 600 12px/1 var(--font-mono); cursor: pointer; transition: transform 140ms ease, background 140ms ease; }}
+  .ctrl-btn:hover {{ background: color-mix(in srgb, var(--fg) 22%, transparent); transform: translateY(-1px); }}
+  @media (prefers-reduced-motion: reduce) {{ * {{ transition: none !important; }} }}
+</style>
+<script type="importmap">
+{{
+  "imports": {{
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+  }}
+}}
+</script>
+</head>
+<body>
+<main class="stage-3d" data-od-id="scene-3d-main">
+  <canvas id="sceneCanvas" data-od-id="scene-3d-canvas"></canvas>
+  <header class="hud-top" data-od-id="scene-3d-nav">
+    <span class="brand" data-od-id="scene-3d-brand">{esc_title}</span>
+    <div class="nav-pill" data-od-id="scene-3d-links">
+      <span>Sculpture</span>
+      <span>Materials</span>
+      <span class="tag-pill" data-od-id="scene-3d-badge">3D LIVE</span>
+    </div>
+  </header>
+  <section class="hud-bottom" data-od-id="scene-3d-hero">
+    <div class="hero-copy">
+      <p class="eyebrow" data-od-id="scene-3d-eyebrow">Interactive 3D Stage</p>
+      <h1 class="hero-h1" data-od-id="scene-3d-title">{esc_title}</h1>
+    </div>
+    <aside class="side-note" data-od-id="scene-3d-aside">
+      <div>Drag to orbit or move pointer to shift studio lighting and sculptural perspective.</div>
+      <div class="ctrl-row">
+        <button type="button" class="ctrl-btn" id="btnResetCam" data-od-id="scene-3d-reset">Reset View</button>
+        <button type="button" class="ctrl-btn" id="btnToggleSpin" data-od-id="scene-3d-spin">Pause Motion</button>
+      </div>
+    </aside>
+  </section>
+</main>
+<script type="module">
+const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/{edit_defaults}/*EDITMODE-END*/;
+const canvas = document.getElementById('sceneCanvas');
+const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+let spinning = !reduced;
+
+function startFallback2D() {{
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  let px = 0, py = 0, t = 0;
+  window.addEventListener('pointermove', (e) => {{ px = (e.clientX / innerWidth - 0.5) * 2; py = (e.clientY / innerHeight - 0.5) * 2; }});
+  function draw() {{
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    if (canvas.width !== innerWidth * dpr || canvas.height !== innerHeight * dpr) {{
+      canvas.width = innerWidth * dpr; canvas.height = innerHeight * dpr;
+    }}
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const w = innerWidth, h = innerHeight, cx = w * 0.52 + px * 18, cy = h * 0.44 + Math.sin(t) * 8 + py * 12;
+    const g = ctx.createRadialGradient(cx, cy - 40, 20, w * 0.5, h * 0.5, Math.max(w, h) * 0.75);
+    g.addColorStop(0, 'rgba(255,255,255,0.22)'); g.addColorStop(1, 'rgba(0,0,0,0.24)');
+    ctx.clearRect(0, 0, w, h); ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.beginPath(); ctx.ellipse(w * 0.52, h * 0.72, 165, 32, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.22)'; ctx.beginPath(); ctx.ellipse(w * 0.52, h * 0.67, 155, 28, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = TWEAK_DEFAULTS.accent || '#ff9f43'; ctx.lineWidth = 10;
+    ctx.beginPath(); ctx.ellipse(cx - 56, cy, 42, 74, 0, 0, Math.PI * 2); ctx.stroke();
+    const sg = ctx.createRadialGradient(cx - 28, cy - 34, 10, cx, cy, 118);
+    sg.addColorStop(0, '#ffffff'); sg.addColorStop(0.55, 'rgba(120,180,255,0.92)'); sg.addColorStop(1, 'rgba(10,30,140,0.95)');
+    ctx.fillStyle = sg; ctx.beginPath(); ctx.arc(cx, cy, 112, 0, Math.PI * 2); ctx.fill();
+    if (spinning) t += 0.02;
+    requestAnimationFrame(draw);
+  }}
+  draw();
+}}
+
+try {{
+  const THREE = await import('three');
+  const renderer = new THREE.WebGLRenderer({{ canvas, antialias: true, alpha: true }});
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.15;
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.1, 100);
+  camera.position.set(0, 1.35, 6.2);
+  camera.lookAt(0, 0.1, 0);
+
+  scene.add(new THREE.HemisphereLight(0xdbeeff, 0x0b1668, 1.2));
+  const key = new THREE.DirectionalLight(0xffffff, 2.2);
+  key.position.set(3.5, 6.5, 4.5);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.bias = -0.0005;
+  scene.add(key);
+  const rim = new THREE.PointLight(0x88ccff, 14, 18);
+  rim.position.set(-4.2, 2.6, -2.5);
+  scene.add(rim);
+
+  const pedGeo = new THREE.CylinderGeometry(1.75, 1.85, 0.68, 64);
+  const pedMat = new THREE.MeshStandardMaterial({{ color: 0x1644ff, roughness: 0.45, metalness: 0.08 }});
+  const pedestal = new THREE.Mesh(pedGeo, pedMat);
+  pedestal.position.set(0, -1.22, 0);
+  pedestal.receiveShadow = true;
+  scene.add(pedestal);
+
+  const rig = new THREE.Group();
+  rig.position.set(0, 0.35, 0);
+  scene.add(rig);
+
+  const dome = new THREE.Mesh(
+    new THREE.SphereGeometry(1.05, 64, 48, 0, Math.PI * 1.15),
+    new THREE.MeshPhysicalMaterial({{ color: 0x3b8dff, roughness: TWEAK_DEFAULTS.roughness, metalness: TWEAK_DEFAULTS.metalness, clearcoat: 0.9, clearcoatRoughness: 0.12 }})
+  );
+  dome.castShadow = true;
+  rig.add(dome);
+
+  const disc = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.95, 0.95, 0.06, 64),
+    new THREE.MeshPhysicalMaterial({{ color: 0xcfe8ff, roughness: 0.15, metalness: 0.05, transmission: 0.55, thickness: 0.4, transparent: true, opacity: 0.85 }})
+  );
+  disc.rotation.z = Math.PI / 2;
+  disc.position.x = -0.32;
+  disc.castShadow = true;
+  rig.add(disc);
+
+  const ring = new THREE.Mesh(
+    new THREE.TorusGeometry(0.68, 0.075, 24, 64, Math.PI * 1.15),
+    new THREE.MeshStandardMaterial({{ color: new THREE.Color(TWEAK_DEFAULTS.accent || '#ff9f43'), roughness: 0.28, metalness: 0.15 }})
+  );
+  ring.rotation.y = Math.PI / 2;
+  ring.rotation.z = Math.PI * 0.42;
+  ring.position.x = -0.78;
+  ring.castShadow = true;
+  rig.add(ring);
+
+  let targetRx = 0, targetRy = 0, dragging = false, lastX = 0, lastY = 0, userRy = 0, userRx = 0;
+  canvas.addEventListener('pointerdown', (e) => {{ dragging = true; lastX = e.clientX; lastY = e.clientY; }});
+  window.addEventListener('pointerup', () => {{ dragging = false; }});
+  window.addEventListener('pointermove', (e) => {{
+    if (dragging) {{
+      userRy += (e.clientX - lastX) * 0.008;
+      userRx = Math.max(-0.6, Math.min(0.6, userRx + (e.clientY - lastY) * 0.006));
+      lastX = e.clientX; lastY = e.clientY;
+    }} else {{
+      targetRy = (e.clientX / window.innerWidth - 0.5) * 0.55;
+      targetRx = (e.clientY / window.innerHeight - 0.5) * 0.3;
+    }}
+  }});
+  document.getElementById('btnResetCam')?.addEventListener('click', () => {{ userRx = 0; userRy = 0; targetRx = 0; targetRy = 0; }});
+  document.getElementById('btnToggleSpin')?.addEventListener('click', (e) => {{
+    spinning = !spinning;
+    e.currentTarget.textContent = spinning ? 'Pause Motion' : 'Resume Motion';
+  }});
+  window.addEventListener('resize', () => {{
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  }});
+
+  const clock = new THREE.Clock();
+  function animate() {{
+    const t = clock.getElapsedTime() * (Number(TWEAK_DEFAULTS.floatSpeed) || 1);
+    if (spinning) {{
+      rig.position.y = 0.35 + Math.sin(t * 1.4) * 0.12;
+      rig.rotation.y += (userRy + targetRy + Math.sin(t * 0.5) * 0.18 - rig.rotation.y) * 0.06;
+    }} else {{
+      rig.rotation.y += (userRy + targetRy - rig.rotation.y) * 0.08;
+    }}
+    rig.rotation.x += (userRx + targetRx - rig.rotation.x) * 0.06;
+    renderer.render(scene, camera);
+    requestAnimationFrame(animate);
+  }}
+  animate();
+}} catch (_err) {{
+  startFallback2D();
+}}
+</script>
+</body>
+</html>"#,
+        esc_title = esc_title,
+        bg = bg,
+        surface = tok.surface,
+        fg = fg,
+        accent = accent,
+        fdisp = tok.font_display,
+        fbody = tok.font_body,
+        fmono = tok.font_mono,
+        edit_defaults = edit_defaults,
     )
 }

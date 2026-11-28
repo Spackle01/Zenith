@@ -16,6 +16,8 @@ pub struct StudioCapabilities {
     pub files: bool,
     pub components_board: bool,
     pub preview_board: bool,
+    #[serde(default)]
+    pub design: bool,
 }
 
 /// Studio definition metadata returned to renderer and IPC handlers.
@@ -38,6 +40,7 @@ const BASE_CAPABILITIES: StudioCapabilities = StudioCapabilities {
     files: true,
     components_board: false,
     preview_board: false,
+    design: true,
 };
 
 const DESIGN_CAPABILITIES: StudioCapabilities = StudioCapabilities {
@@ -50,6 +53,59 @@ const DESIGN_CAPABILITIES: StudioCapabilities = StudioCapabilities {
     files: false,
     components_board: true,
     preview_board: true,
+    design: true,
+};
+
+const TRADER_CAPABILITIES: StudioCapabilities = StudioCapabilities {
+    subagents: false,
+    brain: false,
+    incognito: false,
+    stage_orb: false,
+    managers: false,
+    browser: false,
+    files: false,
+    components_board: false,
+    preview_board: false,
+    design: false,
+};
+
+const SKILLCREATOR_CAPABILITIES: StudioCapabilities = StudioCapabilities {
+    subagents: false,
+    brain: false,
+    incognito: false,
+    stage_orb: false,
+    managers: false,
+    browser: false,
+    files: false,
+    components_board: false,
+    preview_board: false,
+    design: false,
+};
+
+const CONTENT_CAPABILITIES: StudioCapabilities = StudioCapabilities {
+    subagents: false,
+    brain: true,
+    incognito: true,
+    stage_orb: false,
+    managers: false,
+    browser: true,
+    files: true,
+    components_board: false,
+    preview_board: false,
+    design: false,
+};
+
+const AUTOMATION_CAPABILITIES: StudioCapabilities = StudioCapabilities {
+    subagents: false,
+    brain: false,
+    incognito: false,
+    stage_orb: false,
+    managers: false,
+    browser: true,
+    files: true,
+    components_board: false,
+    preview_board: false,
+    design: false,
 };
 
 const STUDIOS: [StudioInfo; 6] = [
@@ -68,32 +124,32 @@ const STUDIOS: [StudioInfo; 6] = [
         capabilities: DESIGN_CAPABILITIES,
     },
     StudioInfo {
-        id: "content",
-        name: "Content Studio",
-        placeholder: true,
-        tagline: "Editorial, scriptwriting & multi-channel publishing studio (coming soon)",
-        capabilities: BASE_CAPABILITIES,
-    },
-    StudioInfo {
-        id: "studio3d",
-        name: "3D Studio",
-        placeholder: true,
-        tagline: "Procedural 3D scenes, shaders & spatial viewport (coming soon)",
-        capabilities: BASE_CAPABILITIES,
+        id: "skillcreator",
+        name: "Skillcreator",
+        placeholder: false,
+        tagline: "Browse, smart-search, preview & scaffold Zenith agent skills",
+        capabilities: SKILLCREATOR_CAPABILITIES,
     },
     StudioInfo {
         id: "trader",
         name: "Trader",
+        placeholder: false,
+        tagline: "Empty Trader studio template",
+        capabilities: TRADER_CAPABILITIES,
+    },
+    StudioInfo {
+        id: "content",
+        name: "Content Studio",
         placeholder: true,
-        tagline: "Systematic market research, backtests & strategy execution (coming soon)",
-        capabilities: BASE_CAPABILITIES,
+        tagline: "Editorial, scriptwriting & multi-channel publishing studio (coming soon)",
+        capabilities: CONTENT_CAPABILITIES,
     },
     StudioInfo {
         id: "automation",
         name: "Automation",
         placeholder: true,
         tagline: "Workflow triggers, schedules & background pipelines (coming soon)",
-        capabilities: BASE_CAPABILITIES,
+        capabilities: AUTOMATION_CAPABILITIES,
     },
 ];
 

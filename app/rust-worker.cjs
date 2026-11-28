@@ -1,11 +1,9 @@
 'use strict';
-
 const { parentPort, workerData } = require('worker_threads');
 const { spawn } = require('child_process');
 const { binPath, syncPort } = workerData || {};
 let child = null, buf = '', nextId = 1;
 const inflight = new Map();
-
 function deliver(entry, resp) {
   if (entry.sync) {
     if (syncPort) syncPort.postMessage({ clientId: entry.clientId, resp });
@@ -14,10 +12,8 @@ function deliver(entry, resp) {
   } else parentPort.postMessage({ type: 'reply', reqId: entry.clientId, resp });
 }
 function failAll(msg) { for (const [, e] of inflight) deliver(e, { ok: false, error: msg }); inflight.clear(); }
-
 function ensureChild() {
-  if (child && !child.killed && child.exitCode === null) return child;
-  buf = ''; child = spawn(binPath, ['serve'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  if (child && !child.killed && child.exitCode === null) return child; buf = ''; child = spawn(binPath, ['serve'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   try { parentPort.postMessage({ type: 'pid', pid: child.pid }); } catch {}
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk) => {
@@ -32,16 +28,20 @@ function ensureChild() {
   });
   child.on('error', (err) => { failAll(`Rust backend spawn error: ${err.message}`); child = null; });
   child.on('exit', (code, signal) => { failAll(`Rust backend exited unexpectedly (code=${code}, signal=${signal})`); child = null; });
-  child.stdin.on('error', () => {});
-  return child;
+  child.stdin.on('error', () => {}); return child;
 }
-
 parentPort.on('message', (msg) => {
   if (!msg || typeof msg !== 'object') return;
   if (msg.type === 'shutdown') {
-    if (child && !child.killed) { try { child.stdin.end(); } catch {} try { child.kill(); } catch {} }
-    child = null;
-    if (msg.sab) { const lock = new Int32Array(msg.sab); Atomics.store(lock, 0, 1); Atomics.notify(lock, 0, 1); }
+    const proc = child;
+    let timer;
+    const finish = () => {
+      clearTimeout(timer);
+      if (msg.sab) { const lock = new Int32Array(msg.sab); Atomics.store(lock, 0, 1); Atomics.notify(lock, 0, 1); }
+    };
+    if (!proc || proc.killed || proc.exitCode !== null) { finish(); return; }
+    proc.once('exit', finish); proc.once('error', finish); timer = setTimeout(() => { try { proc.kill(); } catch {} finish(); }, 1200);
+    try { proc.stdin.end(); } catch { finish(); }
     return;
   }
   if (msg.type === 'rpc') {

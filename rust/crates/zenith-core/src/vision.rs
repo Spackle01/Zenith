@@ -422,3 +422,319 @@ pub fn vision_prompt_constants() -> Value {
         "checkSys": "You check whether you can see a picture. Answer with the digits written in it and nothing else; if there is no picture, answer NONE.",
     })
 }
+
+/// Parse `data:<mime>;base64,<payload>` into `{ mediaType, data }`, or `Value::Null`.
+#[must_use]
+pub fn parse_data_url(url: &str) -> Value {
+    let Some(rest) = url.strip_prefix("data:") else {
+        return Value::Null;
+    };
+    let Some((mt, data)) = rest.split_once(";base64,") else {
+        return Value::Null;
+    };
+    if mt.is_empty() {
+        return Value::Null;
+    }
+    json!({ "mediaType": mt, "data": data })
+}
+
+/// Format the prompt snippet telling a blind model what a picture shows.
+#[must_use]
+pub fn described_text(names: &str, body: &str) -> String {
+    format!(
+        "Zenith looked at {names} for you. This is what it shows:\n{body}\nAnswer from it as what the picture shows."
+    )
+}
+
+/// Format the prompt snippet telling a blind model why a picture could not be viewed.
+#[must_use]
+pub fn undescribed_text(names: &str, why: &str) -> String {
+    format!(
+        "Zenith could not look at {names} ({why}). Do not guess what it shows and do not try other ways of reading it (OCR, scripts, pixel counting): tell the user that this picture could not be looked at, and why."
+    )
+}
+
+/// Compute a deterministic cache key for `(image_data, question)`.
+#[must_use]
+pub fn picture_key(data: &str, question: &str) -> String {
+    let head_end = data
+        .char_indices()
+        .nth(200)
+        .map_or(data.len(), |(idx, _)| idx);
+    let total_chars = data.chars().count();
+    let tail_start = if total_chars > 200 {
+        data.char_indices()
+            .nth(total_chars - 200)
+            .map_or(0, |(idx, _)| idx)
+    } else {
+        0
+    };
+    let mut hasher = 0xcbf2_9ce4_8422_2325_u64;
+    let feed = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    let len_str = data.len().to_string();
+    let head = &data.as_bytes()[..head_end];
+    let tail = &data.as_bytes()[tail_start..];
+    feed(&mut hasher, len_str.as_bytes());
+    feed(&mut hasher, b":");
+    feed(&mut hasher, head);
+    feed(&mut hasher, tail);
+    feed(&mut hasher, b"|");
+    feed(&mut hasher, question.as_bytes());
+    let mut hasher2 = 0x8422_2325_cbf2_9ce4_u64;
+    feed(&mut hasher2, question.as_bytes());
+    feed(&mut hasher2, b"|");
+    feed(&mut hasher2, len_str.as_bytes());
+    feed(&mut hasher2, tail);
+    feed(&mut hasher2, head);
+    format!("{hasher:016x}{hasher2:016x}")
+}
+
+/// Format multi-image description outcomes into a single string (or `None` if none succeeded).
+#[must_use]
+pub fn format_describe_results(got: &[Value]) -> Option<String> {
+    if got.is_empty()
+        || !got
+            .iter()
+            .any(|g| g.get("text").and_then(Value::as_str).is_some_and(|s| !s.is_empty()))
+    {
+        return None;
+    }
+    if got.len() == 1 {
+        return got[0]
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+    }
+    let parts: Vec<String> = got
+        .iter()
+        .map(|g| {
+            let name = g.get("name").and_then(Value::as_str).unwrap_or("picture");
+            if let Some(text) = g.get("text").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                format!("[{name}] {text}")
+            } else {
+                let why = g.get("why").and_then(Value::as_str).unwrap_or("failed");
+                format!("[{name}] NOT DESCRIBED: {why}. Do not guess what it shows.")
+            }
+        })
+        .collect();
+    Some(parts.join("\n\n"))
+}
+
+/// Stateful vision capability, per-caller image queue, and description cache.
+#[derive(Debug, Default)]
+pub struct VisionState {
+    learned: std::collections::BTreeMap<String, bool>,
+    declared: std::collections::BTreeMap<String, bool>,
+    queues: std::collections::BTreeMap<String, Vec<Value>>,
+    queue_order: std::collections::VecDeque<String>,
+    cache: std::collections::BTreeMap<String, String>,
+    cache_order: std::collections::VecDeque<String>,
+}
+
+impl VisionState {
+    fn model_key(model: &Value) -> String {
+        let p = model.get("provider").and_then(Value::as_str).unwrap_or("");
+        let id = model.get("id").and_then(Value::as_str).unwrap_or("");
+        format!("{p}/{id}")
+    }
+
+    pub fn declare_providers(&mut self, list: &[Value]) {
+        for p in list {
+            let pid = p.get("id").and_then(Value::as_str).unwrap_or("");
+            if let Some(models) = p.get("models").and_then(Value::as_array) {
+                for m in models {
+                    if let Some(v) = m.get("vision").and_then(Value::as_bool) {
+                        let mid = m.get("id").and_then(Value::as_str).unwrap_or("");
+                        self.declared.insert(format!("{pid}/{mid}"), v);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn learn(&mut self, model: Option<&Value>, sees: bool) {
+        if let Some(m) = model {
+            self.learned.insert(Self::model_key(m), sees);
+        }
+    }
+
+    #[must_use]
+    pub fn learned_for(&self, model: Option<&Value>) -> Option<bool> {
+        model.and_then(|m| self.learned.get(&Self::model_key(m)).copied())
+    }
+
+    #[must_use]
+    pub fn can_see_model(&self, model: Option<&Value>) -> &'static str {
+        let Some(m) = model else {
+            return "maybe";
+        };
+        let k = Self::model_key(m);
+        can_see(
+            Some(m),
+            self.learned.get(&k).copied(),
+            self.declared.get(&k).copied(),
+        )
+    }
+
+    #[must_use]
+    pub fn plan_describers_state(&self, models: &[Value], limited: &[String]) -> Value {
+        plan_describers(models, limited, &self.learned, &self.declared)
+    }
+
+    pub fn push_queue(&mut self, caller: &str, img: Value) {
+        if !self.queues.contains_key(caller) {
+            self.queue_order.push_back(caller.to_string());
+        }
+        let q = self.queues.entry(caller.to_string()).or_default();
+        q.push(img);
+        if q.len() > 8 {
+            let drain = q.len() - 8;
+            q.drain(0..drain);
+        }
+        while self.queues.len() > 64 {
+            if let Some(old) = self.queue_order.pop_front() {
+                self.queues.remove(&old);
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub fn take_queue(&mut self, caller: &str) -> Vec<Value> {
+        self.queue_order.retain(|k| k != caller);
+        self.queues.remove(caller).unwrap_or_default()
+    }
+
+    pub fn forget_queue(&mut self, caller: &str) {
+        self.queue_order.retain(|k| k != caller);
+        self.queues.remove(caller);
+    }
+
+    #[must_use]
+    pub fn cache_get(&self, key: &str) -> Option<String> {
+        self.cache.get(key).cloned()
+    }
+
+    pub fn cache_set(&mut self, key: String, text: String) {
+        if !self.cache.contains_key(&key) {
+            self.cache_order.push_back(key.clone());
+        }
+        self.cache.insert(key, text);
+        while self.cache.len() > 200 {
+            if let Some(old) = self.cache_order.pop_front() {
+                self.cache.remove(&old);
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+/// Find a nearest image file when a model misspells HTML entities or drops/changes the extension (`image-tools.cjs`).
+#[must_use]
+pub fn find_nearest_image(abs_str: &str) -> Value {
+    let abs = std::path::Path::new(abs_str);
+    let Some(dir) = abs.parent() else {
+        return Value::Null;
+    };
+    let base = abs
+        .file_name()
+        .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    let decoded = base
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">");
+    if decoded != base {
+        let cand = dir.join(&decoded);
+        if std::fs::metadata(&cand).is_ok_and(|m| m.is_file()) {
+            return json!({ "abs": cand.to_string_lossy().into_owned() });
+        }
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Value::Null;
+    };
+    let mut names: Vec<String> = rd
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    let stem = |n: &str| -> String {
+        match n.rfind('.') {
+            Some(i) if i > 0 => n[..i].to_ascii_lowercase(),
+            _ => n.to_ascii_lowercase(),
+        }
+    };
+    let dec_stem = stem(&decoded);
+    let same: Vec<&String> = names
+        .iter()
+        .filter(|n| !mime_for_name(n).is_empty() && stem(n) == dec_stem)
+        .collect();
+    if same.len() == 1 {
+        return json!({ "abs": dir.join(same[0]).to_string_lossy().into_owned() });
+    }
+    let dec_pre: String = decoded.chars().take(6).collect::<String>().to_ascii_lowercase();
+    let close: Vec<&str> = names
+        .iter()
+        .filter(|n| {
+            !mime_for_name(n).is_empty()
+                && n.chars()
+                    .take(6)
+                    .collect::<String>()
+                    .to_ascii_lowercase()
+                    == dec_pre
+        })
+        .take(3)
+        .map(String::as_str)
+        .collect();
+    if close.is_empty() {
+        Value::Null
+    } else {
+        json!({ "hint": format!(" Pictures there with a similar name: {}.", close.join(", ")) })
+    }
+}
+
+#[cfg(test)]
+mod vision_state_tests {
+    use super::*;
+
+    #[test]
+    fn vision_state_queues_and_cache_eviction() {
+        let mut st = VisionState::default();
+        for i in 0..10 {
+            st.push_queue("c1", json!({ "n": i }));
+        }
+        let got = st.take_queue("c1");
+        assert_eq!(got.len(), 8);
+        assert_eq!(got[0]["n"], 2);
+        assert_eq!(st.take_queue("c1").len(), 0);
+
+        st.declare_providers(&[json!({ "id": "openai", "models": [{ "id": "gpt-4o", "vision": true }] })]);
+        assert_eq!(st.can_see_model(Some(&json!({ "provider": "openai", "id": "gpt-4o" }))), "yes");
+        st.learn(Some(&json!({ "provider": "openai", "id": "gpt-4o" })), false);
+        assert_eq!(st.can_see_model(Some(&json!({ "provider": "openai", "id": "gpt-4o" }))), "no");
+    }
+
+    #[test]
+    fn parse_data_url_and_format_results() {
+        let parsed = parse_data_url("data:image/png;base64,AAAA");
+        assert_eq!(parsed["mediaType"], "image/png");
+        assert_eq!(parsed["data"], "AAAA");
+        assert!(parse_data_url("https://example.com").is_null());
+        assert_eq!(
+            format_describe_results(&[json!({ "name": "a.png", "text": "hello" })]),
+            Some("hello".to_string())
+        );
+        assert_eq!(
+            format_describe_results(&[json!({ "name": "a.png", "why": "no model" })]),
+            None
+        );
+    }
+}

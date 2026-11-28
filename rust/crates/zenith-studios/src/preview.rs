@@ -27,12 +27,13 @@ pub struct PreviewFileEntry {
     pub mtime: u64,
 }
 
-/// Complete scan of workspace HTML, PDF, and design token files.
+/// Complete scan of workspace HTML, PDF, video, and design token files.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspacePreviews {
     pub html_files: Vec<PreviewFileEntry>,
     pub pdf_files: Vec<PreviewFileEntry>,
+    pub video_files: Vec<PreviewFileEntry>,
     pub design_files: Vec<PreviewFileEntry>,
 }
 
@@ -53,11 +54,12 @@ pub struct InspectResult {
     pub tweaks: Option<Value>,
 }
 
-/// Scan workspace up to depth 4 for previewable HTML, PDF, and design files.
+/// Scan workspace up to depth 4 for previewable HTML, PDF, video, and design files.
 pub fn scan_workspace_previews(root: Option<&Path>) -> WorkspacePreviews {
     let mut out = WorkspacePreviews {
         html_files: Vec::new(),
         pdf_files: Vec::new(),
+        video_files: Vec::new(),
         design_files: Vec::new(),
     };
     let Some(base) = root else {
@@ -66,6 +68,7 @@ pub fn scan_workspace_previews(root: Option<&Path>) -> WorkspacePreviews {
     walk_previews(base, base, 0, &mut out);
     out.html_files.sort_by_key(|a| std::cmp::Reverse(a.mtime));
     out.pdf_files.sort_by_key(|a| std::cmp::Reverse(a.mtime));
+    out.video_files.sort_by_key(|a| std::cmp::Reverse(a.mtime));
     out.design_files.sort_by(|a, b| a.path.cmp(&b.path));
     out
 }
@@ -122,7 +125,10 @@ fn walk_previews(base: &Path, dir: &Path, depth: usize, out: &mut WorkspacePrevi
             out.html_files.push(entry);
         } else if ext == "pdf" {
             out.pdf_files.push(entry);
+        } else if matches!(ext.as_str(), "mp4" | "webm" | "mov" | "gif") {
+            out.video_files.push(entry);
         } else if low == "design.md"
+            || low == "motion.md"
             || low == "variables.css"
             || low == "tokens.css"
             || low == "tokens.json"
@@ -205,6 +211,18 @@ pub fn is_looking_design_tool(name: &str, args: &Value) -> bool {
             Some("list" | "inspect")
         );
     }
+    if name == "design_remotion" {
+        return matches!(
+            args.get("action").and_then(Value::as_str),
+            Some("status" | "compositions" | "validate")
+        );
+    }
+    if name == "design_font" {
+        return matches!(
+            args.get("action").and_then(Value::as_str),
+            Some("inspect" | "list")
+        );
+    }
     false
 }
 
@@ -277,6 +295,36 @@ pub fn describe_design_tool(name: &str, args: &Value) -> Option<String> {
             "tweak" => format!("Tweaked controls in {}", rel_s(path_arg)),
             _ => "Scanned preview board artifacts".to_string(),
         }),
+        "design_remotion" => {
+            let comp = args
+                .get("compositionId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let pdir = args
+                .get("projectDir")
+                .and_then(Value::as_str)
+                .unwrap_or("video");
+            Some(match act {
+                "status" => format!("Checked Remotion project in {}", rel_s(pdir)),
+                "init" => format!("Scaffolded Remotion project in {}", rel_s(pdir)),
+                "compositions" => "Listed Remotion compositions".to_string(),
+                "validate" => format!("Audited Remotion project in {}", rel_s(pdir)),
+                "studio" => "Launched Remotion Studio preview".to_string(),
+                "still" => format!("Rendered Remotion still {}", cut_s(comp, 32)),
+                "frames" => format!("Rendered Remotion QA frames {}", cut_s(comp, 32)),
+                "render" => format!("Rendered Remotion video {}", cut_s(comp, 32)),
+                "install" => format!("Installed Remotion dependencies in {}", rel_s(pdir)),
+                _ => "Ran Remotion workflow".to_string(),
+            })
+        }
+        "design_font" => Some(match act {
+            "list" => "Listed custom fonts".to_string(),
+            "inspect" => format!("Inspected font {}", rel_s(path_arg)),
+            _ => format!(
+                "Forged custom font {}",
+                cut_s(args.get("name").and_then(Value::as_str).unwrap_or("Custom"), 36)
+            ),
+        }),
         _ => None,
     }
 }
@@ -303,10 +351,27 @@ fn design_validate_tool(args: &Value, root: Option<&Path>) -> Value {
     let Some((abs, rel)) = safe_inside(root, args["path"].as_str().unwrap_or("")) else {
         return json!({ "result": { "error": "Provide a workspace-relative path (and open a workspace folder first)." } });
     };
+    let kind = args["kind"].as_str().unwrap_or("auto");
+    let is_remotion_ext = Path::new(&rel)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "tsx" | "ts" | "jsx"));
+    if kind == "remotion" || (kind == "auto" && (abs.is_dir() || is_remotion_ext)) {
+        let res = if abs.is_dir() {
+            root.map_or_else(
+                || json!({ "error": "Open a workspace folder first." }),
+                |r| serde_json::to_value(crate::remotion::audit_remotion_project(r, Some(&rel))).unwrap_or_else(|_| json!({})),
+            )
+        } else if let Ok(content) = fs::read_to_string(&abs) {
+            serde_json::to_value(crate::remotion::audit_remotion_source(&content, &rel)).unwrap_or_else(|_| json!({}))
+        } else {
+            json!({ "error": format!("Could not read \"{rel}\".") })
+        };
+        return json!({ "result": res });
+    }
     let Ok(content) = fs::read_to_string(&abs) else {
         return json!({ "result": { "error": format!("Could not read \"{rel}\".") } });
     };
-    let kind = args["kind"].as_str().unwrap_or("auto");
     let is_md = kind == "design-md"
         || (!matches!(kind, "html" | "slides" | "animation" | "document")
             && Path::new(&rel).extension().is_some_and(|e| e.eq_ignore_ascii_case("md")));
@@ -319,15 +384,47 @@ fn design_validate_tool(args: &Value, root: Option<&Path>) -> Value {
 }
 
 fn design_scaffold_tool(args: &Value, root: Option<&Path>) -> Value {
+    let tpl = args["template"].as_str().unwrap_or("").to_ascii_lowercase();
+    if tpl == "remotion" {
+        let Some(base) = root else {
+            return json!({ "result": { "error": "Open a workspace folder first." } });
+        };
+        let mut opts: crate::remotion::RemotionInitOptions =
+            serde_json::from_value(args.clone()).unwrap_or_default();
+        if opts.project_dir.as_deref().is_none_or(|s| s.trim().is_empty())
+            && let Some(p) = args["path"].as_str().map(str::trim).filter(|s| !s.is_empty())
+        {
+            opts.project_dir = Some(p.to_string());
+        }
+        return match crate::remotion::scaffold_remotion_project(base, &opts) {
+            Ok(rep) => json!({
+                "result": {
+                    "ok": true,
+                    "template": "remotion",
+                    "projectDir": rep.project_dir,
+                    "compositionId": rep.composition_id,
+                    "width": rep.width,
+                    "height": rep.height,
+                    "fps": rep.fps,
+                    "durationInFrames": rep.duration_in_frames,
+                    "writtenFiles": rep.written_files,
+                    "skippedFiles": rep.skipped_files,
+                    "note": "Scaffolded Remotion 4 TypeScript project synced to active DESIGN.md. Run `design_remotion { action: \"install\" }` or `npm install` in the project folder, then `design_remotion { action: \"frames\" }` or `render`.",
+                },
+                "preview": { "type": "open", "path": format!("{}/Motion.md", rep.project_dir), "mode": "spec" },
+            }),
+            Err(e) => json!({ "result": { "error": e } }),
+        };
+    }
     let Some((abs, rel)) = safe_inside(root, args["path"].as_str().unwrap_or("")) else {
         return json!({ "result": { "error": "Provide a valid workspace-relative path (with a project folder open)." } });
     };
-    let tpl = args["template"].as_str().unwrap_or("").to_ascii_lowercase();
     let opts: crate::scaffolds::ScaffoldOptions = serde_json::from_value(args.clone()).unwrap_or_default();
     let html = match tpl.as_str() {
         "slides" => crate::scaffolds::build_slides_scaffold(&opts, root),
         "animation" => crate::scaffolds::build_animation_scaffold(&opts, root),
         "website" => crate::scaffolds::build_website_scaffold(&opts, root),
+        "3d" => crate::scaffolds::build_3d_scaffold(&opts, root),
         "document" => crate::scaffolds::build_document_scaffold(&opts),
         _ => return json!({ "result": { "error": format!("Unknown scaffold template: {tpl}") } }),
     };
@@ -452,6 +549,7 @@ pub fn call_design_tool(name: &str, args: &Value, root: Option<&Path>, lib_dir: 
         "design_scaffold" => design_scaffold_tool(args, root),
         "design_component" => design_component_tool(args, root, lib_dir),
         "design_preview" => design_preview_tool(args, root, lib_dir),
+        "design_font" => crate::font_foundry::call_design_font(args, root),
         _ => json!({ "result": { "error": format!("Unknown design studio tool: {name}") } }),
     }
 }

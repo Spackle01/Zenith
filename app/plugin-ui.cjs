@@ -1,9 +1,5 @@
 'use strict';
-
-const WORLD = 1004;
-const attached = new WeakMap();
-const pending = new WeakMap();
-
+const WORLD = 1004, attached = new WeakMap(), pending = new WeakMap();
 function update(contents, contributions, onError = () => {}) {
   const previous = pending.get(contents) || Promise.resolve();
   const next = previous.catch(() => {}).then(async () => {
@@ -19,8 +15,7 @@ function update(contents, contributions, onError = () => {}) {
       const entry = { id: plugin.id, styles: [] };
       attached.get(contents).push(entry);
       try {
-        for (const css of plugin.styles) entry.styles.push(await contents.insertCSS(css));
-        if (!plugin.script) continue;
+        for (const css of plugin.styles) entry.styles.push(await contents.insertCSS(css)); if (!plugin.script) continue;
         const code = `(async () => {
           const id = ${JSON.stringify(plugin.id)};
           const cleanups = [];
@@ -50,15 +45,8 @@ function update(contents, contributions, onError = () => {}) {
         })()`;
         const result = await contents.executeJavaScriptInIsolatedWorld(WORLD, [{ code }]);
         if (result && result.error) throw new Error(result.error);
-      } catch (error) {
-        for (const key of entry.styles) await contents.removeInsertedCSS(key).catch(() => {});
-        entry.styles = [];
-        onError(plugin.id, error.message || String(error));
-      }
+      } catch (error) { for (const key of entry.styles) await contents.removeInsertedCSS(key).catch(() => {}); entry.styles = []; onError(plugin.id, error.message || String(error)); }
     }
-  });
-  pending.set(contents, next);
-  return next;
+  }); pending.set(contents, next); return next;
 }
-
 module.exports = { update };

@@ -598,6 +598,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
  "uuid",
  "zenith-core",
 ]
@@ -643,6 +644,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
  "zenith-codex",
  "zenith-core",
 ]

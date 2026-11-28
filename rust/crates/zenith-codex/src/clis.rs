@@ -1,5 +1,7 @@
 //! CLI detection, path tables, login output parsers, and model list parsers matching `app/clis.cjs`.
 
+pub mod probe;
+
 use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -74,30 +76,6 @@ pub fn parse_version(text: &str) -> Option<String> {
         .captures(text)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().to_string())
-}
-
-pub fn parse_which_output(stdout: &str, is_windows: bool) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for line in stdout.lines() {
-        let p = line.trim();
-        if p.is_empty() {
-            continue;
-        }
-        if is_windows {
-            let ok = std::path::Path::new(p)
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("cmd"));
-            if !ok {
-                continue;
-            }
-        }
-        let key = p.to_ascii_lowercase();
-        if seen.insert(key) {
-            out.push(p.to_string());
-        }
-    }
-    out
 }
 
 pub fn parse_logged_in(id: &str, code: i32, stdout: &str) -> bool {
@@ -192,38 +170,10 @@ pub fn build_cli_list(
         .collect()
 }
 
-/// Prepare OS-safe command + args for invoking a CLI binary (`.cmd`/`.bat` shims via `cmd.exe` on Windows).
-#[must_use]
-pub fn build_spawn_cmd(bin: &str, args: &[String], is_windows: bool, comspec: &str) -> Value {
-    let is_batch = bin.len() >= 4
-        && (bin.eq_ignore_ascii_case(&format!("{}.cmd", &bin[..bin.len() - 4]))
-            || bin.eq_ignore_ascii_case(&format!("{}.bat", &bin[..bin.len() - 4])));
-    if is_windows && is_batch {
-        let mut quoted = Vec::with_capacity(args.len() + 1);
-        quoted.push(format!("\"{bin}\""));
-        for a in args {
-            quoted.push(a.clone());
-        }
-        let line = format!("\"{}\"", quoted.join(" "));
-        let shell = if comspec.is_empty() { "cmd.exe" } else { comspec };
-        json!({
-            "cmd": shell,
-            "argv": ["/d", "/s", "/c", line],
-            "verbatim": true,
-        })
-    } else {
-        json!({
-            "cmd": bin,
-            "argv": args,
-            "verbatim": false,
-        })
-    }
-}
-
 /// Filter and deduplicate CLI path candidates case-insensitively while excluding temporary directories.
 #[must_use]
 pub fn filter_candidates(known: &[String], on_path: &[String], tmp_dir: &str) -> Vec<String> {
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     let tmp_low = Path::new(tmp_dir).to_string_lossy().to_ascii_lowercase();
     let mut out = Vec::new();
     for cand in known.iter().chain(on_path.iter()) {

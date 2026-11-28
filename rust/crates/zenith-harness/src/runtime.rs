@@ -22,17 +22,32 @@ pub fn environment_text(
     root: Option<&str>,
     see_prompt: &str,
 ) -> String {
+    environment_text_with_scratch(platform, release, date, root, see_prompt, false)
+}
+
+/// Build the environment lines, distinguishing a temporary per-chat scratch workspace from an open project.
+pub fn environment_text_with_scratch(
+    platform: &str,
+    release: &str,
+    date: &str,
+    root: Option<&str>,
+    see_prompt: &str,
+    scratch: bool,
+) -> String {
     let shell_name = if platform == "win32" { "PowerShell" } else { "bash" };
     let os_name = match platform {
         "win32" => "Windows",
         "darwin" => "macOS",
         _ => "Linux",
     };
-    let workspace_line = match root.filter(|s| !s.is_empty()) {
-        Some(r) => format!(
+    let workspace_line = match (root.filter(|s| !s.is_empty()), scratch) {
+        (Some(r), true) => format!(
+            "No project folder is open; you have a temporary chat workspace at {r} for standalone tasks (PDFs, Word, PowerPoint, Excel, scripts, charts, etc.). Every file tool and shell command works inside it with relative paths \u{2014} create deliverables there and hand them to the user with the present tool so they can open or download them directly from chat. If the task genuinely needs a real project folder (e.g., editing an existing codebase or building a multi-file project the user wants saved as a project), call request_workspace so the user can create or choose one right in chat."
+        ),
+        (Some(r), false) => format!(
             "Workspace: {r} \u{2014} every file tool and shell command works inside it; use relative paths."
         ),
-        None => "No workspace folder is open, so relative workspace paths and project shell work need a folder (ask the user to choose one with New Folder if needed); read and view_image still work on attached files and explicit absolute paths.".to_string(),
+        (None, _) => "No workspace folder is open, so relative workspace paths and project shell work need a folder (ask the user to choose one with New Folder if needed); read and view_image still work on attached files and explicit absolute paths.".to_string(),
     };
     let os_part = if release.is_empty() {
         os_name.to_string()
@@ -323,17 +338,20 @@ pub fn eval_goal_update(agent: &str, args: &Value) -> Value {
     json!({ "status": status, "summary": summary, "reply": reply })
 }
 
-/// Return `[SKILL_GET, SKILL_SAVE]` tool schemas (`app/harness/skill-tools.cjs`).
+/// Return `[GET_SKILL, SKILL_SAVE]` tool schemas (`app/harness/skill-tools.cjs`).
 #[must_use]
 pub fn skill_tool_defs() -> Value {
     let get = json!({
-        "name": "skill_get",
-        "description": "Find a skill by words (query), list all (no arguments) or read one by id. Search before you start something that has a method; check before creating to avoid duplicates; read skill-creator first.",
+        "name": "get_skill",
+        "description": "Smart-search Zenith's skill library by natural-language task/domain/symptom (`query`), filter by `tags`, read a specific skill in full (`id`), or list all skills (no arguments). Proactively call this BEFORE starting domain, workflow, debugging, planning, design, memory, usage, or verification tasks instead of guessing or re-deriving procedures from scratch.",
         "parameters": {
             "type": "object",
             "properties": {
-                "id": { "type": "string", "description": "Skill id to read in full." },
-                "query": { "type": "string", "description": "Words for what you need, e.g. \"slide layout contrast\"; returns the best matches." }
+                "query": { "type": "string", "description": "Natural-language task, domain, symptom, or keywords (e.g. \"debug flaky test\", \"faux product ui demo\", \"context budget\", \"token cost tracking\"). Ranked across names, descriptions, tags, triggers, and content with typo/synonym matching." },
+                "id": { "type": "string", "description": "Exact skill id to read in full (e.g. \"systematic-debugging\")." },
+                "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional tag filter(s), e.g. [\"debugging\", \"testing\"]." },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 15, "description": "Maximum ranked matches to return (default 6)." },
+                "full": { "type": "boolean", "description": "When searching by query, include the top matching skill's full body inline (auto-enabled on exact/unambiguous matches)." }
             },
             "required": [],
             "additionalProperties": false
@@ -341,14 +359,16 @@ pub fn skill_tool_defs() -> Value {
     });
     let save = json!({
         "name": "skill_save",
-        "description": "Save a custom skill for all agents (only when user asks; see skill-creator). Keep body short since every using agent loads it. Needs replace: true to overwrite.",
+        "description": "Save a custom skill for all agents (only when user asks or in Skillcreator; see skill-creator). Keep body short since every using agent loads it. Needs replace: true to overwrite.",
         "parameters": {
             "type": "object",
             "properties": {
                 "id": { "type": "string", "description": "Lowercase kebab-case (<=40 chars), e.g. \"release-notes\"." },
                 "title": { "type": "string", "description": "Short title (<=60 chars)." },
-                "use": { "type": "string", "description": "One sentence (<=220 chars): trigger and scope (used to select skills)." },
-                "body": { "type": "string", "description": "Short imperative rules, numbers, checks, traps (15-40 lines, <4000 chars; max 8000)." },
+                "use": { "type": "string", "description": "One sentence (<=220 chars) opening with \"Use when...\": trigger and scope (used to select skills)." },
+                "body": { "type": "string", "description": "Short imperative rules, numbers, checks, traps (15-45 lines, <4000 chars; max 8000)." },
+                "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional domain tags for smart search." },
+                "triggers": { "type": "array", "items": { "type": "string" }, "description": "Optional realistic trigger phrases for smart search." },
                 "sources": { "type": "string", "description": "Optional origin/licence." },
                 "replace": { "type": "boolean", "description": "true to overwrite existing id (read first)." }
             },
@@ -371,7 +391,7 @@ pub fn format_skill_save(r: &Value) -> Value {
     }
     let _ = write!(
         note,
-        "It is in the library now: the lead sees it in its skill list, a manager gets it with skills: [\"{id}\"], any agent reads it with skill_get."
+        "It is in the library now: the lead sees it in its skill list, a manager gets it with skills: [\"{id}\"], any agent reads it with get_skill."
     );
     if chars > 4000 {
         note.push_str(" It is long: every agent that uses it pays for every line, so cut what would be done anyway.");

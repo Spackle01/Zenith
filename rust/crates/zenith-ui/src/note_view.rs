@@ -7,6 +7,8 @@ use std::fmt::Write as _;
 
 use crate::md::inline::esc_html;
 
+mod history;
+
 const KEYWORDS: &[&str] = &[
     "if",
     "else",
@@ -1524,11 +1526,8 @@ pub fn dispatch(op: &str, p: &Value) -> Result<Value, String> {
             Ok(note_props_and_links_html(note, notes, closed))
         }
         "ui.note.tree_html" => Ok(note_tree_html(p)),
-        "ui.note.parse" => {
-            let text = p.get("text").and_then(Value::as_str).unwrap_or("");
-            let at = p.get("at").and_then(Value::as_i64).unwrap_or(-1);
-            Ok(parse_blocks_at(text, at))
-        }
+        "ui.note.parse" => Ok(history::parse_note(p)),
+        "ui.note.history_move" => history::move_cursor(p),
         "ui.note.same_shape" => {
             let old = p.get("old").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
             let oa = p.get("oa").and_then(Value::as_i64).unwrap_or(-1);

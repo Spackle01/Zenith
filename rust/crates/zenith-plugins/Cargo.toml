@@ -13,5 +13,6 @@ regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 zenith-core = { path = "../zenith-core" }
 zenith-codex = { path = "../zenith-codex" }

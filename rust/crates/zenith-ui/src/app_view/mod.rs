@@ -1,6 +1,7 @@
 //! Main renderer `app.js` WASM RPC entry points (`ui.app.*`).
 
 pub mod commands;
+pub mod state;
 pub mod swarm_canvas;
 pub mod ui_html;
 
@@ -10,6 +11,9 @@ use serde_json::{Value, json};
 pub fn dispatch(op: &str, p: &Value) -> Result<Value, String> {
     if op.starts_with("ui.app.swarm.") || op == "ui.app.sparks" {
         return swarm_canvas::dispatch(op, p);
+    }
+    if op.starts_with("ui.app.state.") {
+        return state::dispatch(op, p);
     }
     match op {
         "ui.app.shell" => Ok(ui_html::shell_bundle()),
@@ -26,6 +30,7 @@ pub fn dispatch(op: &str, p: &Value) -> Result<Value, String> {
         "ui.app.stats" => Ok(ui_html::stats_html(p)),
         "ui.app.git_menu" => Ok(ui_html::git_menu_html(p)),
         "ui.app.history_tree" => Ok(ui_html::history_tree_html(p)),
+        "ui.app.chats_sidebar" => Ok(ui_html::chats_sidebar_html(p)),
         "ui.app.studios_veils" => Ok(ui_html::studios_veils()),
         "ui.app.bar_path" => Ok(ui_html::bar_path_parts(p)),
         "ui.app.update_btn" => Ok(ui_html::update_btn_spec(p)),
@@ -35,6 +40,7 @@ pub fn dispatch(op: &str, p: &Value) -> Result<Value, String> {
             p.get("items").and_then(Value::as_array).map_or(&[][..], Vec::as_slice),
         ))),
         "ui.app.questions_html" => Ok(ui_html::questions_html(p)),
+        "ui.app.workspace_prompt_html" => Ok(ui_html::workspace_prompt_html(p)),
         "ui.app.schedule_card_html" => Ok(ui_html::schedule_card_html(
             p.get("tasks").and_then(Value::as_array).map_or(&[][..], Vec::as_slice),
         )),

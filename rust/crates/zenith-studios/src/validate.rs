@@ -359,7 +359,13 @@ pub fn validate_html_artifact(html: &str, requested_kind: &str) -> HtmlValidatio
         }
         if low.contains("math.random(") {
             warnings.push(
-                "Avoid `Math.random()` inside animation scripts; keep OpenMotion timelines seek-deterministic."
+                "Avoid `Math.random()` inside animation scripts; use deterministic `window.Motion.random(seed)` so timelines stay seek-deterministic."
+                    .to_string(),
+            );
+        }
+        if low.contains("date.now(") {
+            warnings.push(
+                "Avoid `Date.now()` inside animation render loops; compute every visual change purely from frame/time."
                     .to_string(),
             );
         }

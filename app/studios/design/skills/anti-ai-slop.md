@@ -19,6 +19,7 @@ Apply these concrete, checkable rules to every Design System (`DESIGN.md`, `vari
 - **Accent overdose**: Neutrals cover 70–90% of pixels; cap visible `var(--accent)` highlights to **at most 2 per viewport** (e.g. one active badge + one primary CTA).
 - **Token bypass**: Never scatter >10 raw hex values outside `:root`. Every surface, border, and ink reads CSS variables (`--bg`, `--surface`, `--fg`, `--muted`, `--border`, `--accent`).
 - **Standard SaaS boilerplate skeleton**: Break the predictable `Centered Hero -> 3 Equal Feature Cards -> Pricing -> FAQ -> Footer` cadence with domain-specific anatomy, asymmetrical grids, interactive demos, or varied section rhythm.
+- **Recycled house clichés**: NEVER repeat the same decorative gimmick across different designs — no generic oscillating multi-strand SVG sine waves, no unrequested corner viewfinder brackets (`┌ ┐ └ ┘`), no default blueprint/graph-paper grids, and no copy-pasted `← 01 / 02 →` pagers unless the user explicitly asks for them. Every design system must invent its own distinct visual language.
 - **External stock URLs**: Avoid fragile external `unsplash.com`, `placehold.co`, or `picsum.photos` URLs unless supplied by the user.
 
 ## Polish Tells & Adding Soul (P2 — 80% Proven + 20% Distinctive)

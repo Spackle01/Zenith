@@ -612,3 +612,85 @@ pub fn roster_text(
         suffix
     )
 }
+
+/// Filter `api` and `subs` provider lists to only models not in `off`.
+#[must_use]
+pub fn filter_enabled(api: &[Value], subs: &[Value], off: &[String]) -> Value {
+    let off_set: BTreeSet<&str> = off.iter().map(String::as_str).collect();
+    let keep = |list: &[Value]| -> Vec<Value> {
+        list.iter()
+            .filter_map(|p| {
+                let pid = p.get("id").and_then(Value::as_str).unwrap_or("");
+                let models: Vec<Value> = p
+                    .get("models")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter(|m| {
+                                let mid = m.get("id").and_then(Value::as_str).unwrap_or("");
+                                !off_set.contains(format!("{pid}/{mid}").as_str())
+                            })
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if models.is_empty() {
+                    return None;
+                }
+                let mut obj = p.as_object()?.clone();
+                obj.insert("models".to_string(), Value::Array(models));
+                Some(Value::Object(obj))
+            })
+            .collect()
+    };
+    json!({ "api": keep(api), "subs": keep(subs) })
+}
+
+/// Look up declared effort levels for `(provider, model_id)` across `api` and `subs`.
+#[must_use]
+pub fn find_efforts(api: &[Value], subs: &[Value], provider: &str, model_id: &str) -> Value {
+    for list in [api, subs] {
+        if let Some(p) = list
+            .iter()
+            .find(|x| x.get("id").and_then(Value::as_str) == Some(provider))
+        {
+            if let Some(m) = p
+                .get("models")
+                .and_then(Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|m| m.get("id").and_then(Value::as_str) == Some(model_id))
+                })
+                && let Some(eff) = m.get("efforts").and_then(Value::as_array)
+                && !eff.is_empty()
+            {
+                return Value::Array(eff.clone());
+            }
+            return Value::Null;
+        }
+    }
+    Value::Null
+}
+
+#[cfg(test)]
+mod catalog_extra_tests {
+    use super::*;
+
+    #[test]
+    fn filter_enabled_and_find_efforts() {
+        let api = vec![json!({
+            "id": "openai",
+            "models": [
+                { "id": "gpt-5", "efforts": ["low", "high"] },
+                { "id": "gpt-4o-mini" }
+            ]
+        })];
+        let filtered = filter_enabled(&api, &[], &["openai/gpt-4o-mini".to_string()]);
+        assert_eq!(filtered["api"][0]["models"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            find_efforts(&api, &[], "openai", "gpt-5"),
+            json!(["low", "high"])
+        );
+        assert!(find_efforts(&api, &[], "openai", "gpt-4o-mini").is_null());
+    }
+}

@@ -393,6 +393,14 @@ pub fn parse_models_response(body: &Value) -> Vec<Value> {
         if m.is_null() || m == Value::Bool(false) {
             continue;
         }
+        if let Some(mtype) = m.get("type").and_then(Value::as_str)
+            && matches!(
+                mtype.to_ascii_lowercase().as_str(),
+                "decision" | "embedding" | "audio" | "image"
+            )
+        {
+            continue;
+        }
         if let Some(methods) = m
             .get("supportedGenerationMethods")
             .and_then(Value::as_array)
@@ -442,9 +450,55 @@ pub fn parse_models_response(body: &Value) -> Vec<Value> {
 
 /// Resolve endpoint descriptor for `id` (`"chat"` or `"decision"` kind).
 pub fn target_meta(id: &str, kind: &str) -> Option<Value> {
-    let p = find_provider(id)?;
+    let mut p = find_provider(id)?;
     if p.get("kind").and_then(Value::as_str) != Some(kind) {
         return None;
     }
+    let url = match kind {
+        "decision" => p.get("decisionUrl").and_then(Value::as_str),
+        _ => p.get("chatUrl").and_then(Value::as_str),
+    }
+    .map(str::to_string);
+    if let (Some(u), Some(obj)) = (url, p.as_object_mut()) {
+        obj.insert("url".to_string(), json!(u));
+    }
     Some(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_meta_sets_url_for_chat_and_decision() {
+        let oc = target_meta("opencode-go", "chat").expect("opencode-go chat target");
+        assert_eq!(
+            oc.get("url").and_then(Value::as_str),
+            Some("https://opencode.ai/zen/go/v1/chat/completions")
+        );
+        assert_eq!(
+            oc.get("chatUrl").and_then(Value::as_str),
+            Some("https://opencode.ai/zen/go/v1/chat/completions")
+        );
+
+        let ts = target_meta("typesafe", "decision").expect("typesafe decision target");
+        assert_eq!(
+            ts.get("url").and_then(Value::as_str),
+            Some("https://api.typesafe.ai/v1/systemone")
+        );
+    }
+
+    #[test]
+    fn parse_models_skips_decision_type() {
+        let body = json!({
+            "data": [
+                { "id": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash", "type": "chat" },
+                { "id": "jev-1.14", "name": "Jev 1.14", "type": "decision" },
+                { "id": "gpt-6-luna-decision", "type": "decision" }
+            ]
+        });
+        let parsed = parse_models_response(&body);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0]["id"], "deepseek-v4.1-flash");
+    }
 }

@@ -1519,3 +1519,110 @@ pub fn scan_builtin_ids(dir: &Path, with_frontmatter: bool, extra: &[String]) ->
     }
     ids.into_iter().collect()
 }
+
+/// Detect whether `abs` is an ES module (`"module"`) or `CommonJS` (`"commonjs"`) by walking up to 8 `package.json` ancestors.
+#[must_use]
+pub fn module_type_for(abs: &Path) -> &'static str {
+    if abs.extension().is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("mjs") || ext.eq_ignore_ascii_case("mts")
+    }) {
+        return "module";
+    }
+    let mut cur = abs.parent();
+    for _ in 0..8 {
+        let Some(dir) = cur else { break };
+        let pkg_path = dir.join("package.json");
+        if let Ok(raw) = fs::read_to_string(&pkg_path)
+            && let Ok(v) = serde_json::from_str::<Value>(&raw)
+        {
+            return if v.get("type").and_then(Value::as_str) == Some("module") {
+                "module"
+            } else {
+                "commonjs"
+            };
+        }
+        let next = dir.parent();
+        if next == Some(dir) {
+            break;
+        }
+        cur = next;
+    }
+    "commonjs"
+}
+
+/// Format AJV validation errors into a concise single-line message.
+#[must_use]
+pub fn format_ajv_errors(tool_name: &str, errors: &[Value]) -> String {
+    let joined: Vec<String> = errors
+        .iter()
+        .map(|e| {
+            let path = e
+                .get("instancePath")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("/");
+            let msg = e.get("message").and_then(Value::as_str).unwrap_or("invalid");
+            format!("{path} {msg}")
+        })
+        .collect();
+    format!("Invalid arguments for {tool_name}: {}", joined.join("; "))
+}
+
+/// Validate `inject` requirements against allowed services, returning an error message if any unsupported service is required.
+pub fn check_inject_services(
+    label: &str,
+    inject: &Value,
+    ok: &BTreeSet<String>,
+) -> Result<(), String> {
+    let req = required_inject(inject, ok)?;
+    for name in req {
+        if !ok.contains(&name) {
+            return Err(format!(
+                "Plugin \"{label}\" requires DeepSeek Harness service \"{name}\", not supported by Zenith."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Read `package.json` from `dir`, returning `Ok(None)` if missing or `Err` on invalid JSON.
+pub fn read_package_json(dir: &Path) -> Result<Option<Value>, String> {
+    let file = dir.join("package.json");
+    let Ok(raw) = fs::read_to_string(&file) else {
+        return Ok(None);
+    };
+    serde_json::from_str(&raw)
+        .map(Some)
+        .map_err(|e| format!("Plugin package.json is not valid JSON: {e}"))
+}
+
+#[cfg(test)]
+mod runtime_extra_tests {
+    use super::*;
+
+    #[test]
+    fn module_type_and_ajv_errors() {
+        assert_eq!(module_type_for(Path::new("foo/bar.mjs")), "module");
+        assert_eq!(module_type_for(Path::new("foo/bar.mts")), "module");
+        assert_eq!(module_type_for(Path::new("foo/bar.cjs")), "commonjs");
+        let msg = format_ajv_errors(
+            "my_tool",
+            &[
+                json!({ "instancePath": "/x", "message": "must be string" }),
+                json!({ "instancePath": "", "message": "must have required property 'y'" }),
+            ],
+        );
+        assert_eq!(
+            msg,
+            "Invalid arguments for my_tool: /x must be string; / must have required property 'y'"
+        );
+    }
+
+    #[test]
+    fn check_inject_rejects_unknown_service() {
+        let ok: BTreeSet<String> = ["tools", "ui"].into_iter().map(str::to_string).collect();
+        assert!(check_inject_services("demo", &json!(["tools"]), &ok).is_ok());
+        let err = check_inject_services("demo", &json!(["database"]), &ok).unwrap_err();
+        assert!(err.contains("database"));
+    }
+}

@@ -1,8 +1,6 @@
 (function (root, factory) {
-  var W = (typeof root !== 'undefined' && root.ZWASM) || (typeof require === 'function' ? require('./dom.js') : null);
-  var api = factory(W);
-  if (typeof module === 'object' && module.exports) module.exports = api;
-  else root.ZSECRETS = api;
+  var W = (typeof root !== 'undefined' && root.ZWASM) || (typeof require === 'function' ? require('./dom.js') : null); var api = factory(W);
+  if (typeof module === 'object' && module.exports) module.exports = api; else root.ZSECRETS = api;
 })(typeof window !== 'undefined' ? window : globalThis, function (W) {
   'use strict';
   return {

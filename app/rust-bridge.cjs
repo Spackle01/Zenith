@@ -1,16 +1,11 @@
 'use strict';
-
-const fs = require('fs');
-const path = require('path');
+const fs = require('fs'), path = require('path');
 const { execFileSync } = require('child_process');
 const { Worker, MessageChannel, receiveMessageOnPort, isMainThread } = require('worker_threads');
-
-const DEFAULT_SYNC_TIMEOUT_MS = 30_000;
-const EXE = process.platform === 'win32' ? 'zenith-backend.exe' : 'zenith-backend';
+const DEFAULT_SYNC_TIMEOUT_MS = 30_000, EXE = process.platform === 'win32' ? 'zenith-backend.exe' : 'zenith-backend';
 const asarUnpacked = (p) => String(p).replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
 let worker = null, syncLocalPort = null, asyncSeq = 1, exitHooked = false, childPid = 0;
 const pendingAsync = new Map();
-
 function findBinary() {
   const rustTarget = path.resolve(__dirname, '..', 'rust', 'target');
   const cands = [
@@ -21,42 +16,28 @@ function findBinary() {
   for (const c of cands) { try { if (c && fs.existsSync(c)) return c; } catch {} }
   return '';
 }
-
-function resetWorker(err) {
-  for (const [, cb] of pendingAsync) cb.reject(err);
-  pendingAsync.clear();
-  worker = null; syncLocalPort = null;
-}
-
+function resetWorker(err) { for (const [, cb] of pendingAsync) cb.reject(err); pendingAsync.clear(); worker = null; syncLocalPort = null; }
 function ensureWorker() {
-  if (worker) return worker;
-  if (!isMainThread) return null;
+  if (worker) return worker; if (!isMainThread) return null;
   const binPath = findBinary();
   if (!binPath) throw new Error('zenith-backend binary not found; build rust workspace first.');
   const ch = new MessageChannel();
-  syncLocalPort = ch.port1; syncLocalPort.unref();
-  worker = new Worker(path.join(__dirname, 'rust-worker.cjs'), { workerData: { binPath, syncPort: ch.port2 }, transferList: [ch.port2] });
+  syncLocalPort = ch.port1; syncLocalPort.unref(); worker = new Worker(path.join(__dirname, 'rust-worker.cjs'), { workerData: { binPath, syncPort: ch.port2 }, transferList: [ch.port2] });
   worker.on('message', (msg) => {
     if (msg && msg.type === 'pid') { childPid = msg.pid || 0; return; }
     if (!msg || msg.type !== 'reply') return;
     const cb = pendingAsync.get(msg.reqId); if (!cb) return;
     pendingAsync.delete(msg.reqId);
     if (pendingAsync.size === 0 && worker) { try { worker.unref(); } catch {} }
-    if (msg.resp && msg.resp.ok) cb.resolve(msg.resp.result);
-    else cb.reject(new Error((msg.resp && msg.resp.error) || 'Rust backend RPC error'));
-  });
-  worker.on('error', resetWorker);
-  worker.on('exit', () => resetWorker(new Error('Rust backend worker terminated')));
-  worker.unref(); syncLocalPort.unref();
+    if (msg.resp && msg.resp.ok) cb.resolve(msg.resp.result); else cb.reject(new Error((msg.resp && msg.resp.error) || 'Rust backend RPC error'));
+  }); worker.on('error', resetWorker); worker.on('exit', () => resetWorker(new Error('Rust backend worker terminated'))); worker.unref(); syncLocalPort.unref();
   if (!exitHooked) {
-    exitHooked = true;
-    process.on('beforeExit', () => { if (pendingAsync.size === 0 && worker) shutdown(); });
+    exitHooked = true; process.on('beforeExit', () => { if (pendingAsync.size === 0 && worker) shutdown(); });
     process.once('exit', () => { if (childPid) { try { process.kill(childPid); } catch {} childPid = 0; } if (worker) { try { worker.terminate(); } catch {} } });
     try { const el = require('electron'); if (el && el.app && typeof el.app.once === 'function') el.app.once('will-quit', () => shutdown()); } catch {}
   }
   return worker;
 }
-
 function callSync(op, params = {}, timeoutMs = DEFAULT_SYNC_TIMEOUT_MS) {
   const w = ensureWorker();
   if (!w || !syncLocalPort) {
@@ -70,13 +51,10 @@ function callSync(op, params = {}, timeoutMs = DEFAULT_SYNC_TIMEOUT_MS) {
   w.postMessage({ type: 'rpc', op, params, sab, clientId });
   if (Atomics.wait(lock, 0, 0, timeoutMs) === 'timed-out') throw new Error(`Rust backend RPC timeout on ${op} (${timeoutMs}ms)`);
   let resp = null, wrapped;
-  while ((wrapped = receiveMessageOnPort(syncLocalPort)) !== undefined) {
-    if (wrapped.message && wrapped.message.clientId === clientId) { resp = wrapped.message.resp; break; }
-  }
+  while ((wrapped = receiveMessageOnPort(syncLocalPort)) !== undefined) { if (wrapped.message && wrapped.message.clientId === clientId) { resp = wrapped.message.resp; break; } }
   if (!resp || !resp.ok) throw new Error((resp && resp.error) || `Rust RPC ${op} failed`);
   return resp.result;
 }
-
 function call(op, params = {}) {
   const w = ensureWorker();
   if (!w) return Promise.resolve(callSync(op, params));
@@ -84,12 +62,13 @@ function call(op, params = {}) {
   try { w.ref(); } catch {}
   return new Promise((resolve, reject) => { pendingAsync.set(clientId, { resolve, reject }); w.postMessage({ type: 'rpc', op, params, clientId }); });
 }
-
 function shutdown() {
   if (!worker) return;
-  try { const sab = new SharedArrayBuffer(4); worker.postMessage({ type: 'shutdown', sab }); Atomics.wait(new Int32Array(sab), 0, 0, 1500); } catch {}
+  try {
+    const lock = new Int32Array(new SharedArrayBuffer(4));
+    worker.postMessage({ type: 'shutdown', sab: lock.buffer }); if (Atomics.wait(lock, 0, 0, 1500) !== 'timed-out') childPid = 0;
+  } catch {}
   try { worker.terminate(); } catch {}
   worker = null; syncLocalPort = null;
 }
-
 module.exports = { findBinary, asarUnpacked, isAvailable: () => !!findBinary(), callSync, call, shutdown };

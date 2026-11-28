@@ -2,6 +2,7 @@
 
 use regex::Regex;
 use serde_json::{Value, json};
+use std::path::Path;
 use std::sync::LazyLock;
 
 const MAX_NOTES: usize = 4000;
@@ -225,4 +226,69 @@ pub fn pick_release(list: &[Value]) -> Option<Value> {
         best = Some((v.text, rec));
     }
     best.map(|(_, v)| v)
+}
+
+/// Remove stale `Zenith-Setup-*.exe` / `.part` files from the update staging directory.
+pub fn clean_update_dir(dir: &Path) -> usize {
+    let _ = std::fs::create_dir_all(dir);
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let s = name.to_string_lossy();
+        let lower = s.to_ascii_lowercase();
+        let path = entry.path();
+        let is_setup_ext = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("part"));
+        if lower.starts_with("zenith-setup-")
+            && is_setup_ext
+            && std::fs::remove_file(&path).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Verify downloaded installer size, optional SHA-256 hex digest, and Windows PE `MZ` header.
+pub fn verify_installer(
+    part: &Path,
+    dest: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+    actual_sha256: &str,
+) -> Result<(), String> {
+    use std::io::Read as _;
+    let meta = std::fs::metadata(part).map_err(|_| "The download is incomplete.".to_string())?;
+    if expected_size > 0 && meta.len() != expected_size {
+        return Err("The download is incomplete.".to_string());
+    }
+    if !expected_sha256.is_empty() && !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
+        return Err("The download does not match its checksum.".to_string());
+    }
+    let mut f = std::fs::File::open(part)
+        .map_err(|_| "The download is not a Windows installer.".to_string())?;
+    let mut magic = [0u8; 2];
+    if f.read_exact(&mut magic).is_err() || &magic != b"MZ" {
+        return Err("The download is not a Windows installer.".to_string());
+    }
+    drop(f);
+    std::fs::rename(part, dest).map_err(|e| format!("Could not finalize installer: {e}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod updater_extra_tests {
+    use super::*;
+
+    #[test]
+    fn parse_and_compare_versions_edge_cases() {
+        assert_eq!(compare_versions("0.0.34-a", "0.0.33-a"), 1);
+        assert_eq!(compare_versions("1.0.0", "1.0.0-rc.1"), 1);
+        assert_eq!(compare_versions("1.2.3", "1.2.3"), 0);
+        assert!(parse_version("not-a-version").is_none());
+    }
 }

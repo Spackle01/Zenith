@@ -423,14 +423,21 @@ test('a hook that is a prompt or an agent: the model is asked with the event in 
   hooks.setSource(() => [prompt()]);
   const refused = await hooks.pre('main', 'write', { path: 'a.txt', content: 'API_KEY=abc' }, ctx());
   assert.equal(refused.deny, 'no secrets in files');
-  assert.match(asked[0].text, /^Does this write a secret\? \{"session_id".*"tool_name":"Write".*API_KEY=abc/, 'the event stands where $ARGUMENTS was');
+  // the event's keys may come in any order (the Rust side sorts them), so read it back as JSON
+  assert.match(asked[0].text, /^Does this write a secret\? \{/, 'the event stands where $ARGUMENTS was');
+  const event = JSON.parse(asked[0].text.slice('Does this write a secret? '.length));
+  assert.equal(event.session_id, 'zenith-main');
+  assert.equal(event.hook_event_name, 'PreToolUse');
+  assert.equal(event.tool_name, 'Write');
+  assert.equal(event.tool_input.content, 'API_KEY=abc');
   assert.equal(asked[0].tools, false);
   assert.equal(asked[0].cwd, ws);
   // a prompt with no $ARGUMENTS gets the event after it; an agent is given the tools
   hooks.setSource(() => [prompt({ kind: 'agent', prompt: 'Check that the tests pass.' })]);
   answer = 'Sure thing. {"ok": true}';
   assert.deepEqual(await hooks.pre('main', 'write', { path: 'a.txt', content: 'x' }, ctx()), { deny: '', context: '' });
-  assert.match(asked[1].text, /^Check that the tests pass\.\n\n\{"session_id"/);
+  assert.match(asked[1].text, /^Check that the tests pass\.\n\n\{/);
+  assert.equal(JSON.parse(asked[1].text.slice('Check that the tests pass.\n\n'.length)).session_id, 'zenith-main');
   assert.equal(asked[1].tools, true);
   // no opinion: an answer that cannot be read, no model, a model that fails
   answer = 'I cannot tell';

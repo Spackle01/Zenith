@@ -1850,18 +1850,37 @@ fn group_decision_grant() -> &'static Value {
 
 const RAW_SKILL_ALL: &str = r#"[
   {
-    "name": "skill_get",
-    "description": "Find a skill by words (query), list all (no arguments) or read one by id. Search before you start something that has a method; check before creating to avoid duplicates; read skill-creator first.",
+    "name": "get_skill",
+    "description": "Smart-search Zenith's skill library by natural-language task/domain/symptom (`query`), filter by `tags`, read a specific skill in full (`id`), or list all skills (no arguments). Proactively call this BEFORE starting domain, workflow, debugging, planning, design, memory, usage, or verification tasks instead of guessing or re-deriving procedures from scratch.",
     "parameters": {
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "description": "Skill id to read in full."
-        },
         "query": {
           "type": "string",
-          "description": "Words for what you need, e.g. \"slide layout contrast\"; returns the best matches."
+          "description": "Natural-language task, domain, symptom, or keywords (e.g. \"debug flaky test\", \"faux product ui demo\", \"context budget\"). Ranked across names, descriptions, tags, triggers, and content with typo/synonym matching."
+        },
+        "id": {
+          "type": "string",
+          "description": "Exact skill id to read in full."
+        },
+        "file": {
+          "type": "string",
+          "description": "Optional relative path inside a skill folder (e.g. \"references/model-profiles.md\" or \"scripts/spring-lut.mjs\") to load Tier-3 resources on demand."
+        },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional tag filter(s)."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 15,
+          "description": "Maximum ranked matches to return (default 6)."
+        },
+        "full": {
+          "type": "boolean",
+          "description": "When searching by query, include the top matching skill's full body inline."
         }
       },
       "required": [],
@@ -1870,7 +1889,7 @@ const RAW_SKILL_ALL: &str = r#"[
   },
   {
     "name": "skill_save",
-    "description": "Save a custom skill for all agents (only when user asks; see skill-creator). Keep body short since every using agent loads it. Needs replace: true to overwrite.",
+    "description": "Save a custom skill for all agents (only when user asks or in Skillcreator; see skill-creator). Keep body short since every using agent loads it. Needs replace: true to overwrite.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1884,11 +1903,21 @@ const RAW_SKILL_ALL: &str = r#"[
         },
         "use": {
           "type": "string",
-          "description": "One sentence (<=220 chars): trigger and scope (used to select skills)."
+          "description": "One sentence (<=220 chars) opening with \"Use when...\": trigger and scope (used to select skills)."
         },
         "body": {
           "type": "string",
-          "description": "Short imperative rules, numbers, checks, traps (15-40 lines, <4000 chars; max 8000)."
+          "description": "Short imperative rules, numbers, checks, traps (15-45 lines, <4000 chars; max 8000)."
+        },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional domain tags for smart search."
+        },
+        "triggers": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional realistic trigger phrases for smart search."
         },
         "sources": {
           "type": "string",
@@ -1916,18 +1945,37 @@ fn group_skill_all() -> &'static Value {
 
 const RAW_SKILL_READ: &str = r#"[
   {
-    "name": "skill_get",
-    "description": "Find a skill by words (query), list all (no arguments) or read one by id. Search before you start something that has a method; check before creating to avoid duplicates; read skill-creator first.",
+    "name": "get_skill",
+    "description": "Smart-search Zenith's skill library by natural-language task/domain/symptom (`query`), filter by `tags`, read a specific skill in full (`id`), or list all skills (no arguments). Proactively call this BEFORE starting domain, workflow, debugging, planning, design, memory, usage, or verification tasks instead of guessing or re-deriving procedures from scratch.",
     "parameters": {
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "description": "Skill id to read in full."
-        },
         "query": {
           "type": "string",
-          "description": "Words for what you need, e.g. \"slide layout contrast\"; returns the best matches."
+          "description": "Natural-language task, domain, symptom, or keywords (e.g. \"debug flaky test\", \"faux product ui demo\", \"context budget\")."
+        },
+        "id": {
+          "type": "string",
+          "description": "Exact skill id to read in full."
+        },
+        "file": {
+          "type": "string",
+          "description": "Optional relative path inside a skill folder (e.g. \"references/model-profiles.md\" or \"scripts/spring-lut.mjs\") to load Tier-3 resources on demand."
+        },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional tag filter(s)."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 15,
+          "description": "Maximum ranked matches to return (default 6)."
+        },
+        "full": {
+          "type": "boolean",
+          "description": "When searching by query, include the top matching skill's full body inline."
         }
       },
       "required": [],

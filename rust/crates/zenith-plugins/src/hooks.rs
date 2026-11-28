@@ -543,3 +543,56 @@ pub fn clamp_mcp_output(output: &Value) -> Value {
     }
     Value::String(output.to_string().chars().take(100_000).collect())
 }
+
+/// Build the prompt string for an LLM/agent hook (`hooks.cjs` `evaluate`).
+#[must_use]
+pub fn build_eval_prompt(prompt: &str, payload: &Value) -> String {
+    let ev = payload.to_string();
+    if prompt.contains("$ARGUMENTS") {
+        prompt.replace("$ARGUMENTS", &ev)
+    } else {
+        format!("{prompt}\n\n{ev}")
+    }
+}
+
+/// Build the runlog entry for a completed hook invocation (`hooks.cjs` `note`).
+#[must_use]
+pub fn build_hook_log(p: &Value) -> Value {
+    let squash_160 = |s: &str| -> String {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(160)
+            .collect()
+    };
+    let mut obj = json!({
+        "event": p.get("event").cloned().unwrap_or(Value::Null),
+        "plugin": p.get("plugin").cloned().unwrap_or(Value::Null),
+        "tool": p.get("tool").cloned().unwrap_or(Value::Null),
+        "ms": p.get("ms").cloned().unwrap_or(Value::Null),
+        "code": p.get("code").cloned().unwrap_or(Value::Null),
+    });
+    if p.get("timedOut").and_then(Value::as_bool) == Some(true) {
+        obj["timedOut"] = json!(true);
+    }
+    if let Some(b) = p.get("block").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        obj["blocked"] = json!(squash_160(b));
+    }
+    if let Some(e) = p.get("error").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        obj["error"] = json!(squash_160(e));
+    }
+    obj
+}
+
+#[cfg(test)]
+mod hooks_extra_tests {
+    use super::*;
+
+    #[test]
+    fn eval_prompt_substitutes_arguments_or_appends() {
+        let p = json!({ "a": 1 });
+        assert_eq!(build_eval_prompt("Check: $ARGUMENTS!", &p), "Check: {\"a\":1}!");
+        assert_eq!(build_eval_prompt("Check", &p), "Check\n\n{\"a\":1}");
+    }
+}

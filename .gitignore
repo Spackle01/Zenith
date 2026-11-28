@@ -9,6 +9,7 @@ Thumbs.db
 rust/target/
 
 # local scratch output
+.tmp/
 /managers/
 /presets/
 harness-out.txt

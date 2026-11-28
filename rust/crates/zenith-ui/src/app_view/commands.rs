@@ -216,6 +216,15 @@ pub const CHAT_COMMANDS: &[ChatCmdDef] = &[
         examples: &[],
     },
     ChatCmdDef {
+        key: "remotion",
+        group: "Customize",
+        name: "/remotion",
+        usage: "/remotion [init|validate|studio|render] <brief>",
+        desc: "Create, audit, preview, or render a Remotion video",
+        instant: false,
+        examples: &["/remotion init ", "/remotion render", "/remotion validate"],
+    },
+    ChatCmdDef {
         key: "design-creator",
         group: "Customize",
         name: "/design-creator",
@@ -272,6 +281,7 @@ pub const CHAT_CMD_NAMES: &[&str] = &[
     "schedule",
     "compact",
     "preview",
+    "remotion",
     "explain",
     "design",
     "review",
@@ -1423,7 +1433,7 @@ pub fn skill_creator_prompt(idea: &str) -> String {
             format!("What it is for: {idea}")
         },
         String::new(),
-        "1. skill_get with id \"skill-creator\" for the method; skill_get without an id for the skills that exist, so you extend one instead of duplicating it.".into(),
+        "1. get_skill with id \"skill-creator\" for the method; get_skill without arguments for the skills that exist, so you extend one instead of duplicating it.".into(),
         "2. Write it by that method: compact, only what changes what an agent does.".into(),
         "3. Call skill_save. If it returns an error, fix what it names and call it again.".into(),
         "4. Answer in one line: the id, what it is for, and how it is used.".into(),
@@ -1469,6 +1479,7 @@ pub fn route_command(p: &Value) -> Value {
         "component",
         "brand",
         "preview",
+        "remotion",
         "skill-creator",
         "design",
         "manager",
@@ -1718,6 +1729,27 @@ pub fn route_command(p: &Value) -> Value {
             "arg": arg,
             "prompt": format!("Call design_preview {{ action: \"list\" }} and open the main visual deliverable on the Preview Board via design_preview {{ action: \"open\" }}.{}", if arg.is_empty() { String::new() } else { format!(" Target: {arg}") })
         }),
+        "remotion" => {
+            if arg.is_empty() {
+                return json!({ "kind": "draft", "draft": "/remotion " });
+            }
+            let low = arg.to_ascii_lowercase();
+            let prompt = if low == "validate" || low.starts_with("validate ") {
+                "Call design_remotion { action: \"validate\" } to audit the Remotion project against Remotion best-practice rules (frame determinism, inline Composition metadata, no CSS transitions/Math.random, TransitionSeries invariants), and fix or report every issue cleanly.".to_string()
+            } else if low == "studio" || low.starts_with("studio ") {
+                "Call design_remotion { action: \"studio\" } to launch Remotion Studio preview and report the local preview URL.".to_string()
+            } else if low == "render" || low.starts_with("render ") {
+                format!("Validate the Remotion project with design_remotion {{ action: \"validate\" }}, render key QA frames with design_remotion {{ action: \"frames\" }} and inspect them, then render the final MP4 via design_remotion {{ action: \"render\" }} and open it on the Preview Board. Request: {arg}")
+            } else {
+                format!("Call skill_get {{ id: \"remotion-best-practices\" }} and skill_get {{ id: \"remotion-markup\" }}. Check the workspace with design_remotion {{ action: \"status\" }}, scaffold or update the Remotion TypeScript project synced to active DESIGN.md tokens via design_remotion {{ action: \"init\" }}, author frame-accurate compositions with inline interpolate()/Easing.spring()/<TransitionSeries>, validate via design_remotion {{ action: \"validate\" }}, and preview/render as requested. Brief: {arg}")
+            };
+            json!({
+                "kind": "ask",
+                "prompt": prompt,
+                "extra": { "format": "animation" },
+                "shown": text
+            })
+        }
         "skill-creator" => json!({
             "kind": "ask",
             "prompt": skill_creator_prompt(arg),

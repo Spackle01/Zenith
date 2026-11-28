@@ -128,9 +128,9 @@ test('brief carries tokens, the idea and the rules within its limit', () => {
 
 const APP = path.join(__dirname, '..', 'app');
 const lib = JSON.parse(fs.readFileSync(path.join(APP, 'designs', 'library.json'), 'utf8'));
-const SYSTEMS = ['arwes', 'neobrutalism', 'swiss-grid', 'liquid-glass', '98css', 'nes-css', 'tuicss', 'wired-elements', 'ascii-ui', 'clay', 'frontend-slides', 'system-css', 'braun-te', 'eink-paper', 'editorial-serif', 'bauhaus', 'oled-workstation', 'void-minimal', 'modern-nordic', 'kinetic-type', 'cyber-phosphor', 'terracotta-warm'];
+const SYSTEMS = ['arwes', 'neobrutalism', 'swiss-grid', 'liquid-glass', '98css', 'nes-css', 'tuicss', 'wired-elements', 'ascii-ui', 'clay', 'frontend-slides', 'system-css', 'braun-te', 'eink-paper', 'editorial-serif', 'bauhaus', 'oled-workstation', 'void-minimal', 'modern-nordic', 'kinetic-type', 'cyber-phosphor', 'terracotta-warm', 'dose'];
 
-test('the library holds the twenty-two design systems and the slide templates, and nothing of the old catalog', () => {
+test('the library holds the twenty-three design systems and the slide templates, and nothing of the old catalog', () => {
   assert.equal(lib.version, 2);
   assert.deepEqual(lib.systems.map((d) => d.id), SYSTEMS);
   assert.ok(lib.templates.length >= 30);

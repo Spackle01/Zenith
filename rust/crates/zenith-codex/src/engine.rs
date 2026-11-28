@@ -9,14 +9,15 @@ use std::sync::LazyLock;
 mod cli_output;
 pub use cli_output::{CliOutput, CliOutputConfig, filter_agy_text};
 
-const CUT_OFF_TOOL_CALL: &str = "Your output was cut off at the provider's length limit before this call was complete, so it was not carried out. Send it again in smaller pieces: for a long file, write the first part, then add the rest with write and append: true.";
+const CUT_OFF_TOOL_CALL: &str = "Your output was cut off at the provider's length limit before this call was complete, so it was not carried out. Send it again in smaller pieces: for a long file, write the first ~200 lines with write, then add the rest with write and append: true (or scaffold first with design_brand_extract / design_scaffold and refine with edit).";
 
 /// Build the assistant transcript entry and parse arguments before invoking any host tools.
 pub fn prepare_tool_round(response: &Value, round: u64) -> Value {
-    let invalid = if response["finish"].as_str() == Some("length") {
+    let hit_length = response["finish"].as_str() == Some("length");
+    let invalid = if hit_length {
         CUT_OFF_TOOL_CALL
     } else {
-        "The arguments were not valid JSON; nothing was done. Send the call again."
+        "The arguments were not valid JSON; nothing was done. Send the call again in smaller pieces (for large files, use write + append: true or targeted edit calls)."
     };
     let mut calls = Vec::new();
     let mut inputs = Vec::new();
@@ -28,17 +29,24 @@ pub fn prepare_tool_round(response: &Value, round: u64) -> Value {
     {
         let supplied_id = call["id"].as_str().filter(|s| !s.is_empty());
         let id = supplied_id.map_or_else(|| format!("call_{round}_{index}"), String::from);
-        let raw = call["args"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("{}");
-        let parsed = serde_json::from_str::<Value>(raw)
-            .ok()
-            .filter(|v| v.is_object() || v.is_array());
+        let raw_opt = call["args"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let parsed = if hit_length && raw_opt.is_none() {
+            None
+        } else {
+            let raw = raw_opt.unwrap_or("{}");
+            serde_json::from_str::<Value>(raw)
+                .ok()
+                .filter(|v| v.is_object() || v.is_array())
+        };
+        let args_str = if parsed.is_some() {
+            raw_opt.unwrap_or("{}")
+        } else {
+            "{}"
+        };
         calls.push(json!({
             "id": id,
             "type": "function",
-            "function": { "name": call["name"], "arguments": if parsed.is_some() { raw } else { "{}" } },
+            "function": { "name": call["name"], "arguments": args_str },
         }));
         inputs.push(parsed);
     }
@@ -52,7 +60,7 @@ pub fn prepare_tool_round(response: &Value, round: u64) -> Value {
 
 // Large JSON Schema compaction adapted from `openai/codex`
 // (`codex-rs/tools/src/json_schema/compaction.rs`, Apache-2.0).
-const DEFAULT_COMPACT_TOOL_SCHEMA_BYTES: usize = 5_000;
+const DEFAULT_COMPACT_TOOL_SCHEMA_BYTES: usize = 2_500;
 const MAX_COMPACT_TOOL_SCHEMA_DEPTH: usize = 3;
 const DEFINITION_TABLE_KEYS: &[&str] = &["$defs", "definitions"];
 const COMPOSITION_KEYS: &[&str] = &["anyOf", "oneOf", "allOf"];

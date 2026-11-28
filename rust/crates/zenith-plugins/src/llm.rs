@@ -309,12 +309,15 @@ pub fn reduce_chunks(chunks: &[Value]) -> Value {
                     && blk.get("type").and_then(Value::as_str) == Some("tool-call")
                 {
                     let idx = chunk.get("index").and_then(Value::as_i64).unwrap_or(0);
+                    let prev_args = calls.get(&idx).map(|e| e.2.clone()).unwrap_or_default();
                     let id = blk.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                     let name = blk.get("name").and_then(Value::as_str).unwrap_or("").to_string();
                     let args = match blk.get("arguments") {
-                        Some(Value::String(s)) => s.clone(),
-                        Some(v) => v.to_string(),
-                        None => "{}".to_string(),
+                        Some(Value::String(s)) if !s.trim().is_empty() => s.clone(),
+                        Some(Value::Object(m)) if !m.is_empty() => Value::Object(m.clone()).to_string(),
+                        Some(v) if !v.is_null() && !v.is_object() && !v.is_string() => v.to_string(),
+                        _ if !prev_args.trim().is_empty() => prev_args,
+                        _ => "{}".to_string(),
                     };
                     calls.insert(idx, (id, name, args));
                 }

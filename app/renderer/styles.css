@@ -1,1 +1,20 @@
 /* Styles bundled in rust/crates/zenith-ui/src/css.rs and injected synchronously via zenith-wasm.js */
+
+/* Per-studio live working indicator on switcher */
+.studio-opt[data-busy]::after,
+#btnStudios[data-other-busy]::after {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.85;
+  vertical-align: middle;
+  animation: studioBusyPulse 1.4s ease-in-out infinite;
+}
+@keyframes studioBusyPulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.1); }
+}

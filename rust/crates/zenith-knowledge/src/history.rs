@@ -27,6 +27,8 @@ pub struct ChatListEntry {
     pub title: String,
     pub created_at: u64,
     pub updated_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
 }
 
 /// Derive concise chat title from first user message.
@@ -69,6 +71,11 @@ pub fn list_chats(chats_dir: &Path) -> Vec<ChatListEntry> {
                     .to_string(),
                 created_at: doc.get("createdAt").and_then(Value::as_u64).unwrap_or(0),
                 updated_at: doc.get("updatedAt").and_then(Value::as_u64).unwrap_or(0),
+                project_id: doc
+                    .get("projectId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
             });
         }
     }
@@ -140,8 +147,15 @@ pub fn save_chat(chats_dir: &Path, chat: &Value) -> bool {
         return false;
     }
 
-    let prev_created =
-        get_chat(chats_dir, id).and_then(|d| d.get("createdAt").and_then(Value::as_u64));
+    let prev_doc = get_chat(chats_dir, id);
+    let prev_created = prev_doc
+        .as_ref()
+        .and_then(|d| d.get("createdAt").and_then(Value::as_u64));
+    let prev_project = prev_doc
+        .as_ref()
+        .and_then(|d| d.get("projectId").and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0));
@@ -150,6 +164,12 @@ pub fn save_chat(chats_dir: &Path, chat: &Value) -> bool {
         .and_then(Value::as_str)
         .filter(|s| valid_id(s))
         .unwrap_or(id);
+    let project_id = chat
+        .get("projectId")
+        .and_then(Value::as_str)
+        .filter(|s| valid_id(s))
+        .map(str::to_string)
+        .or(prev_project);
 
     let mut doc = serde_json::json!({
         "id": id,
@@ -161,6 +181,9 @@ pub fn save_chat(chats_dir: &Path, chat: &Value) -> bool {
         "messages": msgs,
     });
     if let Some(obj) = doc.as_object_mut() {
+        if let Some(pid) = project_id {
+            obj.insert("projectId".to_string(), Value::String(pid));
+        }
         for opt_key in ["presented", "changed", "questions"] {
             if let Some(arr) = chat.get(opt_key).and_then(Value::as_array)
                 && !arr.is_empty()

@@ -1,12 +1,5 @@
 'use strict';
-
-// Multi-file `apply_patch` parser and 4-pass Unicode hunk engine backed by Rust `zenith-codex::patch`.
-
-const rust = require('../rust-bridge.cjs');
-
-const KIND_TO_T = { context: ' ', remove: '-', add: '+' };
-const T_TO_KIND = { ' ': 'context', '-': 'remove', '+': 'add' };
-
+const rust = require('../rust-bridge.cjs'), KIND_TO_T = { context: ' ', remove: '-', add: '+' }, T_TO_KIND = { ' ': 'context', '-': 'remove', '+': 'add' };
 function toJsOps(rustOps) {
   return rustOps.map((op) => {
     if (op.type !== 'update') return op;
@@ -22,7 +15,6 @@ function toJsOps(rustOps) {
     };
   });
 }
-
 function toRustHunks(jsHunks) {
   return (jsHunks || []).map((h) => ({
     header: h.header || '',
@@ -33,16 +25,12 @@ function toRustHunks(jsHunks) {
     })),
   }));
 }
-
 function parse(text) {
   try {
     const ops = rust.callSync('codex.patch.parse', { text: String(text == null ? '' : text) });
     return { ops: toJsOps(ops) };
-  } catch (err) {
-    return { error: err.message };
-  }
+  } catch (err) { return { error: err.message }; }
 }
-
 function applyHunks(text, hunks, label) {
   try {
     return rust.callSync('codex.patch.apply_hunks', {
@@ -50,13 +38,7 @@ function applyHunks(text, hunks, label) {
       hunks: toRustHunks(hunks),
       label: String(label || 'patch'),
     });
-  } catch (err) {
-    return { error: err.message };
-  }
+  } catch (err) { return { error: err.message }; }
 }
-
-function targets(text) {
-  return rust.callSync('codex.patch.targets', { text: String(text == null ? '' : text) });
-}
-
+function targets(text) { return rust.callSync('codex.patch.targets', { text: String(text == null ? '' : text) }); }
 module.exports = { parse, applyHunks, targets };

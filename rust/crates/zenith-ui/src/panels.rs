@@ -14,7 +14,6 @@ const OUT_ICON: &str = "<svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" ar
 const CHEV_12: &str = "<svg width=\"12\" height=\"12\" viewBox=\"0 0 12 12\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4.5 2.5L8 6l-3.5 3.5\"/></svg>";
 const X_10: &str = "<svg width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.2\" stroke-linecap=\"round\"><path d=\"M2 2l6 6M8 2L2 8\"/></svg>";
 const REMOVE_PL: &str = "<svg width=\"10\" height=\"10\" viewBox=\"0 0 10 10\" aria-hidden=\"true\"><path d=\"M2.5 2.5l5 5M7.5 2.5l-5 5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.3\" stroke-linecap=\"round\"/></svg>";
-const CHEV_MG: &str = "<svg class=\"chev\" width=\"12\" height=\"12\" viewBox=\"0 0 12 12\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4.5 2.5L8 6l-3.5 3.5\"/></svg>";
 const ST_BRANCH: &str = "<svg class=\"st-br\" width=\"24\" height=\"28\" aria-hidden=\"true\"><path class=\"t\" d=\"M 10 0 V 7\"/><path class=\"c\" d=\"M 10 7 A 7 7 0 0 0 17 14 H 22\"/><path class=\"d\" d=\"M 10 7 V 28\"/></svg>";
 
 pub fn mdview_shell() -> Value {
@@ -431,152 +430,6 @@ pub fn settings_tree_html(cat: &Value, closed: &[String], seen: &[String]) -> Va
     json!({ "html": html, "seen": now_seen, "known": known })
 }
 
-pub fn settings_managers_html(list: &[Value], open_ids: &[String]) -> String {
-    const PHASES: &[(&str, &str)] = &[
-        ("concept", "Concept"),
-        ("research", "Research"),
-        ("design", "Design"),
-        ("build", "Build"),
-        ("compose", "Compose"),
-        ("review", "Review"),
-    ];
-    let open_set: HashSet<&str> = open_ids.iter().map(String::as_str).collect();
-    let mut out = String::new();
-    for (title, want_own) in [("Built-in", false), ("Extensions", true)] {
-        let items: Vec<&Value> = list
-            .iter()
-            .filter(|p| p.get("own").and_then(Value::as_bool).unwrap_or(false) == want_own)
-            .collect();
-        if items.is_empty() {
-            continue;
-        }
-        let _ = write!(
-            out,
-            "<div class=\"mg-sec\"><div class=\"mg-sec-head\">{title}</div>"
-        );
-        let mut order: Vec<String> = PHASES.iter().map(|(k, _)| (*k).to_string()).collect();
-        for p in &items {
-            if let Some(ph) = p.get("phase").and_then(Value::as_str)
-                && !order.iter().any(|x| x == ph)
-            {
-                order.push(ph.to_string());
-            }
-        }
-        for key in order {
-            let in_phase: Vec<&&Value> = items
-                .iter()
-                .filter(|p| p.get("phase").and_then(Value::as_str) == Some(key.as_str()))
-                .collect();
-            if in_phase.is_empty() {
-                continue;
-            }
-            let phase_lbl = PHASES
-                .iter()
-                .find(|(k, _)| *k == key)
-                .map_or(key.as_str(), |(_, v)| *v);
-            let _ = write!(out, "<div class=\"mg-phase\">{}</div>", esc_html(phase_lbl));
-            for p in in_phase {
-                let id = p.get("id").and_then(Value::as_str).unwrap_or("");
-                let ptitle = p.get("title").and_then(Value::as_str).unwrap_or("");
-                let skills = p
-                    .get("skills")
-                    .and_then(Value::as_array)
-                    .map_or(&[][..], Vec::as_slice);
-                let is_open = open_set.contains(id);
-                let _ = write!(
-                    out,
-                    "<div class=\"grp\" data-id=\"{}\"{}>\
-                       <button type=\"button\" class=\"grp-head\" aria-expanded=\"{is_open}\"><span>{}</span><i class=\"mg-n\">{}</i>{CHEV_MG}</button>\
-                       <div class=\"grp-body\"><div class=\"grp-inner\"><div class=\"mg-skills\">",
-                    esc_html(id),
-                    if is_open { " data-open=\"\"" } else { "" },
-                    esc_html(ptitle),
-                    skills.len()
-                );
-                for sk in skills {
-                    let st = sk.get("title").and_then(Value::as_str).unwrap_or("");
-                    let own = sk.get("own").and_then(Value::as_bool).unwrap_or(false);
-                    let _ = write!(
-                        out,
-                        "<span class=\"mg-chip\"{}>{}</span>",
-                        if own { " data-own=\"\"" } else { "" },
-                        esc_html(st)
-                    );
-                }
-                out.push_str("</div></div></div></div>");
-            }
-        }
-        out.push_str("</div>");
-    }
-    out
-}
-
-pub fn settings_automations_html(rows: &[Value]) -> String {
-    if rows.is_empty() {
-        return "<div class=\"au-empty\">/schedule every 2h \u{2026}</div>".to_string();
-    }
-    let mut out = String::new();
-    for t in rows {
-        let id = t.get("id").and_then(Value::as_str).unwrap_or("");
-        let name = t.get("name").and_then(Value::as_str).unwrap_or("");
-        let when = t.get("when").and_then(Value::as_str).unwrap_or("");
-        let model = t.get("model").and_then(Value::as_str).unwrap_or("");
-        let enabled = t.get("enabled").and_then(Value::as_bool).unwrap_or(false);
-        let changes = t.get("changes").and_then(Value::as_bool).unwrap_or(false);
-        let running = t.get("running").and_then(Value::as_bool).unwrap_or(false);
-        let queued = t.get("queued").and_then(Value::as_bool).unwrap_or(false);
-        let last_run = t.get("lastRun");
-        let last_ok = last_run.and_then(|r| r.get("ok")).and_then(Value::as_bool);
-        let bad = last_ok == Some(false);
-        let last_txt = if running {
-            "Running\u{2026}".to_string()
-        } else if queued {
-            "Waiting".to_string()
-        } else if let Some(lr) = last_run.filter(|v| v.is_object()) {
-            let sum = lr.get("summary").and_then(Value::as_str).unwrap_or("");
-            let fmt_at = lr.get("atText").and_then(Value::as_str).unwrap_or("");
-            format!(
-                "{}{fmt_at} \u{00B7} {sum}",
-                if bad { "Failed \u{00B7} " } else { "" }
-            )
-        } else if enabled {
-            let next_txt = t.get("nextText").and_then(Value::as_str).unwrap_or("");
-            format!("Next {next_txt}")
-        } else {
-            "Off".to_string()
-        };
-        let sub = format!(
-            "{when} \u{00B7} {} \u{00B7} {model}",
-            if changes {
-                "may change files"
-            } else {
-                "read-only"
-            }
-        );
-        let _ = write!(
-            out,
-            "<div class=\"au-row\" data-id=\"{}\"{}>\
-               <div class=\"au-main\">\
-                 <span class=\"au-name\">{}</span>\
-                 <span class=\"au-sub\">{}</span>\
-                 <span class=\"au-last{}\">{}</span>\
-               </div>\
-               <button type=\"button\" class=\"au-btn\" data-act=\"run\">Run now</button>\
-               <button type=\"button\" class=\"au-btn\" data-act=\"toggle\">{}</button>\
-               <button type=\"button\" class=\"au-btn\" data-act=\"remove\">Remove</button>\
-             </div>",
-            esc_html(id),
-            if enabled { "" } else { " data-off=\"\"" },
-            esc_html(name),
-            esc_html(&sub),
-            if bad && !running { " bad" } else { "" },
-            esc_html(&last_txt),
-            if enabled { "Switch off" } else { "Switch on" }
-        );
-    }
-    out
-}
-
 pub fn prov_card_html(item: &Value, go_icon: &str) -> String {
     let id = esc_html(item.get("id").and_then(Value::as_str).unwrap_or(""));
     let name = esc_html(item.get("name").and_then(Value::as_str).unwrap_or(""));
@@ -741,12 +594,6 @@ fn dispatch_settings_panel(op: &str, p: &Value) -> Result<Value, String> {
             let seen: Vec<String> = p.get("seen").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
             Ok(settings_tree_html(cat, &closed, &seen))
         }
-        "ui.panel.settings_managers_html" => {
-            let list = p.get("list").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-            let open_ids: Vec<String> = p.get("open").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
-            Ok(json!(settings_managers_html(list, &open_ids)))
-        }
-        "ui.panel.settings_automations_html" => Ok(json!(settings_automations_html(p.get("rows").and_then(Value::as_array).map_or(&[][..], Vec::as_slice)))),
         "ui.panel.prov_card_html" => Ok(json!(prov_card_html(p.get("item").unwrap_or(&Value::Null), p.get("goIcon").and_then(Value::as_str).unwrap_or("")))),
         "ui.panel.tiers_chip_html" => Ok(json!(tiers_chip_html(p.get("ref").and_then(Value::as_str).unwrap_or(""), p.get("info").filter(|v| v.is_object())))),
         "ui.panel.tiers_place" => Ok(tiers_place(p.get("state").cloned().unwrap_or(Value::Null), p.get("ref").and_then(Value::as_str).unwrap_or(""), p.get("lv").and_then(Value::as_str), p.get("before").and_then(Value::as_str))),
@@ -754,8 +601,6 @@ fn dispatch_settings_panel(op: &str, p: &Value) -> Result<Value, String> {
             "zenith-access": "turbo",
             "zenith-retries": "3",
             "zenith-retry-wait": "normal",
-            "zenith-au-background": "on",
-            "zenith-au-login": "off",
         })),
         _ => Err(format!("unknown panel op: {op}")),
     }

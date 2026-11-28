@@ -381,7 +381,7 @@ fn pct_encode_segment(s: &str) -> String {
 pub fn build_request(wire_id: &str, params: &Value) -> Value {
     let target = params.get("target").and_then(Value::as_object);
     let url = target
-        .and_then(|t| t.get("url"))
+        .and_then(|t| t.get("url").or_else(|| t.get("chatUrl")))
         .and_then(Value::as_str)
         .unwrap_or("");
     let key = target
@@ -426,7 +426,7 @@ pub fn build_request(wire_id: &str, params: &Value) -> Value {
             }
             let mut body = Map::new();
             body.insert("model".to_string(), json!(model));
-            body.insert("max_tokens".to_string(), json!(max_tokens.unwrap_or(8192)));
+            body.insert("max_tokens".to_string(), json!(max_tokens.unwrap_or(16384)));
             body.insert("stream".to_string(), json!(true));
             body.insert("messages".to_string(), Value::Array(turns));
             if !system.is_empty() {

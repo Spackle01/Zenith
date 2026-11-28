@@ -59,10 +59,10 @@ fn is_word_boundary_before(bytes: &[u8], i: usize) -> bool {
 }
 
 fn scan_pem(text: &str, start: usize) -> Option<usize> {
-    let rest = &text[start..];
-    if !rest.starts_with("-----BEGIN ") {
+    if !text.is_char_boundary(start) || !text.as_bytes()[start..].starts_with(b"-----BEGIN ") {
         return None;
     }
+    let rest = &text[start..];
     let header_end = rest.find("PRIVATE KEY-----")?;
     let after_header = &rest[header_end + "PRIVATE KEY-----".len()..];
     // Validate header only contains uppercase ASCII / spaces between BEGIN and PRIVATE KEY
@@ -235,6 +235,10 @@ fn scan_known(text: &str) -> Vec<(usize, usize, &'static str)> {
     let mut hits = Vec::new();
     let mut i = 0usize;
     while i < len {
+        if !bytes[i].is_ascii() {
+            i += 1;
+            continue;
+        }
         if let Some((end, kind)) = match_known_at(text, bytes, i) {
             if kind == "Bearer token" {
                 let mut vs = i + 6;

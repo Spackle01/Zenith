@@ -1,19 +1,30 @@
 'use strict';
+const harness = require('./harness.cjs');
+const backend = require('./backend.cjs');
 
 module.exports = {
   id: 'trader',
   name: 'Trader',
-  placeholder: true,
-  tagline: 'Market intelligence & strategy workspace (coming soon)',
+  placeholder: false,
+  tagline: 'Empty Trader studio template',
   capabilities: {
-    subagents: true,
-    brain: true,
-    incognito: true,
-    stageOrb: true,
-    managers: true,
-    browser: true,
-    files: true,
+    subagents: false,
+    brain: false,
+    incognito: false,
+    stageOrb: false,
+    managers: false,
+    browser: false,
+    files: false,
     componentsBoard: false,
     previewBoard: false,
+    design: false,
   },
+  harness,
+  backend,
+  systemPrompt: harness.systemPrompt,
+  defsFor: harness.defsFor,
+  call: harness.call,
+  describe: harness.describe,
+  isLooking: harness.isLooking,
+  parallel: harness.parallel,
 };

@@ -4,9 +4,9 @@ pub const INDEX_BODY: &str = r#"
 <div class="app">
   <header class="bar">
     <nav class="side-nav" aria-label="Workspace">
-      <button type="button" class="side-btn" id="btnProject">
-        <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5h4.5l1.5 1.5h7v8.5h-13z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M8 7.5v4M6 9.5h4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
-        <span class="lbl"><span>New Folder</span></span>
+      <button type="button" class="side-btn" id="btnMaskot" aria-pressed="false" title="Maskot: off">
+        <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.8" width="11" height="8.4" rx="3.4"/><path d="M8 4.8V3.1M1.3 7.8v2.4M14.7 7.8v2.4"/><circle cx="8" cy="2.4" r="0.85" fill="currentColor" stroke="none"/><path d="M6.1 8.1v1.8M9.9 8.1v1.8" stroke-width="1.45"/></svg>
+        <span class="lbl"><span>Maskot</span></span>
       </button>
       <button type="button" class="side-btn" id="btnArtifacts">
         <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="9" y="2" width="5" height="5" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="2" y="9" width="5" height="5" rx="1" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="9" y="9" width="5" height="5" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
@@ -76,8 +76,30 @@ pub const INDEX_BODY: &str = r#"
           <div class="counts" id="counts">Agents active: <b id="countN">0</b></div>
           <nav class="bm" id="bm" aria-label="Agents"></nav>
         </div>
-        <section class="news-pane" id="newsPane" aria-label="News">
-          <div class="news-scroll" id="newsScroll"><div class="news-grid" id="newsGrid"></div></div>
+        <section class="chats-pane" id="chatsPane" aria-label="Conversations">
+          <div class="chats-top">
+            <button type="button" class="ch-new" id="btnFastNewChat">
+              <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+              <span>New Conversation</span>
+            </button>
+          </div>
+          <div class="chats-head">
+            <span class="ch-sec-title">Projects</span>
+            <div class="ch-sec-acts">
+              <button type="button" class="ch-ico-btn" id="btnChatsFilter" aria-pressed="false" aria-label="Filter conversations" title="Filter conversations">
+                <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M2.5 4.5h11M4.5 8h7M6.5 11.5h3"/></svg>
+              </button>
+              <button type="button" class="ch-ico-btn" id="btnProject" aria-label="New Project" title="New Project">
+                <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"><path d="M1.5 3.5h4.5l1.5 1.5h7v8.5h-13z"/><path d="M8 7.5v4M6 9.5h4" stroke-linecap="round"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="ch-search-wrap" id="chSearchWrap" hidden>
+            <input type="search" class="ch-find" id="chFind" aria-label="Filter conversations" placeholder="Search conversations" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="chats-scroll" id="chatsScroll">
+            <nav class="ch-list" id="chList" aria-label="Projects and conversations"></nav>
+          </div>
         </section>
         <section class="plugins-pane" id="pluginsPane" aria-label="Plugins" aria-hidden="true" inert>
           <form class="pl-form" id="plForm" novalidate>
@@ -108,6 +130,8 @@ pub const INDEX_BODY: &str = r#"
         <section class="brain-pane" id="brainPane" aria-label="Brain" aria-hidden="true" inert>
           <nav class="bt" id="btTree" aria-label="Projects and brains"></nav>
         </section>
+        <section class="trader-left-pane" id="traderLeftPane" aria-label="Trader Sidebar" aria-hidden="true" inert></section>
+        <section class="sc-left-pane" id="skillcreatorLeftPane" aria-label="Skillcreator Library" aria-hidden="true" inert></section>
       </div>
       <div class="files-foot">
         <button type="button" class="disp-btn" id="btnAgents" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="3.1" r="1.7"/><circle cx="3.2" cy="12.2" r="1.7"/><circle cx="12.8" cy="12.2" r="1.7"/><path d="M7.1 4.5 4 10.5M8.9 4.5 12 10.5M4.9 12.2h6.2"/></svg><span>Display Agents</span></button>
@@ -133,7 +157,6 @@ pub const INDEX_BODY: &str = r#"
       <canvas id="cv"></canvas>
       <div class="agent-orb" id="agentOrb" aria-hidden="true" hidden>
         <canvas></canvas>
-        <div class="agent-orb-label"></div>
       </div>
       <div class="gv" id="gv" hidden></div>
       <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
@@ -174,6 +197,9 @@ pub const INDEX_BODY: &str = r#"
 
     <section class="ds-preview-pane" id="dsPreviewPane" aria-label="Design Preview Board" aria-hidden="true" inert></section>
 
+    <section class="trader-mid-pane" id="traderMidPane" aria-label="Trader Workspace" aria-hidden="true" inert></section>
+    <section class="sc-mid-pane" id="skillcreatorMidPane" aria-label="Skillcreator Workspace" aria-hidden="true" inert></section>
+
     <aside class="panel chat">
       <div class="chat-actions">
         <div class="git-ctl" id="gitCtl">
@@ -185,7 +211,6 @@ pub const INDEX_BODY: &str = r#"
           <div class="git-menu" id="gitMenu" role="dialog" aria-label="Git commit" hidden></div>
         </div>
         <button type="button" class="side-btn" id="btnNewChat"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8.6v3.4a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 12V4A1.5 1.5 0 0 1 4 2.5h3.4"/><path d="M11.6 2.1a1.27 1.27 0 0 1 1.8 1.8L8.3 9l-2.3.5.5-2.3z"/></svg><span class="lbl"><span>New chat</span></span></button>
-        <button type="button" class="side-btn" id="btnHistory"><svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 8a5.4 5.4 0 1 0 1.6-3.8"/><path d="M2.4 2.2v2.6h2.6"/><path d="M8 5.2V8l2 1.3"/></svg><span class="lbl"><span>History</span></span></button>
         <div class="wm" id="wm">
           <button type="button" class="side-btn wm-btn" id="btnWorkMode" data-mode="subagents" aria-haspopup="menu" aria-expanded="false" aria-controls="wmMenu" title="AI work mode: who does the work">
             <svg class="wm-ico wm-team" width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="3.1" r="1.7"/><circle cx="3.2" cy="12.2" r="1.7"/><circle cx="12.8" cy="12.2" r="1.7"/><path d="M7.1 4.5 4 10.5M8.9 4.5 12 10.5M4.9 12.2h6.2"/></svg>
@@ -241,7 +266,6 @@ pub const INDEX_BODY: &str = r#"
             <span class="cm-lbl">Document</span>
           </button>
         </div>
-        <div class="hist" id="hist" aria-hidden="true"><input type="search" class="hm-find" id="hmFind" aria-label="Search history" placeholder="Search" autocomplete="off" spellcheck="false"><nav class="hm" id="hm" aria-label="History"></nav></div>
       </div>
       <div class="composer"><div class="pb" id="pb"></div></div>
       <input type="file" id="filePick" multiple hidden>
@@ -261,8 +285,6 @@ pub const SETTINGS_BODY: &str = r#"
         <button type="button" class="tab" role="tab" id="tab-general" data-tab="general" aria-controls="panel-general" aria-selected="true">General</button>
         <button type="button" class="tab" role="tab" id="tab-providers" data-tab="providers" aria-controls="panel-providers" aria-selected="false" tabindex="-1">Model Providers</button>
         <button type="button" class="tab" role="tab" id="tab-subagents" data-tab="subagents" aria-controls="panel-subagents" aria-selected="false" tabindex="-1">Subagent use</button>
-        <button type="button" class="tab" role="tab" id="tab-managers" data-tab="managers" aria-controls="panel-managers" aria-selected="false" tabindex="-1">Managers</button>
-        <button type="button" class="tab" role="tab" id="tab-automations" data-tab="automations" aria-controls="panel-automations" aria-selected="false" tabindex="-1">Automations</button>
       </div>
       <button type="button" class="modal-x" data-close aria-label="Close"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><path d="M3 3l6 6M9 3l-6 6"/></svg></button>
     </div>
@@ -315,17 +337,6 @@ pub const SETTINGS_BODY: &str = r#"
           <div class="tier" data-level="low"><div class="tier-head"><span class="tier-name">Low intelligence</span><span class="tag"></span></div><div class="tier-drop" role="list" aria-label="Low intelligence"></div></div>
           <div class="tier tier-notes"><label class="tier-head" for="saNotes"><span class="tier-name">Custom instructions</span></label><textarea id="saNotes" maxlength="4000" spellcheck="false"></textarea></div>
         </div></div></section>
-      <section class="tab-panel" id="panel-managers" role="tabpanel" aria-labelledby="tab-managers" data-panel="managers">
-        <div class="mg" id="mgList"></div>
-        <div class="mg-foot"><span class="set-name">Own presets and skills</span><button type="button" class="mg-open" id="mgOpen">Open folder</button></div>
-      </section>
-      <section class="tab-panel" id="panel-automations" role="tabpanel" aria-labelledby="tab-automations" data-panel="automations">
-        <div class="au" id="auList"></div>
-        <div class="au-foot">
-          <div class="set-row"><span class="set-name">Keep running when closed</span><div class="seg" role="radiogroup" aria-label="Keep running when closed" data-key="zenith-au-background"><span class="seg-glow"></span><button type="button" role="radio" data-v="off">Off</button><button type="button" role="radio" data-v="on">On</button></div></div>
-          <div class="set-row"><span class="set-name">Start with Windows</span><div class="seg" role="radiogroup" aria-label="Start with Windows" data-key="zenith-au-login"><span class="seg-glow"></span><button type="button" role="radio" data-v="off">Off</button><button type="button" role="radio" data-v="on">On</button></div></div>
-        </div>
-      </section>
     </div>
   </div>
 "#;
@@ -360,6 +371,31 @@ pub const NEWTAB_BODY: &str = r#"
   </main>
 "#;
 
+pub const MASKOT_BODY: &str = r#"
+<div class="mk-root" id="mkRoot">
+  <div class="mk-orb-zone" id="mkOrbZone">
+    <div class="agent-orb mk-orb" id="mkOrb" aria-label="Zenith Maskot — drag to move, scroll to resize, double-click to open Zenith">
+      <canvas></canvas>
+    </div>
+  </div>
+  <div class="mk-chat" id="mkChat" data-empty="1">
+    <div class="mk-log" id="mkLog" aria-live="polite"></div>
+    <form class="mk-bar" id="mkForm" autocomplete="off">
+      <input class="mk-input" id="mkInput" type="text" placeholder="Ask Zenith…" spellcheck="false" autocomplete="off">
+      <button type="button" class="mk-icon-btn" id="mkNew" title="New chat" aria-label="New chat" hidden>
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>
+      </button>
+      <button type="button" class="mk-icon-btn" id="mkOpen" title="Open Zenith" aria-label="Open Zenith">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5h4v4M13.5 2.5L7.5 8.5M12.5 9.5v3a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 4 3.5h3"/></svg>
+      </button>
+      <button type="submit" class="mk-send" id="mkSend" aria-label="Send">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.5V3.5M4.5 7L8 3.5 11.5 7"/></svg>
+      </button>
+    </form>
+  </div>
+</div>
+"#;
+
 pub fn body_for_page(page: &str) -> &'static str {
     match page {
         "index" => INDEX_BODY,
@@ -367,6 +403,7 @@ pub fn body_for_page(page: &str) -> &'static str {
         "note" => NOTE_BODY,
         "mdview" => MDVIEW_BODY,
         "browser-newtab" => NEWTAB_BODY,
+        "maskot" => MASKOT_BODY,
         _ => "",
     }
 }

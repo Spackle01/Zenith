@@ -9,7 +9,6 @@ pub mod html;
 pub mod managers_view;
 pub mod md;
 pub mod melt;
-pub mod news_view;
 pub mod note_view;
 pub mod orb;
 pub mod panels;
@@ -103,9 +102,6 @@ pub fn dispatch(op: &str, p: &Value) -> Result<Value, String> {
     }
     if op.starts_with("ui.note.") {
         return note_view::dispatch(op, p);
-    }
-    if op.starts_with("ui.news.") {
-        return news_view::dispatch(op, p);
     }
     if op.starts_with("ui.ds.") {
         return design_studio_view::dispatch(op, p);

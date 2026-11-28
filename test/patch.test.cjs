@@ -146,7 +146,7 @@ test('refusals: an existing file added, a missing file updated, the same file tw
   assert.match((await run(P('*** Delete File: r'))).error, /Not a file: r/);
   assert.match((await run(P('*** Add File: ../outside.txt', '+x'))).error, /outside the workspace/);
   assert.equal(get('r/exists.txt'), 'x\n');
-  assert.equal((await run('')).error, 'patch is required.');
+  assert.match((await run('')).error, /^apply_patch failed: patch is required .*use write .* or targeted edit calls instead\.$/);
   assert.match((await run('not a patch')).error, /must start with.*Nothing was changed/);
 });
 

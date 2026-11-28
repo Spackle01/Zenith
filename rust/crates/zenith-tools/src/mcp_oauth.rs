@@ -123,3 +123,98 @@ pub fn record_of(payload: &Value, prev: Option<&Value>, extra: &Value, now_ms: i
         "resource": pick("resource"),
     })
 }
+
+/// Validate OAuth authorization server metadata (`authorization_endpoint`, `token_endpoint`, PKCE S256).
+pub fn validate_discovery_meta(p: &Value) -> Result<Value, String> {
+    let meta = &p["meta"];
+    for k in ["authorization_endpoint", "token_endpoint"] {
+        let Some(url) = meta.get(k).and_then(Value::as_str) else {
+            return Err(format!(
+                "The sign-in server does not name its {}.",
+                k.replace('_', " ")
+            ));
+        };
+        crate::mcp::check_endpoint(url)?;
+    }
+    if let Some(reg) = meta
+        .get("registration_endpoint")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        crate::mcp::check_endpoint(reg)?;
+    }
+    if let Some(methods) = meta
+        .get("code_challenge_methods_supported")
+        .and_then(Value::as_array)
+        && !methods.iter().any(|v| v.as_str() == Some("S256"))
+    {
+        return Err("The sign-in server does not support PKCE (S256), which is required.".to_string());
+    }
+    let challenge_scope = p["challenge"]["scope"].as_str().unwrap_or("");
+    let scope = if challenge_scope.is_empty() {
+        p["prm"]["scopes_supported"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default()
+    } else {
+        challenge_scope.to_string()
+    };
+    Ok(json!({ "scope": scope }))
+}
+
+/// Build an OAuth callback HTML page (`mcp-oauth.cjs` `listenForCode`).
+#[must_use]
+pub fn callback_html(text: &str) -> String {
+    format!(
+        "<!doctype html><meta charset=\"utf-8\"><title>Zenith</title><body style=\"font:16px system-ui;display:grid;place-items:center;height:90vh;color:#222\"><p>{text}</p>"
+    )
+}
+
+/// Format an OAuth registration or token endpoint failure message.
+#[must_use]
+pub fn format_oauth_error(kind: &str, status: u16, body: &Value) -> String {
+    let prefix = if kind == "register" {
+        "The sign-in server refused the registration"
+    } else {
+        "The sign-in server did not give a token"
+    };
+    let detail = body
+        .get("error_description")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| body.get("error").and_then(Value::as_str).filter(|s| !s.is_empty()));
+    if let Some(d) = detail {
+        format!("{prefix}: {d}.")
+    } else {
+        format!("{prefix} (HTTP {status}).")
+    }
+}
+
+#[cfg(test)]
+mod oauth_extra_tests {
+    use super::*;
+
+    #[test]
+    fn oauth_meta_and_error_formatting() {
+        let ok = validate_discovery_meta(&json!({
+            "meta": {
+                "authorization_endpoint": "https://auth.example.com/authorize",
+                "token_endpoint": "https://auth.example.com/token",
+                "code_challenge_methods_supported": ["S256"]
+            },
+            "challenge": {},
+            "prm": { "scopes_supported": ["read", "write"] }
+        }))
+        .expect("valid meta");
+        assert_eq!(ok["scope"], json!("read write"));
+        assert_eq!(
+            format_oauth_error("token", 400, &json!({ "error": "invalid_grant" })),
+            "The sign-in server did not give a token: invalid_grant."
+        );
+    }
+}

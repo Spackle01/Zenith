@@ -44,8 +44,33 @@ pub fn mime_for_ext(ext: &str) -> &'static str {
     }
 }
 
+fn strip_win_verbatim(p: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = p.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    p
+}
+
 fn norm_cmp_path(p: &Path) -> String {
-    let s = p.to_string_lossy().replace('\\', "/");
+    let raw = p.to_string_lossy().replace('\\', "/");
+    let s = if cfg!(windows) {
+        if let Some(rest) = raw.strip_prefix("//?/UNC/").or_else(|| raw.strip_prefix("//?/unc/")) {
+            format!("//{rest}")
+        } else if let Some(rest) = raw.strip_prefix("//?/") {
+            rest.to_string()
+        } else {
+            raw
+        }
+    } else {
+        raw
+    };
     if cfg!(windows) {
         s.to_ascii_lowercase()
     } else {
@@ -71,8 +96,10 @@ pub fn allowed_path(raw: &str, workspace: Option<&Path>, home: &Path) -> Option<
     } else {
         std::env::current_dir().ok()?.join(candidate)
     };
-    let clean = std::fs::canonicalize(&abs).unwrap_or(abs);
-    if workspace.is_some_and(|w| inside(w, &clean)) || inside(home, &clean) {
+    let clean = strip_win_verbatim(std::fs::canonicalize(&abs).unwrap_or(abs));
+    let home_clean = strip_win_verbatim(std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf()));
+    let ws_clean = workspace.map(|w| strip_win_verbatim(std::fs::canonicalize(w).unwrap_or_else(|_| w.to_path_buf())));
+    if ws_clean.as_deref().is_some_and(|w| inside(w, &clean)) || inside(&home_clean, &clean) {
         Some(clean)
     } else {
         None
@@ -138,12 +165,6 @@ pub fn note_bounds(geo: &Value, count: usize, area: Option<&Value>) -> Value {
 }
 
 #[must_use]
-pub fn check_news_image_url(raw: &str) -> bool {
-    let lower = raw.trim().to_ascii_lowercase();
-    lower.starts_with("https://") || lower.starts_with("http://")
-}
-
-#[must_use]
 pub fn check_update_url(raw: &str, allow_http: bool) -> Value {
     let Some(caps) = URL_PARTS_RE.captures(raw.trim()) else {
         return json!({ "ok": false, "error": "Not an address." });
@@ -197,72 +218,6 @@ pub fn updater_confirm_spec(current: &str, version: &str, size: u64, notes: &str
     })
 }
 
-fn expand_home_path(raw: &str, workspace: Option<&Path>, home: &Path) -> Option<PathBuf> {
-    let s = raw.trim();
-    if s.is_empty() {
-        return None;
-    }
-    let expanded = if s == "~" {
-        home.to_path_buf()
-    } else if let Some(rest) = s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\")) {
-        home.join(rest)
-    } else {
-        let cand = Path::new(s);
-        if cand.is_absolute() {
-            cand.to_path_buf()
-        } else {
-            workspace.unwrap_or(home).join(cand)
-        }
-    };
-    allowed_path(&expanded.to_string_lossy(), workspace, home)
-}
-
-#[must_use]
-pub fn news_file_op(op: &str, raw: &str, workspace: Option<&Path>, home: &Path, max_bytes: usize) -> Value {
-    let Some(abs) = expand_home_path(raw, workspace, home) else {
-        return Value::Null;
-    };
-    let Ok(meta) = std::fs::metadata(&abs) else {
-        return Value::Null;
-    };
-    if !meta.is_file() {
-        return Value::Null;
-    }
-    let mtime_ms = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-    match op {
-        "stat" => json!(format!("{mtime_ms}|{}", meta.len())),
-        "info" => json!({
-            "path": abs.to_string_lossy().into_owned(),
-            "name": abs.file_name().and_then(|s| s.to_str()).unwrap_or(""),
-            "size": meta.len(),
-        }),
-        "read" => {
-            use std::io::{Read, Seek, SeekFrom};
-            let len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
-            if len <= max_bytes {
-                return std::fs::read_to_string(&abs).map_or(Value::Null, Value::String);
-            }
-            let Ok(mut f) = std::fs::File::open(&abs) else {
-                return Value::Null;
-            };
-            let start = meta.len().saturating_sub(u64::try_from(max_bytes).unwrap_or(u64::MAX));
-            if f.seek(SeekFrom::Start(start)).is_err() {
-                return Value::Null;
-            }
-            let mut buf = vec![0u8; max_bytes];
-            let Ok(n) = f.read(&mut buf) else {
-                return Value::Null;
-            };
-            json!(String::from_utf8_lossy(&buf[..n]).into_owned())
-        }
-        _ => Value::Null,
-    }
-}
-
 fn percent_decode(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -289,9 +244,6 @@ pub fn parse_zenith_url(url_str: &str, workspace: Option<&Path>, home: &Path) ->
     let (host_part, tail) = rest.split_once('/').unwrap_or((rest, ""));
     let host = host_part.split(['?', '#']).next().unwrap_or("");
     let path_only = tail.split(['?', '#']).next().unwrap_or("");
-    if host == "news" {
-        return json!({ "kind": "news", "id": path_only });
-    }
     if host == "component" {
         return json!({ "kind": "component", "id": percent_decode(path_only) });
     }
@@ -333,4 +285,235 @@ pub fn parse_zenith_url(url_str: &str, workspace: Option<&Path>, home: &Path) ->
         "abs": abs.to_string_lossy().into_owned(),
         "mime": mime_for_ext(ext),
     })
+}
+
+const MD_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Read a markdown file for the standalone markdown viewer window (`main.cjs`).
+#[must_use]
+pub fn read_markdown_file(abs: &Path) -> Value {
+    let meta = match std::fs::metadata(abs) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return json!({ "ok": false, "error": "This file is gone." });
+        }
+        Err(_) => return json!({ "ok": false, "error": "This file could not be read." }),
+    };
+    if !meta.is_file() {
+        return json!({ "ok": false, "error": "This is not a file." });
+    }
+    if meta.len() > MD_MAX_BYTES {
+        return json!({ "ok": false, "error": "This file is too large to draw." });
+    }
+    match std::fs::read_to_string(abs) {
+        Ok(text) => json!({
+            "ok": true,
+            "path": abs.to_string_lossy().into_owned(),
+            "name": abs.file_name().map_or_else(String::new, |s| s.to_string_lossy().into_owned()),
+            "dir": abs.parent().map_or_else(String::new, |s| s.to_string_lossy().into_owned()),
+            "text": text,
+        }),
+        Err(_) => json!({ "ok": false, "error": "This file could not be read." }),
+    }
+}
+
+/// Compute cascaded bounds for a standalone markdown viewer window.
+#[must_use]
+pub fn md_window_bounds(area: &Value, open_count: usize) -> Value {
+    let ax = area.get("x").and_then(Value::as_i64).unwrap_or(0);
+    let ay = area.get("y").and_then(Value::as_i64).unwrap_or(0);
+    let aw = area.get("width").and_then(Value::as_i64).unwrap_or(1200);
+    let ah = area.get("height").and_then(Value::as_i64).unwrap_or(900);
+    let width = 760_i64.min((aw - 80).max(380));
+    let height = 780_i64.min((ah - 80).max(280));
+    let n = i64::try_from(open_count % 6).unwrap_or(0);
+    json!({
+        "width": width,
+        "height": height,
+        "x": ax + (aw - width) / 2 + n * 28,
+        "y": ay + (ah - height) / 2 + n * 28,
+    })
+}
+
+/// Compute centered settings window bounds relative to parent window bounds.
+#[must_use]
+pub fn settings_window_bounds(parent: Option<&Value>, width: i64, height: i64) -> Value {
+    if let Some(b) = parent.filter(|v| v.is_object()) {
+        let bx = b.get("x").and_then(Value::as_i64).unwrap_or(0);
+        let by = b.get("y").and_then(Value::as_i64).unwrap_or(0);
+        let bw = b.get("width").and_then(Value::as_i64).unwrap_or(width);
+        let bh = b.get("height").and_then(Value::as_i64).unwrap_or(height);
+        json!({
+            "width": width,
+            "height": height,
+            "x": bx + (bw - width) / 2,
+            "y": by + (bh - height) / 2,
+        })
+    } else {
+        json!({ "width": width, "height": height, "center": true })
+    }
+}
+
+/// Sanitize a filename suggested to the save-as dialog (`main.cjs`).
+#[must_use]
+pub fn sanitize_save_filename(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_us = false;
+    for ch in raw.chars() {
+        let bad = matches!(ch, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            || (ch as u32) <= 0x1f;
+        if bad {
+            if !prev_us {
+                out.push('_');
+                prev_us = true;
+            }
+        } else {
+            out.push(ch);
+            prev_us = false;
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        "snippet.txt".to_string()
+    } else {
+        trimmed.chars().take(120).collect()
+    }
+}
+
+/// Classify how `fs:open` should open an allowed local file path.
+#[must_use]
+pub fn classify_open_target(path_str: &str) -> &'static str {
+    let ext = Path::new(path_str)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") {
+        "browser"
+    } else if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown") {
+        "markdown"
+    } else {
+        "external"
+    }
+}
+
+/// Project plugin records merged with UI appearance error overlays (`main.cjs` `pluginState`).
+#[must_use]
+pub fn project_plugin_state(records: &[Value], ui_errors: &Value) -> Value {
+    let err_map = ui_errors.as_object();
+    let out: Vec<Value> = records
+        .iter()
+        .map(|rec| {
+            let id = rec.get("id").and_then(Value::as_str).unwrap_or("");
+            let ui_err = err_map.and_then(|m| m.get(id)).and_then(Value::as_str);
+            let status = if ui_err.is_some() {
+                Value::String("error".to_string())
+            } else {
+                rec.get("status").cloned().unwrap_or(Value::Null)
+            };
+            let error = ui_err.map_or_else(
+                || rec.get("error").cloned().unwrap_or(Value::Null),
+                |s| Value::String(s.to_string()),
+            );
+            json!({
+                "id": rec.get("id").cloned().unwrap_or(Value::Null),
+                "name": rec.get("name").cloned().unwrap_or(Value::Null),
+                "version": rec.get("version").cloned().unwrap_or(Value::Null),
+                "description": rec.get("description").cloned().unwrap_or(Value::Null),
+                "repository": rec.get("repository").cloned().unwrap_or(Value::Null),
+                "enabled": rec.get("enabled").cloned().unwrap_or(Value::Null),
+                "status": status,
+                "error": error,
+                "capabilities": rec.get("capabilities").cloned().unwrap_or(Value::Null),
+                "kind": rec.get("kind").cloned().unwrap_or(Value::Null),
+                "notes": rec.get("notes").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    Value::Array(out)
+}
+
+/// Read or write a workspace-relative Design Studio file safely.
+#[must_use]
+pub fn studio_file_op(op: &str, root: &Path, rel: &str, content: Option<&str>) -> Value {
+    let Some(loc) = safe_studio_path(root, rel) else {
+        return json!({ "ok": false, "error": "Invalid workspace file path." });
+    };
+    let abs = loc["abs"].as_str().unwrap_or("");
+    let clean_rel = loc["rel"].as_str().unwrap_or("");
+    match op {
+        "read" => match std::fs::read_to_string(abs) {
+            Ok(text) => json!({ "ok": true, "path": clean_rel, "content": text }),
+            Err(_) => json!({ "ok": false, "error": format!("Could not read {clean_rel}") }),
+        },
+        "write" => {
+            let Some(text) = content else {
+                return json!({ "ok": false, "error": "Missing content." });
+            };
+            let abs_path = Path::new(abs);
+            if let Some(parent) = abs_path.parent()
+                && let Err(e) = std::fs::create_dir_all(parent)
+            {
+                return json!({ "ok": false, "error": e.to_string() });
+            }
+            if let Err(e) = std::fs::write(abs_path, text) {
+                return json!({ "ok": false, "error": e.to_string() });
+            }
+            let lower = clean_rel.to_ascii_lowercase();
+            let is_component =
+                lower.starts_with("components/") || lower.starts_with("design/components/");
+            json!({ "ok": true, "path": clean_rel, "isComponent": is_component })
+        }
+        _ => json!({ "ok": false, "error": "Unknown studio file op." }),
+    }
+}
+
+/// Format tray automation count label (`main.cjs` `refreshTray`).
+#[must_use]
+pub fn tray_automation_label(count: usize) -> String {
+    if count == 1 {
+        "1 automation on".to_string()
+    } else {
+        format!("{count} automations on")
+    }
+}
+
+/// Format an automation completion notification `{ title, body }`.
+#[must_use]
+pub fn automation_notification(task_name: &str, ok: bool, summary: &str) -> Value {
+    let body = if ok {
+        summary.to_string()
+    } else {
+        format!("The run did not finish: {summary}")
+    };
+    json!({
+        "title": format!("Zenith \u{00b7} {task_name}"),
+        "body": body,
+    })
+}
+
+#[cfg(test)]
+mod meta_extra_tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_and_classify_helpers() {
+        assert_eq!(sanitize_save_filename("foo/bar:baz?.md"), "foo_bar_baz_.md");
+        assert_eq!(sanitize_save_filename("   "), "snippet.txt");
+        assert_eq!(classify_open_target("index.HTML"), "browser");
+        assert_eq!(classify_open_target("README.md"), "markdown");
+        assert_eq!(classify_open_target("photo.png"), "external");
+    }
+
+    #[test]
+    fn window_bounds_and_plugin_projection() {
+        let md = md_window_bounds(&json!({ "x": 0, "y": 0, "width": 1440, "height": 900 }), 1);
+        assert_eq!(md["width"], json!(760));
+        assert_eq!(md["height"], json!(780));
+        let proj = project_plugin_state(
+            &[json!({ "id": "p1", "name": "P1", "status": "enabled", "error": null })],
+            &json!({ "p1": "Appearance: bad css" }),
+        );
+        assert_eq!(proj[0]["status"], json!("error"));
+        assert_eq!(proj[0]["error"], json!("Appearance: bad css"));
+    }
 }

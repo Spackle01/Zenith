@@ -9,9 +9,34 @@ use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
 
+pub mod acquisition;
+
 const MAX_FILES: usize = 5000;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_MODULES: u64 = 512 * 1024 * 1024;
+
+/// Load and sanitize the on-disk registry, preserving unreadable registries for recovery.
+pub fn read_registry(root: &Path, timestamp: u64) -> Result<Value, String> {
+    fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    let file = root.join("registry.json");
+    let loaded = match fs::read_to_string(&file) {
+        Ok(text) => serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+        Err(e) => Err(e.to_string()),
+    };
+    match loaded {
+        Ok(value) => {
+            let records: Vec<_> = value["plugins"].as_array().into_iter().flatten()
+                .filter_map(|raw| crate::inspect::sanitize_record(raw, root))
+                .collect();
+            Ok(json!({ "records": records }))
+        }
+        Err(error) => {
+            let _ = fs::rename(file, root.join(format!("registry.json.corrupt-{timestamp}")));
+            Ok(json!({ "records": [], "error": format!("Plugin registry could not be read: {error}") }))
+        }
+    }
+}
 
 static SEG_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_.-]+$").expect("seg re"));
@@ -886,4 +911,257 @@ pub fn verify_plugin_dir(dir: &Path, extra: Option<&Value>) -> Result<Value, Str
     }
     inspect_tree(dir, true).map_err(|e| format!("Plugin files are invalid: {e}"))?;
     crate::inspect::inspect_package(dir, extra).map_err(|e| format!("Plugin files are invalid: {e}"))
+}
+
+/// Check if an ID is safe for plugin directory operations (`^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$`).
+#[must_use]
+pub fn is_safe_plugin_id(id: &str) -> bool {
+    let b = id.as_bytes();
+    if b.is_empty() || b.len() > 80 {
+        return false;
+    }
+    let is_alnum = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    if !is_alnum(b[0]) || !is_alnum(b[b.len() - 1]) {
+        return false;
+    }
+    b.iter().all(|&c| is_alnum(c) || c == b'-')
+}
+
+/// Check if an npm package name matches `^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$`.
+#[must_use]
+pub fn is_valid_npm_name(name: &str) -> bool {
+    let seg_ok = |s: &str| {
+        let b = s.as_bytes();
+        !b.is_empty()
+            && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+            && b.iter()
+                .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'~' | b'-'))
+    };
+    if let Some(rest) = name.strip_prefix('@') {
+        let Some((scope, pkg)) = rest.split_once('/') else {
+            return false;
+        };
+        seg_ok(scope) && seg_ok(pkg)
+    } else {
+        seg_ok(name)
+    }
+}
+
+/// Build the record + approval payload for installing a registry-discovered MCP server.
+#[must_use]
+pub fn build_install_mcp_payload(p: &Value) -> Value {
+    let id = p.get("id").and_then(Value::as_str).unwrap_or("");
+    let repo_url = p["repo"]["url"].as_str().unwrap_or("");
+    let mcp = &p["mcp"];
+    let name = mcp.get("name").cloned().unwrap_or(Value::Null);
+    let version = mcp.get("version").cloned().unwrap_or(Value::Null);
+    let description = mcp.get("description").cloned().unwrap_or(Value::Null);
+    let pkg = mcp.get("package").cloned().unwrap_or(Value::Null);
+    let args = mcp.get("args").cloned().unwrap_or_else(|| json!([]));
+    let warning = p.get("warning").and_then(Value::as_str).unwrap_or("");
+
+    let manifest = json!({ "mcp": { "package": pkg, "version": version, "args": args } });
+    let mcp_cfg = json!({ "package": pkg, "version": version, "args": args, "command": "", "env": {} });
+    let record = json!({
+        "id": id,
+        "name": name,
+        "version": version,
+        "description": description,
+        "repository": repo_url,
+        "commit": Value::Null,
+        "directory": Value::Null,
+        "enabled": true,
+        "status": "enabled",
+        "error": Value::Null,
+        "capabilities": ["mcp"],
+        "manifest": manifest,
+        "mcp": mcp_cfg,
+    });
+    let info_for_user = json!({
+        "id": id,
+        "name": name,
+        "version": version,
+        "description": description,
+        "repository": repo_url,
+        "commit": Value::Null,
+        "capabilities": ["mcp"],
+        "manifest": manifest,
+        "dependencies": {},
+        "requiresDependencies": false,
+        "mcp": mcp_cfg,
+        "warning": warning,
+    });
+    json!({ "record": record, "infoForUser": info_for_user })
+}
+
+/// Plan marketplace selection during `acquire()` in `plugin-store.cjs`.
+#[must_use]
+pub fn plan_marketplace_pick(p: &Value) -> Value {
+    let market = &p["market"];
+    let want_plugin = p.get("wantPlugin").and_then(Value::as_str).unwrap_or("");
+    let depth = usize::try_from(p.get("depth").and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0);
+    let sub = p.get("sub").and_then(Value::as_str).unwrap_or("");
+    let plugins = market
+        .get("plugins")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let market_name = market.get("name").and_then(Value::as_str).unwrap_or("");
+
+    let name = if !want_plugin.is_empty() {
+        want_plugin
+    } else if plugins.len() == 1 {
+        plugins[0].get("name").and_then(Value::as_str).unwrap_or("")
+    } else {
+        ""
+    };
+    if name.is_empty() {
+        let choose: Vec<Value> = plugins
+            .iter()
+            .map(|pl| {
+                let kind = pl["source"]["kind"].as_str().unwrap_or("");
+                json!({
+                    "name": pl["name"],
+                    "description": pl["description"],
+                    "version": pl["version"],
+                    "category": pl["category"],
+                    "ok": kind != "unsupported",
+                    "why": pl["source"]["why"].as_str().unwrap_or(""),
+                })
+            })
+            .collect();
+        return json!({ "action": "choose", "choose": choose, "marketplace": market_name });
+    }
+    let Some(pick) = plugins
+        .iter()
+        .find(|pl| pl.get("name").and_then(Value::as_str) == Some(name))
+    else {
+        return json!({ "action": "error", "error": format!("The marketplace \"{market_name}\" has no plugin named \"{name}\".") });
+    };
+    let source_kind = pick["source"]["kind"].as_str().unwrap_or("");
+    if source_kind == "unsupported" {
+        let why = pick["source"]["why"].as_str().unwrap_or("");
+        return json!({ "action": "error", "error": format!("\"{name}\" cannot be installed: {why}.") });
+    }
+    let extra = pick.get("entry").cloned().unwrap_or(Value::Null);
+    let mut listed: Option<Vec<String>> = None;
+    if extra.get("strict").and_then(Value::as_bool) == Some(false) {
+        let mut paths = Vec::new();
+        for k in ["skills", "commands", "agents"] {
+            match extra.get(k) {
+                Some(Value::String(s)) => paths.push(s.clone()),
+                Some(Value::Array(arr)) => {
+                    for v in arr {
+                        if let Some(s) = v.as_str() {
+                            paths.push(s.to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !paths.is_empty() {
+            listed = Some(paths);
+        }
+    }
+    if source_kind == "github" {
+        if depth > 0 {
+            return json!({ "action": "error", "error": "A marketplace plugin that points at another marketplace is not followed." });
+        }
+        return json!({
+            "action": "github",
+            "identity": name,
+            "extra": extra,
+            "repo": pick["source"]["repo"].as_str().unwrap_or(""),
+            "ref": pick["source"].get("ref").cloned().unwrap_or(Value::Null),
+            "path": pick["source"]["path"].as_str().unwrap_or(""),
+        });
+    }
+    let src_path = pick["source"]["path"].as_str().unwrap_or("");
+    let next_sub = [sub, src_path]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("/");
+    if !next_sub.is_empty() && !safe_relative(&next_sub) {
+        return json!({ "action": "error", "error": "The plugin folder in the marketplace is not a safe path." });
+    }
+    json!({
+        "action": "local",
+        "identity": name,
+        "extra": extra,
+        "listed": listed,
+        "sub": next_sub,
+    })
+}
+
+/// Plan sparse-checkout fetch patterns and optional post-download pruning patterns.
+#[must_use]
+pub fn plan_sparse_fetch(p: &Value) -> Value {
+    let sub = p.get("sub").and_then(Value::as_str).unwrap_or("");
+    let pkg = p.get("pkg");
+    let listed = p.get("listed").and_then(Value::as_array);
+    let narrow: Option<Vec<String>> = pkg
+        .filter(|v| v.is_object() && (v.get("zenith").is_some() || v.get("dsh").is_some()))
+        .and_then(crate::inspect::package_patterns);
+    let mut own = Vec::new();
+    if let Some(arr) = listed {
+        for item in arr {
+            let Some(raw) = item.as_str() else { continue };
+            let mut s = raw.trim();
+            while let Some(rest) = s.strip_prefix("./") {
+                s = rest.trim_start_matches('/');
+            }
+            let s = s.trim_end_matches('/');
+            if !s.is_empty() && safe_relative(s) {
+                let rel = if sub.is_empty() {
+                    s.to_string()
+                } else {
+                    format!("{sub}/{s}")
+                };
+                own.push(crate::inspect::sparse_literal(&rel, false));
+            }
+        }
+    }
+    let patterns = if !own.is_empty() {
+        own
+    } else if let Some(ref n) = narrow {
+        n.iter()
+            .map(|l| if sub.is_empty() { l.clone() } else { format!("/{sub}{l}") })
+            .collect()
+    } else if !sub.is_empty() {
+        vec![crate::inspect::sparse_literal(sub, true)]
+    } else {
+        vec!["/*".to_string()]
+    };
+    json!({ "patterns": patterns, "narrow": narrow })
+}
+
+#[cfg(test)]
+mod store_plan_tests {
+    use super::*;
+
+    #[test]
+    fn safe_plugin_id_and_npm_name() {
+        assert!(is_safe_plugin_id("my-plugin-1"));
+        assert!(!is_safe_plugin_id("../escape"));
+        assert!(!is_safe_plugin_id("-bad"));
+        assert!(is_valid_npm_name("@scope/pkg-name"));
+        assert!(is_valid_npm_name("plain.pkg"));
+        assert!(!is_valid_npm_name("BadName"));
+    }
+
+    #[test]
+    fn marketplace_pick_handles_multi_and_local() {
+        let market = json!({
+            "name": "m",
+            "plugins": [
+                { "name": "a", "description": "d", "version": "1", "category": "c", "source": { "kind": "local", "path": "plugins/a" }, "entry": {} },
+                { "name": "b", "description": "d2", "version": "1", "category": "c", "source": { "kind": "local", "path": "plugins/b" }, "entry": {} }
+            ]
+        });
+        assert_eq!(plan_marketplace_pick(&json!({ "market": market, "wantPlugin": "", "depth": 0, "sub": "" }))["action"], json!("choose"));
+        let local = plan_marketplace_pick(&json!({ "market": market, "wantPlugin": "a", "depth": 0, "sub": "" }));
+        assert_eq!(local["action"], json!("local"));
+        assert_eq!(local["sub"], json!("plugins/a"));
+    }
 }

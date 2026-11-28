@@ -6,6 +6,7 @@
 //! repeat-call & error-streak detection, token usage & step logs, and brief/prompt synthesis.
 
 pub mod brief;
+mod host;
 pub mod rpc;
 pub mod runtime;
 pub mod tools;

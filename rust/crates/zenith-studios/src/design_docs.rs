@@ -20,6 +20,21 @@ static BULLET_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(?:[-*]|\d+\.)\s+(.*)$").expect("bullet re"));
 static NO_LEAD_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(don.?t|do not|never|avoid)\b\s*:?\s*").expect("no lead"));
+static DECIMAL_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^-?\d+\.\d+$").expect("decimal re"));
+
+/// A front matter scalar as the brief prints it: numbers the way JavaScript's `String()` does
+/// (`1.0` -> `1`), empty strings and other values as nothing.
+fn scalar_text(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
+        Value::Number(n) => Some(match n.as_f64() {
+            Some(f) if n.is_f64() => format!("{f}"),
+            _ => n.to_string(),
+        }),
+        _ => None,
+    }
+}
 
 /// Parsed DESIGN.md document (YAML frontmatter as JSON object + remaining markdown body).
 #[derive(Debug, Clone, Serialize)]
@@ -96,6 +111,12 @@ fn parse_scalar(raw: &str) -> Value {
         && let Ok(n) = t.parse::<i64>()
     {
         return serde_json::json!(n);
+    }
+    // A plain decimal (`lineHeight: 1.0`, `1.32`) is a number in YAML too.
+    if DECIMAL_RE.is_match(t)
+        && let Ok(f) = t.parse::<f64>()
+    {
+        return serde_json::json!(f);
     }
     Value::String(unquote(t))
 }
@@ -305,10 +326,8 @@ fn tokens_css_with_yaml(
                 if k.eq_ignore_ascii_case("description") {
                     continue;
                 }
-                let val_str = match v {
-                    Value::String(s) if !s.trim().is_empty() => s.clone(),
-                    Value::Number(n) => n.to_string(),
-                    _ => continue,
+                let Some(val_str) = scalar_text(v) else {
+                    continue;
                 };
                 let clean_key = NON_WORD_DASH_RE.replace_all(k, "-");
                 lines.push(format!(
@@ -334,25 +353,23 @@ fn tokens_css_with_yaml(
             shown += 1;
             let mut bits = Vec::new();
             for field in ["fontFamily", "fontSize", "fontWeight"] {
-                if let Some(fv) = tobj.get(field) {
-                    let s = match fv {
-                        Value::String(st) => st.clone(),
-                        Value::Number(n) => n.to_string(),
-                        _ => String::new(),
-                    };
-                    if !s.is_empty() {
-                        bits.push(s);
-                    }
+                if let Some(s) = tobj.get(field).and_then(scalar_text) {
+                    bits.push(s);
                 }
             }
-            if let Some(lh) = tobj.get("lineHeight").and_then(Value::as_str)
-                && !lh.is_empty()
-            {
+            // `lineHeight: 1` and `lineHeight: 1.0` are numbers, not strings: print them too.
+            // A zero says nothing (as in the JavaScript original: `t.lineHeight ? ... : ''`).
+            let nonzero = |v: &Value| -> Option<String> {
+                if v.as_f64() == Some(0.0) {
+                    None
+                } else {
+                    scalar_text(v)
+                }
+            };
+            if let Some(lh) = tobj.get("lineHeight").and_then(nonzero) {
                 bits.push(format!("/{lh}"));
             }
-            if let Some(ls) = tobj.get("letterSpacing").and_then(Value::as_str)
-                && !ls.is_empty()
-            {
+            if let Some(ls) = tobj.get("letterSpacing").and_then(nonzero) {
                 bits.push(format!("tracking {ls}"));
             }
             if !bits.is_empty() {
@@ -494,4 +511,22 @@ pub fn brief(entry_desc: &str, md: &str, limit: usize) -> String {
         text = format!("{head}…");
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numeric_line_heights_are_printed_like_javascript() {
+        let md = "---\nname: T\ncolors:\n  ink: \"#111111\"\ntypography:\n  a:\n    fontFamily: Inter\n    fontWeight: 700\n    lineHeight: 1\n  b:\n    fontFamily: Inter\n    lineHeight: 1.0\n  c:\n    fontFamily: Inter\n    lineHeight: 1.32\n    letterSpacing: \"-0.02em\"\n  d:\n    fontFamily: Inter\n    lineHeight: 0.9\n    letterSpacing: 0\n---\n# T\n";
+        let css = tokens_css(&parse(md).front, 30, 6);
+        assert!(css.contains("/* type a: Inter 700 /1 */"), "{css}");
+        assert!(css.contains("/* type b: Inter /1 */"), "{css}");
+        assert!(
+            css.contains("/* type c: Inter /1.32 tracking -0.02em */"),
+            "{css}"
+        );
+        assert!(css.contains("/* type d: Inter /0.9 */"), "{css}");
+    }
 }

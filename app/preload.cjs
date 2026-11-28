@@ -1,13 +1,9 @@
 'use strict';
-
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
-
-const inv = (ch) => (...a) => ipcRenderer.invoke(ch, ...a);
-const snd = (ch) => (...a) => ipcRenderer.send(ch, ...a);
+const inv = (ch) => (...a) => ipcRenderer.invoke(ch, ...a), snd = (ch) => (...a) => ipcRenderer.send(ch, ...a);
 const on = (ch, map) => (fn) => {
   const l = (_e, v) => fn(map ? map(v) : v);
-  ipcRenderer.on(ch, l);
-  return () => ipcRenderer.removeListener(ch, l);
+  ipcRenderer.on(ch, l); return () => ipcRenderer.removeListener(ch, l);
 };
 const onceOn = (ch, arg) => (fn) => { ipcRenderer.on(ch, arg ? (_e, v) => fn(v || {}) : () => fn()); };
 const noteApi = (pfx) => ({
@@ -15,7 +11,6 @@ const noteApi = (pfx) => ({
   create: inv(`${pfx}:create`), remove: inv(`${pfx}:remove`), navigate: snd(`${pfx}:navigate`),
   flushed: snd(`${pfx}:flushed`), onFlush: onceOn(`${pfx}:flush`), onEdit: onceOn(`${pfx}:edit`, true),
 });
-
 contextBridge.exposeInMainWorld('zenith', {
   window: { minimize: snd('window:minimize'), toggleMaximize: snd('window:toggle-maximize'), close: snd('window:close'), onState: on('window:state') },
   app: { version: inv('app:version'), shownVersion: inv('app:shownVersion') },
@@ -58,15 +53,40 @@ contextBridge.exposeInMainWorld('zenith', {
     onComponentsChange: on('designStudio:components'), onPreview: on('designStudio:preview', (v) => v || {}),
   },
   update: { state: inv('update:state'), check: inv('update:check'), install: inv('update:install'), onChange: on('update:changed') },
-  fs: { open: inv('fs:open'), reveal: inv('fs:reveal'), saveAs: (text, name) => ipcRenderer.invoke('fs:saveAs', { text, name }), pathFor: (f) => { try { return (webUtils && typeof webUtils.getPathForFile === 'function' ? webUtils.getPathForFile(f) : f && f.path) || ''; } catch (e) { return ''; } } },
+  fs: { open: inv('fs:open'), reveal: inv('fs:reveal'), download: inv('fs:download'), saveAs: (text, name) => ipcRenderer.invoke('fs:saveAs', { text, name }), pathFor: (f) => { try { return (webUtils && typeof webUtils.getPathForFile === 'function' ? webUtils.getPathForFile(f) : f && f.path) || ''; } catch (e) { return ''; } } },
   git: { status: inv('git:status'), diff: inv('git:diff'), commit: inv('git:commit'), init: inv('git:init') },
   mdview: { get: inv('mdview:get'), external: inv('mdview:external'), onChange: on('mdview:changed') },
   library: { list: inv('library:list'), open: inv('library:open') },
+  skills: {
+    list: inv('skills:list'), tree: inv('skills:tree'), get: inv('skills:get'), search: inv('skills:search'),
+    readFile: inv('skills:readFile'), writeFile: inv('skills:writeFile'), patchFile: inv('skills:patchFile'),
+    rename: inv('skills:rename'), delete: inv('skills:delete'), validate: inv('skills:validate'),
+    importGithub: inv('skills:importGithub'), save: inv('skills:save'), scaffold: inv('skills:scaffold'),
+    observations: inv('skills:observations'), proposeUpdate: inv('skills:proposeUpdate'),
+    approveProposal: inv('skills:approveProposal'), dismissProposal: inv('skills:dismissProposal'),
+    onChange: on('skills:changed'),
+  },
   swarm: { list: inv('swarm:list'), reset: inv('swarm:reset'), onChange: on('swarm:changed') },
-  news: { list: inv('news:list'), onChange: on('news:changed') },
   workspace: { get: inv('workspace:get'), pick: inv('workspace:pick'), onChange: on('workspace:changed') },
   settings: { open: snd('settings:open') },
   theme: { set: snd('theme:set') },
+  maskot: {
+    state: inv('maskot:state'),
+    setEnabled: inv('maskot:setEnabled'),
+    reset: inv('maskot:reset'),
+    openApp: snd('maskot:openApp'),
+    replyAnchor: snd('maskot:anchor'),
+    dragStart: snd('maskot:dragStart'),
+    dragMove: snd('maskot:dragMove'),
+    dragEnd: snd('maskot:dragEnd'),
+    resizeScale: inv('maskot:resizeScale'),
+    setIgnoreMouse: snd('maskot:ignoreMouse'),
+    onChange: on('maskot:changed'),
+    onQueryAnchor: on('maskot:queryAnchor'),
+    onSuppressOrb: on('maskot:suppressOrb'),
+    onLayout: on('maskot:layout'),
+    onTheme: on('maskot:theme'),
+  },
   browser: {
     state: inv('browser:state'), open: inv('browser:open'), show: inv('browser:show'), hide: inv('browser:hide'),
     toggle: inv('browser:toggle'), closeTab: inv('browser:closeTab'), closeAll: inv('browser:closeAll'),

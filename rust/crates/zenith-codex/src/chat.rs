@@ -5,6 +5,19 @@ use serde_json::{Value, json};
 
 const MAX_PER_MESSAGE: usize = 8;
 
+/// Select the last prior user message when the new turn follows an assistant answer.
+fn continuation_anchor(messages: &[Value]) -> Option<&str> {
+    let (_, prior) = messages.split_last()?;
+    if prior.last()?["role"].as_str() != Some("assistant") {
+        return None;
+    }
+    prior
+        .iter()
+        .rev()
+        .find(|m| m["role"].as_str() == Some("user"))?["content"]
+        .as_str()
+}
+
 /// Keep up to 60 valid non-empty user/assistant chat messages and bounded attachment paths.
 pub fn clean_messages(list: &[Value]) -> Vec<Value> {
     let filtered: Vec<&Value> = list
@@ -161,13 +174,37 @@ fn parse_goal_arg(req: &Value) -> Option<Value> {
     Some(json!({ "objective": objective, "max": max }))
 }
 
-fn build_skill_query(design_format: &str, msgs: &[Value]) -> (bool, String) {
+fn build_skill_query(design_format: &str, msgs: &[Value]) -> (bool, bool, bool, bool, String) {
     let re_plugins = regex::Regex::new(r"(?i)\b(?:plugins?|mcp)\b|/plugin").expect("plugins re");
-    let wants_plugins = msgs.iter().any(|m| {
-        m.get("content")
-            .and_then(Value::as_str)
-            .is_some_and(|s| re_plugins.is_match(s))
-    });
+    let re_managers =
+        regex::Regex::new(r"(?i)\b(?:managers?|presets?|node\s+graph)\b|/managers?").expect("managers re");
+    let re_design =
+        regex::Regex::new(r"(?i)/design\b|/brand\b|/component\b|\bdesign\s+(?:system|guide|tokens?|style)\b|\bstyle\s+guide\b")
+            .expect("design re");
+    let re_browser = regex::Regex::new(
+        r"(?i)https?://|\b(?:www\.|localhost|127\.0\.0\.1|browser|website|webpage|web\s*page|click|navigate|screenshot|scrape|form|login|sign\s*in)\b|\.html?\b",
+    )
+    .expect("browser re");
+    let mut wants_plugins = false;
+    let mut wants_managers = false;
+    let mut wants_design = !design_format.is_empty();
+    let mut wants_browser = false;
+    for m in msgs {
+        if let Some(s) = m.get("content").and_then(Value::as_str) {
+            if !wants_plugins && re_plugins.is_match(s) {
+                wants_plugins = true;
+            }
+            if !wants_managers && re_managers.is_match(s) {
+                wants_managers = true;
+            }
+            if !wants_design && re_design.is_match(s) {
+                wants_design = true;
+            }
+            if !wants_browser && re_browser.is_match(s) {
+                wants_browser = true;
+            }
+        }
+    }
     let mut q_parts = Vec::new();
     if !design_format.is_empty() {
         q_parts.push(design_format);
@@ -179,7 +216,13 @@ fn build_skill_query(design_format: &str, msgs: &[Value]) -> (bool, String) {
             q_parts.push(c);
         }
     }
-    (wants_plugins, q_parts.join(" ").chars().take(800).collect())
+    (
+        wants_plugins,
+        wants_managers,
+        wants_design,
+        wants_browser,
+        q_parts.join(" ").chars().take(800).collect(),
+    )
 }
 
 /// Prepare normalized chat send flags, session id, goal parameters, and prompt options.
@@ -217,7 +260,8 @@ pub fn prep_send(params: &Value) -> Value {
     } else {
         None
     };
-    let (wants_plugins, skill_query) = build_skill_query(&design_format, msgs);
+    let (wants_plugins, wants_managers, wants_design, wants_browser, skill_query) =
+        build_skill_query(&design_format, msgs);
     let session = req.get("session").and_then(Value::as_str).filter(|s| is_valid_session_id(s)).unwrap_or(req_id).to_string();
     let effort_want = map_effort(req.get("effort").and_then(Value::as_str).unwrap_or("high"));
 
@@ -230,6 +274,7 @@ pub fn prep_send(params: &Value) -> Value {
         "designFormat": design_format,
         "projectHint": project_hint,
         "session": session,
+        "continuationAnchor": continuation_anchor(msgs),
         "effortWant": effort_want,
         "opts": {
             "studio": studio_id,
@@ -242,7 +287,11 @@ pub fn prep_send(params: &Value) -> Value {
             "decision": has_decision && !planning,
             "grant": has_decision && !solo && !planning,
             "brain": brain_on,
+            "scoped": true,
             "plugins": wants_plugins,
+            "managers": wants_managers,
+            "design": wants_design || studio_id == "design",
+            "browser": wants_browser,
             "skillQuery": skill_query,
         }
     })
@@ -323,4 +372,191 @@ pub fn follow_up_nudges(params: &Value) -> Option<Value> {
         "Writing to the brain"
     };
     Some(json!({ "nudge": owned.join("\n\n"), "label": label }))
+}
+
+/// Assemble the user turn input string and CLI resume input for `chat.cjs` `send()`.
+#[must_use]
+pub fn assemble_send_input(p: &Value) -> Value {
+    let latest = p.get("latest").and_then(Value::as_str).unwrap_or("");
+    let with_files = p.get("withFiles").and_then(Value::as_str).unwrap_or("");
+    let mut input = format!("{latest}{with_files}");
+
+    let pb = p.get("projectBrief").and_then(Value::as_str).unwrap_or("");
+    let wm = p.get("workspaceMap").and_then(Value::as_str).unwrap_or("");
+    if !pb.is_empty() || !wm.is_empty() {
+        let mut overview = Vec::new();
+        if !pb.is_empty() {
+            overview.push(pb);
+        }
+        if !wm.is_empty() {
+            overview.push(wm);
+        }
+        input.push_str("\n\n[Workspace overview]\n");
+        input.push_str(&overview.join("\n"));
+    }
+
+    for key in ["stateNote", "teamRestoredNote"] {
+        if let Some(s) = p.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            input.push_str("\n\n");
+            input.push_str(s);
+        }
+    }
+    if let Some(hc) = p
+        .get("hookContext")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        input.push_str("\n\nFrom a plugin hook, with the message:\n");
+        input.push_str(hc);
+    }
+    if let Some(sc) = p
+        .get("sessionStartContext")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        input.push_str("\n\nFrom a plugin hook, at the start of the conversation:\n");
+        input.push_str(sc);
+    }
+    if let Some(rn) = p
+        .get("resumedNote")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        input.push_str("\n\n");
+        input.push_str(rn);
+        if let Some(mw) = p
+            .get("meanwhile")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            input.push_str("\n\n");
+            input.push_str(mw);
+        }
+    }
+    if let Some(gr) = p
+        .get("goalRoundNote")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        input.push_str("\n\n");
+        input.push_str(gr);
+    }
+
+    json!({ "input": input })
+}
+
+/// Build the CLI resume input after `messageWithPictures` completes.
+#[must_use]
+pub fn build_resume_input(p: &Value) -> String {
+    let continued = p.get("continued").and_then(Value::as_bool).unwrap_or(false);
+    if !continued {
+        return String::new();
+    }
+    let cli_input = p.get("cliInput").and_then(Value::as_str).unwrap_or("");
+    let mode_changed = p.get("modeChanged").and_then(Value::as_bool).unwrap_or(false);
+    let has_cli_ref = p.get("hasCliRef").and_then(Value::as_bool).unwrap_or(false);
+    if mode_changed && has_cli_ref {
+        let sys = p.get("sys").and_then(Value::as_str).unwrap_or("");
+        format!(
+            "Zenith changed the work configuration. These instructions apply from this turn onward:\n\n{sys}\n\nLatest user message:\n{cli_input}"
+        )
+    } else {
+        cli_input.to_string()
+    }
+}
+
+/// Assemble team news messages after waiting for pending subagents.
+#[must_use]
+pub fn assemble_team_news(p: &Value) -> Value {
+    let mut parts: Vec<String> = Vec::new();
+    for key in ["progressNote", "reportsMessage"] {
+        if let Some(s) = p.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            parts.push(s.to_string());
+        }
+    }
+    if let Some(inbox) = p.get("inbox").and_then(Value::as_array) {
+        for item in inbox {
+            if let Some(s) = item.as_str().filter(|s| !s.is_empty()) {
+                parts.push(s.to_string());
+            }
+        }
+    }
+    if let Some(still) = p.get("still").and_then(Value::as_array)
+        && !still.is_empty()
+    {
+        let labels: Vec<String> = still
+            .iter()
+            .map(|a| {
+                let id = a.get("id").and_then(Value::as_str).unwrap_or("");
+                let name = a.get("name").and_then(Value::as_str).unwrap_or("");
+                format!("{id} \u{201c}{name}\u{201d}")
+            })
+            .collect();
+        parts.push(format!("Still working: {}.", labels.join(", ")));
+    }
+    if parts.is_empty() {
+        Value::Null
+    } else {
+        Value::String(parts.join("\n\n"))
+    }
+}
+
+/// Format an approval request payload and hook notification line.
+#[must_use]
+pub fn format_approval(p: &Value) -> Value {
+    let key = p.get("key").and_then(Value::as_str).unwrap_or("");
+    let agent = p.get("agent").and_then(Value::as_str).unwrap_or("");
+    let who = p.get("who").and_then(Value::as_str).unwrap_or("");
+    let cmd: String = p
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .chars()
+        .take(4000)
+        .collect();
+    let desc: String = p
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .chars()
+        .take(200)
+        .collect();
+    let summary_src = if cmd.is_empty() { &desc } else { &cmd };
+    let one: String = summary_src
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(300)
+        .collect();
+    let for_who = if who.is_empty() {
+        String::new()
+    } else {
+        format!(" for {who}")
+    };
+    json!({
+        "payload": {
+            "key": key,
+            "agent": agent,
+            "name": who,
+            "command": cmd,
+            "description": desc,
+        },
+        "notify": format!("Zenith asks for permission{for_who}: {one}"),
+    })
+}
+
+/// Normalize an error message into a compact `mem.broken` string.
+#[must_use]
+pub fn format_broken_reason(stopped: bool, message: &str) -> String {
+    if stopped {
+        return "the user stopped it".to_string();
+    }
+    let src = if message.is_empty() { "an error" } else { message };
+    src.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(200)
+        .collect()
 }

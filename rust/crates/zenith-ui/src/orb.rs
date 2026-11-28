@@ -194,6 +194,10 @@ pub struct OrbSimState {
     #[serde(rename = "dotChroma")]
     pub dot_chroma: f64,
     pub ptr: [f64; 2],
+    #[serde(rename = "hoverPos", default)]
+    pub hover_pos: [f64; 2],
+    #[serde(rename = "hoverStrength", default)]
+    pub hover_strength: f64,
     pub was: Option<bool>,
     #[serde(rename = "wasIncognito")]
     pub was_incognito: Option<bool>,
@@ -226,6 +230,10 @@ pub struct OrbFrameIn {
     pub dot_radius: f64,
     #[serde(default)]
     pub animate: bool,
+    #[serde(rename = "hoverX", default)]
+    pub hover_x: Option<f64>,
+    #[serde(rename = "hoverY", default)]
+    pub hover_y: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -236,6 +244,10 @@ pub struct OrbDrawParams {
     pub nm: [f64; 9],
     #[serde(rename = "pointerDir")]
     pub pointer_dir: [f64; 3],
+    #[serde(rename = "hoverDir")]
+    pub hover_dir: [f64; 3],
+    #[serde(rename = "hoverStrength")]
+    pub hover_strength: f64,
     pub time: f64,
     #[serde(rename = "rotX")]
     pub rot_x: f64,
@@ -267,9 +279,16 @@ pub struct OrbFrameOut {
     pub draw: Option<OrbDrawParams>,
 }
 
-fn advance_state(st: &mut OrbSimState, dt: f64, inp: &OrbFrameIn, target_dot_chroma: f64) {
+fn advance_state(
+    st: &mut OrbSimState,
+    dt: f64,
+    inp: &OrbFrameIn,
+    field_scale: f64,
+    target_dot_chroma: f64,
+) {
     if !inp.animate {
         st.energy = 0.0;
+        st.hover_strength = 0.0;
         st.dot_chroma = target_dot_chroma;
         return;
     }
@@ -284,6 +303,35 @@ fn advance_state(st: &mut OrbSimState, dt: f64, inp: &OrbFrameIn, target_dot_chr
         st.dot_chroma = target_dot_chroma;
     } else {
         st.dot_chroma += (target_dot_chroma - st.dot_chroma) * (1.0 - (-dt * 9.0).exp());
+    }
+    if let (Some(hx_px), Some(hy_px)) = (inp.hover_x, inp.hover_y) {
+        let r_px = (ORB_R * inp.scale * field_scale).max(1.0);
+        let nx = (hx_px - inp.x) / r_px;
+        let ny = -(hy_px - inp.y) / r_px;
+        let dist = nx.hypot(ny);
+        let t = ((1.45 - dist) / 0.45).clamp(0.0, 1.0);
+        let target_hover = t * t * (3.0 - 2.0 * t);
+        if target_hover > 0.001 {
+            let (tx, ty) = if dist > 1.0 {
+                (nx / dist, ny / dist)
+            } else {
+                (nx, ny)
+            };
+            if st.hover_strength < 0.01 || dt == 0.0 {
+                st.hover_pos = [tx, ty];
+            } else {
+                let k = 1.0 - (-dt * 18.0).exp();
+                st.hover_pos[0] += (tx - st.hover_pos[0]) * k;
+                st.hover_pos[1] += (ty - st.hover_pos[1]) * k;
+            }
+        }
+        let rate = if target_hover > st.hover_strength { 14.0 } else { 7.5 };
+        st.hover_strength += (target_hover - st.hover_strength) * (1.0 - (-dt * rate).exp());
+    } else {
+        st.hover_strength *= (-dt * 7.5).exp();
+    }
+    if st.hover_strength < 0.0005 {
+        st.hover_strength = 0.0;
     }
     if let Some(was_active) = st.was
         && was_active != inp.active
@@ -321,6 +369,19 @@ fn build_draw_params(st: &OrbSimState, size: usize, inp: &OrbFrameIn) -> OrbDraw
         nm[3] * vdx + nm[4] * vdy + nm[5] * vdz,
         nm[6] * vdx + nm[7] * vdy + nm[8] * vdz,
     ];
+    let (hx, hy) = (st.hover_pos[0], st.hover_pos[1]);
+    let hr2 = hx * hx + hy * hy;
+    let (hvx, hvy, hvz) = if hr2 < 1.0 {
+        (hx, hy, (1.0 - hr2).sqrt())
+    } else {
+        let inv = hr2.sqrt().max(1e-6);
+        (hx / inv, hy / inv, 0.0)
+    };
+    let hover_dir = [
+        nm[0] * hvx + nm[1] * hvy + nm[2] * hvz,
+        nm[3] * hvx + nm[4] * hvy + nm[5] * hvz,
+        nm[6] * hvx + nm[7] * hvy + nm[8] * hvz,
+    ];
     let morph = BASE_MORPH * (1.0 + 0.08 * st.energy);
     let glow = if inp.light {
         0.3
@@ -334,6 +395,8 @@ fn build_draw_params(st: &OrbSimState, size: usize, inp: &OrbFrameIn) -> OrbDraw
         mv: mv_out.mv,
         nm: mv_out.nm,
         pointer_dir,
+        hover_dir,
+        hover_strength: st.hover_strength,
         time: st.time,
         rot_x: st.rot_x,
         rot_y: st.rot_y,
@@ -386,7 +449,14 @@ pub fn step_frame(mut st: OrbSimState, inp: &OrbFrameIn) -> OrbFrameOut {
         inp.light, inp.active, inp.incognito, inp.animate
     );
 
-    let min_ms = if inp.active || (target_dot_chroma - st.dot_chroma).abs() > 0.01 {
+    let hover_active = st.hover_strength > 0.005
+        || matches!((inp.hover_x, inp.hover_y), (Some(hx), Some(hy)) if {
+            let r_px = (ORB_R * inp.scale * field_scale).max(1.0);
+            ((hx - inp.x) / r_px).hypot((hy - inp.y) / r_px) < 1.45
+        });
+    let min_ms = if hover_active {
+        14.0
+    } else if inp.active || (target_dot_chroma - st.dot_chroma).abs() > 0.01 {
         33.0
     } else {
         41.0
@@ -414,7 +484,7 @@ pub fn step_frame(mut st: OrbSimState, inp: &OrbFrameIn) -> OrbFrameOut {
     st.state_key = key;
     st.last = inp.now;
 
-    advance_state(&mut st, dt, inp, target_dot_chroma);
+    advance_state(&mut st, dt, inp, field_scale, target_dot_chroma);
     let draw = build_draw_params(&st, size, inp);
 
     OrbFrameOut {
@@ -768,6 +838,8 @@ const DOT_VS_TEMPLATE: &str = r"#version 300 es
     uniform vec3 uPointerDir;
     uniform float uPointerStrength;
     uniform float uDotChroma;
+    uniform vec3 uHoverDir;
+    uniform float uHoverStrength;
     out vec3 vColor;
     out float vAlpha;
     out float vDotExpand;
@@ -788,6 +860,24 @@ const DOT_VS_TEMPLATE: &str = r"#version 300 es
       float linearStretch = sqrt(max(areaStretch, 0.05));
       vec3 objNormal = normalize(crossTB);
       if (dot(objNormal, aUnitPos) < 0.0) objNormal = -objNormal;
+      if (uHoverStrength > 0.001) {
+        float hDot = dot(aUnitPos, uHoverDir);
+        float hFront = smoothstep(0.0, 0.25, hDot);
+        float hDist2 = max(0.0, 1.0 - hDot);
+        float hFalloff = exp(-hDist2 * 16.0) * hFront;
+        vec3 hAway = aUnitPos - uHoverDir * hDot;
+        float hAwayLen = length(hAway);
+        if (hAwayLen > 0.0001) {
+          vec3 hDir = hAway / hAwayLen;
+          vec3 hTangent = hDir - dot(hDir, objNormal) * objNormal;
+          float hTanLen = length(hTangent);
+          if (hTanLen > 0.0001) {
+            hTangent /= hTanLen;
+            float hPush = 0.13 * hFalloff * smoothstep(0.0, 0.03, hAwayLen) * uHoverStrength;
+            pos += hTangent * hPush + objNormal * (0.015 * hFalloff * uHoverStrength);
+          }
+        }
+      }
       vec4 mvPos = uModelView * vec4(pos, 1.0);
       vec3 viewPos = mvPos.xyz;
       vec3 orbCenterView = (uModelView * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
@@ -851,7 +941,7 @@ pub fn gl_plan() -> serde_json::Value {
         ],
         "uniforms": {
             "occ": ["projection", "modelView", "time", "morphAmp", "pointerDir", "pointerStrength"],
-            "dot": ["projection", "modelView", "normalMatrix", "time", "morphAmp", "dotScale", "viewportHeight", "pointerDir", "pointerStrength", "dotChroma", "pass"],
+            "dot": ["projection", "modelView", "normalMatrix", "time", "morphAmp", "dotScale", "viewportHeight", "pointerDir", "pointerStrength", "dotChroma", "hoverDir", "hoverStrength", "pass"],
             "bright": ["tex"],
             "blur": ["tex", "dir"],
             "comp": ["scene", "bloomTight", "bloomMid", "bloomWide", "glowStrength", "chromaStrength", "ink"],
