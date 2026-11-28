@@ -326,6 +326,7 @@ const LOOKING_TOOLS: &[&str] = &[
     "brain_tasks",
     "brain_talks",
     "board_read",
+    "get_skill",
     "skill_get",
     "design_get",
     "manager_list",

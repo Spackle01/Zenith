@@ -16,4 +16,4 @@ Turn raw GitHub files and docs into compact, verified skills that immediately pr
 - **Compress aggressively for token ROI:**
   - Cut background essays, generic advice ("handle errors cleanly"), and rules Zenith already enforces.
   - Keep ONLY sharp invariants, exact API signatures/flags, common traps ("do X, not Y because Z"), and verifiable checks inside **15–40 imperative lines (< 3,000 chars)**.
-- **Synthesize cleanly with `skill_save`:** Combine findings from multiple sources into **one skill per concrete domain need** (named for the task/tool like `stripe-webhooks`, never the source repo name), with a crisp `use:` trigger (`<= 220` chars) tuned for `skill_get` discovery.
+- **Synthesize cleanly with `skill_save`:** Combine findings from multiple sources into **one skill per concrete domain need** (named for the task/tool like `stripe-webhooks`, never the source repo name), with a crisp `use:` trigger (`<= 220` chars) tuned for `get_skill` discovery.

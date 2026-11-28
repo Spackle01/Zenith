@@ -208,7 +208,7 @@ function send(contents, req) {
     const sys = systemPrompt(opts, team, studioMod, hctx);
     const defs = usesSwarm ? swarm.toolsOf('main') : hctx.defsFor('main', opts);
     const said = (ans) => [...messages.filter((m) => typeof m.content === 'string').map((m) => ({ role: m.role, text: m.content })), ...(ans ? [{ role: 'assistant', text: ans }] : [])];
-    const hookEnv = { root: rootOf(), signal: job.abort.signal, session, transcript: said() };
+    const hookEnv = { root: rootOf(), signal: job.abort.signal, session, transcript: said(), model };
     const sumUp = async () => { job.emit('step', 'Summing up the earlier work'); if (hooks.has('PreCompact')) await hooks.compact('auto', hookEnv); };
     let hookContext = '';
     if (hooks.has('UserPromptSubmit')) {
@@ -249,10 +249,45 @@ function send(contents, req) {
     mem.last = hash(latest);
     let out = '';
     const callerId = usesSwarm ? 'main' : 'studio-' + studioMod.id + '-' + id;
-    const callStudioTool = async (name, args, signal) => {
+    // A turn without the swarm gets what swarm.call gives every call: only the tools it was offered (plan mode
+    // only reads), and the plugin hooks before, after and on failure.
+    const callStudioTool = async (rawName, rawArgs, signal) => {
+      const offered = new Set(hctx.defsFor('main', opts).map((d) => d.name));
+      const name = rawName === 'skill_get' && offered.has('get_skill') ? 'get_skill' : rawName;
+      if (!offered.has(name)) return { error: 'The tool ' + name + ' is not available here.' };
+      let args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
+      const hooked = hooks.any(), hCtx = { root: hctx.root() || '', signal, session: 'zenith-main', model }, notes = [];
+      if (hooked) {
+        const before = await hooks.pre('main', name, args, hCtx);
+        if (before.deny) return { error: 'A plugin hook stopped this call: ' + before.deny };
+        if (before.context) notes.push('Note from a plugin hook: ' + before.context);
+        if (before.args) args = before.args;
+        if (hooks.has('TaskCompleted')) {
+          for (const t of rust.callSync('swarm.orch.steps_completed_by', { caller: 'main', name, args, prevTodos: hctx.todosOf('main') })) {
+            const v = await hooks.taskCompleted({ id: 'main', name: 'the agent' }, t, hCtx);
+            if (v.block) return { error: rust.callSync('swarm.orch.format_hook_block', { subject: t.subject, block: v.block }) };
+            if (v.context) notes.push('Note from a plugin hook: ' + v.context);
+          }
+        }
+      }
       const desc = hctx.describe(name, args);
       if (desc) job.emit('step', desc);
-      return hctx.call('main', name, args, signal);
+      let result = await hctx.call('main', name, args, signal);
+      // The tools run as 'main', the engine collects pictures for this turn's caller: hand them over, or a
+      // view_image or page_check screenshot says "Shown" and the model never gets the picture.
+      if (callerId !== 'main') for (const pic of vision.take('main')) vision.push(callerId, pic);
+      if (hooked) {
+        if (result && typeof result === 'object' && result.error) {
+          const f = await hooks.failure('main', name, args, result.error, hCtx);
+          if (f.context) notes.push('Note from a plugin hook: ' + f.context);
+        } else {
+          const a = await hooks.post('main', name, args, result, hCtx);
+          if (a.output !== undefined) result = a.output;
+          if (a.feedback) notes.push('A plugin hook has this to say about what you just did: ' + a.feedback);
+          if (a.context) notes.push('Note from a plugin hook: ' + a.context);
+        }
+      }
+      return harness.withNotes(result, notes);
     };
     if (!usesSwarm) {
       job.callerId = callerId;
@@ -411,7 +446,8 @@ function note(id, text, noteId) {
   const read = () => { job.notes.set(nid, true); job.emit('note', null, { note: nid, read: true }); };
   if (!job.usesSwarm) {
     if (!body.trim()) { job.notes.delete(nid); return false; }
-    job.inbox.push({ text: body, read });
+    // Same wording as the swarm's note (orchestrator runtime.rs), so the model knows it came in mid-turn.
+    job.inbox.push({ text: 'Message from the user, written while you were working:\n' + body + '\n\nAct on it now: change what you are doing if it asks for that, and answer it in your next reply.', read });
     return true;
   }
   const independent = job.solo || job.plan, ok = (!independent && Boolean(swarm.noteToAgent(body, read))) || swarm.noteFromUser(body, read, independent);

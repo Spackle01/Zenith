@@ -21,7 +21,8 @@ function systemPrompt(opts, team, ctx) {
       const skills = library.compactSkillList('', { brain: false });
       if (skills) dynamic.push('Skills (get_skill { id } reads one, get_skill { query } searches):\n' + skills);
     } else {
-      parts.push(P.TEAM);
+      // Without team_portions (see harness assembleDefs) its job kind is left out too.
+      parts.push(opts.scoped && !opts.portions ? P.TEAM.split('\n').filter((l) => !/^- The same work on many existing items/.test(l)).join('\n') : P.TEAM);
       const lib = libraryText(opts.brain);
       if (lib) dynamic.push(lib);
       if (team) dynamic.push(team);

@@ -934,7 +934,7 @@ pub fn build_document_scaffold(opts: &ScaffoldOptions) -> String {
     )
 }
 
-/// Build interactive 3D WebGL / Three.js PBR studio scene scaffold (with offline Canvas2D fallback).
+/// Build interactive 3D WebGL / Three.js PBR studio scene scaffold (with offline `Canvas2D` fallback).
 #[allow(clippy::too_many_lines)]
 pub fn build_3d_scaffold(opts: &ScaffoldOptions, root: Option<&Path>) -> String {
     let title = opts.title.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("3D Studio Scene");
@@ -946,8 +946,7 @@ pub fn build_3d_scaffold(opts: &ScaffoldOptions, root: Option<&Path>) -> String 
         .accent
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| if tok.accent.is_empty() { "#ff9f43".to_string() } else { tok.accent.clone() });
+        .map_or_else(|| if tok.accent.is_empty() { "#ff9f43".to_string() } else { tok.accent.clone() }, str::to_string);
     let edit_defaults = json!({
         "accent": accent,
         "bg": bg,

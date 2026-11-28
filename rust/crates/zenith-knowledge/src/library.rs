@@ -435,6 +435,7 @@ fn find_skill_entry_md(folder: &Path) -> Option<PathBuf> {
     None
 }
 
+#[allow(clippy::too_many_lines)]
 fn read_skill_dir(dir: &Path, source: &str) -> Vec<SkillDoc> {
     let mut by_id: BTreeMap<String, SkillDoc> = BTreeMap::new();
     let Ok(rd) = fs::read_dir(dir) else {
@@ -1153,6 +1154,7 @@ pub fn search_skills<'a>(
 }
 
 /// Validate and save a custom skill document cleanly into `ext_skills_dir/<id>.md`.
+#[allow(clippy::too_many_lines)]
 pub fn save_skill(
     builtin_dir: &Path,
     ext_skills_dir: &Path,
@@ -1228,7 +1230,7 @@ pub fn save_skill(
             } else {
                 " (yours then takes its place for every agent; the built-in one comes back when the file is deleted), or use another id."
             };
-            return json!({ "error": format!("\"{id}\" exists ({kind}). To change it, read it with skill_get, then call skill_save again with replace: true{tail}") });
+            return json!({ "error": format!("\"{id}\" exists ({kind}). To change it, read it with get_skill, then call skill_save again with replace: true{tail}") });
         }
     }
 
@@ -1900,13 +1902,13 @@ pub fn write_skill_file(
     let folder = ext_dir.join(&id);
     let mut promoted = false;
     // If writing a companion file and SKILL.md does not exist in ext folder yet, copy existing entry into folder/SKILL.md.
-    if !rel.eq_ignore_ascii_case("SKILL.md") && !folder.join("SKILL.md").is_file() {
-        if let Some((existing, _, _)) = resolve_skill_read_path(builtin_dir, Some(ext_dir), &id, "SKILL.md")
-            && let Ok(raw) = fs::read_to_string(&existing)
-        {
-            let _ = write_atomic(&folder.join("SKILL.md"), raw.as_bytes());
-            promoted = true;
-        }
+    if !rel.eq_ignore_ascii_case("SKILL.md")
+        && !folder.join("SKILL.md").is_file()
+        && let Some((existing, _, _)) = resolve_skill_read_path(builtin_dir, Some(ext_dir), &id, "SKILL.md")
+        && let Ok(raw) = fs::read_to_string(&existing)
+    {
+        let _ = write_atomic(&folder.join("SKILL.md"), raw.as_bytes());
+        promoted = true;
     }
     // Remove stale flat extension file when promoting to folder layout so there is no ambiguity.
     let stale_flat = ext_dir.join(format!("{id}.md"));
@@ -2233,11 +2235,8 @@ pub fn validate_skill(builtin_dir: &Path, ext_dir: Option<&Path>, id_raw: &str) 
         tips.push("Consider adding a brief boundary / negative trigger ('Do not use for...' or 'What to Avoid') to prevent over-triggering.".to_string());
     }
 
-    let mut score: i32 = 100;
-    score -= (errors.len() as i32) * 25;
-    score -= (warnings.len() as i32) * 8;
-    score -= (tips.len() as i32) * 2;
-    let score = score.clamp(0, 100);
+    let penalty = errors.len() * 25 + warnings.len() * 8 + tips.len() * 2;
+    let score = 100 - i32::try_from(penalty).unwrap_or(i32::MAX).min(100);
 
     let judge = crate::governance::judge_skill_quality(
         &use_for,

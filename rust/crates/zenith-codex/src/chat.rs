@@ -174,15 +174,30 @@ fn parse_goal_arg(req: &Value) -> Option<Value> {
     Some(json!({ "objective": objective, "max": max }))
 }
 
-fn build_skill_query(design_format: &str, msgs: &[Value]) -> (bool, bool, bool, bool, bool, String) {
+/// Which optional tool groups the conversation asks for. Each flag scans every message, so once on it stays on
+/// for the rest of the conversation: the tool list only grows, and the prompt cache breaks at most once per group.
+#[allow(clippy::struct_excessive_bools)] // independent switches, one per tool group
+struct Scope {
+    plugins: bool,
+    managers: bool,
+    design: bool,
+    browser: bool,
+    skills: bool,
+    portions: bool,
+    query: String,
+}
+
+fn build_skill_query(design_format: &str, msgs: &[Value]) -> Scope {
     let re_plugins = regex::Regex::new(r"(?i)\b(?:plugins?|mcp)\b|/plugin").expect("plugins re");
     let re_managers =
         regex::Regex::new(r"(?i)\b(?:managers?|presets?|node\s+graph)\b|/managers?").expect("managers re");
     let re_design =
         regex::Regex::new(r"(?i)/design\b|/brand\b|/component\b|\bdesign\s+(?:system|guide|tokens?|style)\b|\bstyle\s+guide\b")
             .expect("design re");
+    // The browser_* set is for using real pages (open, click, fill, read). Building a website, form or login page
+    // is not that: page_check/page_audit verify a build, and browser_open stays offered, bringing the rest with it.
     let re_browser = regex::Regex::new(
-        r"(?i)https?://|\b(?:www\.|localhost|127\.0\.0\.1|browser|website|webpage|web\s*page|click|navigate|screenshot|scrape|form|login|sign\s*in)\b|\.html?\b",
+        r"(?i)https?://|\b(?:www\.|localhost|127\.0\.0\.1|browser|click|navigate|scrape|screenshot)\b|\b(?:log|sign)\s*in\s*to\b|\bfill\s+(?:in|out)\b",
     )
     .expect("browser re");
     let mut wants_plugins = false;
@@ -192,6 +207,13 @@ fn build_skill_query(design_format: &str, msgs: &[Value]) -> (bool, bool, bool, 
     // skill_save is offered only when the conversation is about skills (/skill-creator, "save this as a skill").
     let re_skills = regex::Regex::new(r"(?i)\bskills?\b|skill-creator|skill\.md").expect("skills re");
     let mut wants_skills = false;
+    // team_portions (the same work on many existing items) only when the conversation sounds like such a job;
+    // generous on purpose: a false hit costs one tool definition, a miss costs the job its right tool.
+    let re_portions = regex::Regex::new(
+        r"(?i)\b(?:each|every|batch|bulk|dataset|portions?|caption\w*|tag(?:s|ging)?|label\w*|classif\w*|categori[sz]\w*|translat\w*|transcri\w*|annotat\w*|renam\w*|resiz\w*|convert\w*|jede[nrms]?|alle|übersetz\w*|beschrift\w*)\b|\b\d{2,}\s+(?:\w+\s+)?\w+s\b",
+    )
+    .expect("portions re");
+    let mut wants_portions = false;
     for m in msgs {
         if let Some(s) = m.get("content").and_then(Value::as_str) {
             if !wants_plugins && re_plugins.is_match(s) {
@@ -209,6 +231,9 @@ fn build_skill_query(design_format: &str, msgs: &[Value]) -> (bool, bool, bool, 
             if !wants_skills && re_skills.is_match(s) {
                 wants_skills = true;
             }
+            if !wants_portions && re_portions.is_match(s) {
+                wants_portions = true;
+            }
         }
     }
     let mut q_parts = Vec::new();
@@ -222,14 +247,15 @@ fn build_skill_query(design_format: &str, msgs: &[Value]) -> (bool, bool, bool, 
             q_parts.push(c);
         }
     }
-    (
-        wants_plugins,
-        wants_managers,
-        wants_design,
-        wants_browser,
-        wants_skills,
-        q_parts.join(" ").chars().take(800).collect(),
-    )
+    Scope {
+        plugins: wants_plugins,
+        managers: wants_managers,
+        design: wants_design,
+        browser: wants_browser,
+        skills: wants_skills,
+        portions: wants_portions,
+        query: q_parts.join(" ").chars().take(800).collect(),
+    }
 }
 
 /// Prepare normalized chat send flags, session id, goal parameters, and prompt options.
@@ -267,8 +293,7 @@ pub fn prep_send(params: &Value) -> Value {
     } else {
         None
     };
-    let (wants_plugins, wants_managers, wants_design, wants_browser, wants_skills, skill_query) =
-        build_skill_query(&design_format, msgs);
+    let scope = build_skill_query(&design_format, msgs);
     let session = req.get("session").and_then(Value::as_str).filter(|s| is_valid_session_id(s)).unwrap_or(req_id).to_string();
     let effort_want = map_effort(req.get("effort").and_then(Value::as_str).unwrap_or("high"));
 
@@ -295,12 +320,13 @@ pub fn prep_send(params: &Value) -> Value {
             "grant": has_decision && !solo && !planning,
             "brain": brain_on,
             "scoped": true,
-            "plugins": wants_plugins,
-            "managers": wants_managers,
-            "design": wants_design || studio_id == "design",
-            "browser": wants_browser,
-            "skills": wants_skills,
-            "skillQuery": skill_query,
+            "plugins": scope.plugins,
+            "managers": scope.managers,
+            "design": scope.design || studio_id == "design",
+            "browser": scope.browser,
+            "skills": scope.skills,
+            "portions": scope.portions,
+            "skillQuery": scope.query,
         }
     })
 }

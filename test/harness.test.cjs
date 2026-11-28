@@ -219,13 +219,13 @@ app.whenReady().then(async () => {
   /* ---------- A4. skill creator: every agent can read the skills and make one (/skill-creator) ---------- */
   console.log('\nA4. skill creator');
   {   // a block of its own: the names here stay out of the rest of the file
-  const skillNames = (role, o) => harness.defsFor(role, o).map((d) => d.name).filter((n) => /^skill_/.test(n)).join(',');
-  check('every role has skill_get and skill_save (the lead, a manager, a worker, the one-agent mode); plan mode only reads',
-    ['main', 'manager', 'worker'].every((r) => skillNames(r) === 'skill_get,skill_save') && skillNames('main', { solo: true }) === 'skill_get,skill_save' && skillNames('worker', { delegate: false }) === 'skill_get,skill_save' && skillNames('main', { plan: true }) === 'skill_get',
+  const skillNames = (role, o) => harness.defsFor(role, o).map((d) => d.name).filter((n) => n === 'get_skill' || n === 'skill_save').join(',');
+  check('every role has get_skill and skill_save (the lead, a manager, a worker, the one-agent mode); plan mode only reads',
+    ['main', 'manager', 'worker'].every((r) => skillNames(r) === 'get_skill,skill_save') && skillNames('main', { solo: true }) === 'get_skill,skill_save' && skillNames('worker', { delegate: false }) === 'get_skill,skill_save' && skillNames('main', { plan: true }) === 'get_skill',
     ['main', 'manager', 'worker'].map((r) => r + ': ' + skillNames(r)).join(' | '));
   const sc = library.skill('skill-creator');
   check('the skill-creator skill is built in, compact and says how to save (' + (sc ? sc.body.length : 0) + ' characters)',
-    sc && sc.source === 'harness' && sc.body.length < 4000 && sc.body.split('\n').length <= 40 && /skill_save/.test(sc.body) && /^Make or improve a Zenith skill/.test(sc.use) && /- skill-creator: Make or improve a Zenith skill/.test(library.skillList(null, {})),
+    sc && sc.source === 'harness' && sc.body.length < 4000 && sc.body.split('\n').length <= 40 && /skill_save/.test(sc.body) && /^Use when creating a new Zenith skill/.test(sc.use) && /- skill-creator: Use when creating a new Zenith skill/.test(library.skillList(null, {})),
     sc ? sc.body.length + ' chars, ' + sc.body.split('\n').length + ' lines' : 'missing');
   const GOOD = { id: 'release-notes', title: 'Release notes', use: 'Writing release notes from a diff or a list of commits, for users and not for developers.', body: 'Open with what changed for the user, in one sentence.\nGroup the rest under Added, Changed and Fixed; leave refactors out.\nName the version and the date in the heading.', sources: 'the user, 2026-11-17' };
   swarm.reset(); mock.reset();
@@ -245,9 +245,9 @@ app.whenReady().then(async () => {
   const smith = idOf('Skillsmith'), smithTools = (mock.log.find((e) => e.who === smith) || {}).tools || [];
   const skillFile = path.join(tmp, 'userData', 'extensions', 'skills', 'release-notes.md');
   const written = fs.existsSync(skillFile) ? fs.readFileSync(skillFile, 'utf8') : '';
-  check('a worker is offered both tools, lists the skills and saves one; the turn ends well', !errorOf(evA4) && swarm.list().length === 2 && swarm.list().every((a) => a.status === 'done') && smithTools.includes('skill_get') && smithTools.includes('skill_save') &&
-    toolTexts(smith).some((t) => /Skills \(id \[where\]: use\)/.test(t) && /- skill-creator: Make or improve/.test(t)) && toolTexts(smith).some((t) => /"saved":true/.test(t) && /"id":"release-notes"/.test(t)), errorOf(evA4) + ' ' + statuses() + ' ' + smithTools.join(','));
-  check('it is written as the library\'s own file and the library has it at once', /^---\nid: release-notes\ntitle: Release notes\nuse: Writing release notes from a diff/.test(written) && /\nsources: the user, 2026-11-17\n---\nOpen with what changed/.test(written) &&
+  check('a worker is offered both tools, lists the skills and saves one; the turn ends well', !errorOf(evA4) && swarm.list().length === 2 && swarm.list().every((a) => a.status === 'done') && smithTools.includes('get_skill') && smithTools.includes('skill_save') &&
+    toolTexts(smith).some((t) => /Skills \(id \[where\]: use\)/.test(t) && /- skill-creator: Use when creating/.test(t)) && toolTexts(smith).some((t) => /"saved":true/.test(t) && /"id":"release-notes"/.test(t)), errorOf(evA4) + ' ' + statuses() + ' ' + toolTexts(smith).map((t) => t.slice(0, 160)).join(' | '));
+  check('it is written as the library\'s own file and the library has it at once', /^---\nid: release-notes\ntitle: Release notes\n(category: [^\n]*\n)?use: Writing release notes from a diff/.test(written) && /\nsources: the user, 2026-11-17\n---\nOpen with what changed/.test(written) &&
     (library.skill('release-notes') || {}).source === 'extension' && (library.skill('release-notes') || {}).body.startsWith('Open with what changed') && /- release-notes \[extension\]: Writing release notes/.test(library.skillList(null, {})), written.slice(0, 300));
   const saveAs = (o) => harness.call('main', 'skill_save', { ...GOOD, ...o });
   const again = await saveAs({});
@@ -269,7 +269,7 @@ app.whenReady().then(async () => {
     !['x-title', 'x-use', 'x-body', 'x-long', 'x-todo', 'x-secret'].some((i) => fs.existsSync(path.join(tmp, 'userData', 'extensions', 'skills', i + '.md'))), JSON.stringify(Object.values(bad).map((x) => x.error)).slice(0, 600));
   const none = await harness.call('main', 'skill_get', { id: 'no-such-skill' });
   const builtRead = await harness.call('main', 'skill_get', { id: 'skill-creator' });
-  check('an unknown skill answers with the list; a built-in one is read whole and says where it is from', /No skill "no-such-skill"\. The skills: .*skill-creator/.test(none.error || '') && builtRead.where === 'built in' && /skill_save/.test(builtRead.body) && builtRead.body === sc.body, JSON.stringify(none).slice(0, 200));
+  check('an unknown skill answers with near matches and how to find one; a built-in one is read whole and says where it is from', /^No skill "no-such-skill"\.$/.test(none.error || '') && Array.isArray(none.suggestions) && /get_skill/.test(none.hint || '') && builtRead.where === 'built in' && /skill_save/.test(builtRead.body) && builtRead.body === sc.body, JSON.stringify(none).slice(0, 200));
   // (the chat pipeline's own approver waits for a window to answer: here one that says no stands in, and again at the end)
   harness.setAccess('ask'); harness.setApprover(async () => false);
   const askedFile = path.join(tmp, 'userData', 'extensions', 'skills', 'asked.md');
@@ -285,8 +285,8 @@ app.whenReady().then(async () => {
   const app_js = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer', 'app.js'), 'utf8');
   check('/skill-creator is a chat command: highlighted, in the slash menu, handled, with a short prompt that names the skill and the tool',
     /CHAT_CMD = [^\n]*skill-creator/.test(app_js) && /key: 'skill-creator',[\s\S]{0,60}name: '\/skill-creator'/.test(app_js) && /const cmd = [^\n]*\|skill-creator\|/.test(app_js) && /name === 'skill-creator'[\s\S]{0,80}skillCreatorPrompt\(arg\)/.test(app_js) &&
-    /function skillCreatorPrompt[\s\S]*skill_get with id "skill-creator"[\s\S]*Call skill_save[\s\S]*not a build job/.test(app_js), 'renderer');
-  check('the lead and the one-agent mode are told what the command is, and every chat prompt names the tools', /\/skill-creator is the same kind of job/.test(sysOf('lead')) && /skill_get reads a skill/.test(sysOf('lead')) && /\/skill-creator read the skill with skill_get, then skill_save/.test(require('../app/harness/prompts.cjs').SOLO), sysOf('lead').slice(-300));
+    /function skillCreatorPrompt[\s\S]*get_skill with id "skill-creator"[\s\S]*Call skill_save[\s\S]*not a build job/.test(app_js), 'renderer');
+  check('the lead and the one-agent mode are told what the command is, and every chat prompt names the tools', /\/skill-creator is the same kind of job/.test(sysOf('lead')) && /get_skill \{ id: \\?"skill-creator\\?" \}, then skill_save/.test(sysOf('lead')) && /get_skill \{ id \} reads one/.test(sysOf('lead')) && /\/skill-creator -> get_skill \{ id: "skill-creator" \} \+ skill_save/.test(require('../app/harness/prompts.cjs').SOLO), sysOf('lead').slice(-300));
   }
 
   /* ---------- A5. the Efficiency and Quality Manager: sees what each agent works by, hands skills over while they work ---------- */
@@ -380,7 +380,7 @@ app.whenReady().then(async () => {
     const apiMail = mock.log.filter((e) => e.who === apiIdB).map((e) => JSON.stringify(e.messages)).join('\n');
     const hwMail = mock.log.filter((e) => e.who === hwId).map((e) => JSON.stringify(e.messages)).join('\n');
     check('efficiency scout worker gets web + skill tools plus inherited extraction/scouting skills, saves domain skill, and coach distributes to manager (with active-worker notice) and running worker',
-      !errorOf(evA5b) && swarm.list().every((a) => a.status === 'done') && scoutLog && ['web_search', 'web_fetch', 'skill_get', 'skill_save'].every((n) => scoutLog.tools.includes(n)) &&
+      !errorOf(evA5b) && swarm.list().every((a) => a.status === 'done') && scoutLog && ['web_search', 'web_fetch', 'get_skill', 'skill_save'].every((n) => scoutLog.tools.includes(n)) &&
       /GitHub skill extraction/.test(sysOf(scoutId)) && /Skill scouting/.test(sysOf(scoutId)) &&
       /Active worker\(s\) already running do not inherit retroactively/.test(coachSawB) &&
       /Stripe webhooks/.test(hwMail) && /verify raw body before JSON parsing/.test(apiMail),
@@ -1206,7 +1206,7 @@ app.whenReady().then(async () => {
   check('the main agent\'s turns keep a CLI session that breaks off, and the window keeps the message and what was said when a turn ends in an error',
     (chatSrc.match(/keepOnError: true/g) || []).length === 2 &&
     /const said = c\.text\.trim\(\);\n\s+c\.text = c\.unsent \? '' : \(said \? said \+ '\\n\\n' : ''\) \+ '\[The turn stopped here with an error: '/.test(uiSrc) &&
-    /if \(c\.unsent\) history\.pop\(\);\n\s+else \{ history\.push\(\{ role: 'assistant', content: '\[The user stopped this turn/.test(uiSrc) && /c\.unsent = true;/.test(uiSrc));
+    /if \(c\.unsent\) (?:st\.)?history\.pop\(\);\n\s+else \{ (?:st\.)?history\.push\(\{ role: 'assistant', content: '\[The user stopped this turn/.test(uiSrc) && /c\.unsent = true;/.test(uiSrc));
 
   /* ---------- G. a finished manager is picked up again and catches up ---------- */
   console.log('\nG. resume with catch-up');
@@ -1270,7 +1270,8 @@ app.whenReady().then(async () => {
   const changed = engine.compact(large, false);
   const tools = large.filter((m) => m.role === 'tool');
   const argsOk = large.filter((m) => m.tool_calls).every((m) => { try { JSON.parse(m.tool_calls[0].function.arguments); return true; } catch (e) { return false; } });
-  check('a large history is compacted in one go, newest results kept whole', changed === true && tools.slice(-8).every((m) => m.content.length === 30000) && tools.slice(0, 12).every((m) => m.content.length < 2000) && argsOk && engine.sizeOf(large) < 700000, engine.sizeOf(large));
+  // past the high-water mark it compacts down toward 70% of the context in one go (hysteresis), so the next rounds keep the cache
+  check('a large history is compacted in one go, newest results kept whole', changed === true && tools.slice(-3).every((m) => m.content.length === 30000) && tools.slice(0, 17).every((m) => m.content.length < 2000) && argsOk && engine.sizeOf(large) < 320000 * 0.7, engine.sizeOf(large));
   const again = JSON.stringify(large);
   check('and then stays stable (no change every round)', engine.compact(large, false) === false && JSON.stringify(large) === again);
 
@@ -1336,7 +1337,7 @@ app.whenReady().then(async () => {
     !names('manager').includes('plugin_list') && !names('main', { plan: true }).includes('plugin_list') &&
     ['team_message', 'team_wait', 'board_post', 'board_read', 'write', 'shell', 'page_check', 'page_audit', 'web_search'].every((n) => names('manager').includes(n)) && !names('manager').includes('subagent_spawn') && !names('manager').includes('blueprint_write') && !names('manager').includes('team_start') &&
     names('manager', { delegate: true }).includes('subagent_spawn') && names('manager', { architect: true }).includes('blueprint_write') && !names('worker', { delegate: true, architect: true }).some((n) => n === 'subagent_spawn' || n === 'blueprint_write') &&
-    names('main', { plan: true }).join(',') === 'read,list,glob,grep,view_image,design_list,design_get,skill_get,manager_list,manager_get,todo_write,ask_user', names('main', { plan: true }).join(','));
+    names('main', { plan: true }).join(',') === 'read,list,glob,grep,view_image,design_list,design_get,get_skill,manager_list,manager_get,todo_write,ask_user', names('main', { plan: true }).join(','));
 
   const searchFolder = path.join(ws, 'search-fixture');
   for (const dir of ['.git', 'dist', 'node_modules', 'src']) {
@@ -1977,8 +1978,8 @@ app.whenReady().then(async () => {
   const cpEntry = mock.log[mock.log.length - 1] || { sys: '', messages: [] };
   const cpReq = { sys: cpEntry.sys, last: String((cpEntry.messages[cpEntry.messages.length - 1] || {}).content || '') };
   check('/compact asks for a structured checkpoint that merges an earlier one',
-    cp && /Request and intent/.test(cp.summary || '') && /## Team and open work/.test(cpReq.sys) && /## Next step/.test(cpReq.sys) && /<checkpoint> block/.test(cpReq.sys) && /Write the checkpoint now/.test(cpReq.last),
-    [/Request and intent/.test(cp.summary || ''), /## Team and open work/.test(cpReq.sys), /## Next step/.test(cpReq.sys), /<checkpoint> block/.test(cpReq.sys), /Write the checkpoint now/.test(cpReq.last)].join(',') + ' | last=' + String(cpReq.last).slice(0, 80));
+    cp && /Request and intent/.test(cp.summary || '') && /## Work State/.test(cpReq.sys) && /## Next Move/.test(cpReq.sys) && /<checkpoint> block/.test(cpReq.sys) && /Write the checkpoint now/.test(cpReq.last),
+    [/Request and intent/.test(cp.summary || ''), /## Work State/.test(cpReq.sys), /## Next Move/.test(cpReq.sys), /<checkpoint> block/.test(cpReq.sys), /Write the checkpoint now/.test(cpReq.last)].join(',') + ' | last=' + String(cpReq.last).slice(0, 80));
   const long = 'HEAD-LINE\n' + 'x'.repeat(5000) + '\nTAIL: 3 passed, 0 failed';
   const msgsT = [{ role: 'system', content: 's' }, { role: 'assistant', content: '', tool_calls: [{ id: 'a', type: 'function', function: { name: 'shell', arguments: '{}' } }] }, { role: 'tool', tool_call_id: 'a', content: long }];
   for (let k = 0; k < 9; k++) msgsT.push({ role: 'tool', tool_call_id: 'b' + k, content: 'recent ' + k });

@@ -1396,7 +1396,7 @@ pub fn save_graph(
                 };
                 let disp = if st.is_empty() { rsid.as_str() } else { st };
                 lines.push(format!(
-                    "- **{disp}** — call `skill_get({{ id: \"{rsid}\" }})` when: {trigger}"
+                    "- **{disp}** — call `get_skill({{ id: \"{rsid}\" }})` when: {trigger}"
                 ));
             }
             sub_appendix = lines.join("\n");

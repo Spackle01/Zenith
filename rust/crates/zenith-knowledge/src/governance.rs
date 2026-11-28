@@ -8,6 +8,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -282,8 +283,8 @@ pub fn judge_skill_quality(
 
     // D1: Knowledge Delta (0-40)
     let mut kd: i32 = 24;
-    let filler_hits = GENERIC_FILLER_RE.find_iter(body).count() as i32;
-    let expert_hits = EXPERT_SIGNAL_RE.find_iter(body).count() as i32;
+    let filler_hits = i32::try_from(GENERIC_FILLER_RE.find_iter(body).count()).unwrap_or(i32::MAX);
+    let expert_hits = i32::try_from(EXPERT_SIGNAL_RE.find_iter(body).count()).unwrap_or(i32::MAX);
     kd += (expert_hits * 2).min(16);
     kd -= (filler_hits * 6).min(18);
     if lines < 8 {
@@ -371,8 +372,7 @@ fn obs_archive_dir(obs_root: &Path) -> PathBuf {
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn slugify(s: &str) -> String {
@@ -575,7 +575,7 @@ pub fn detect_and_log_signals(
             "failed_trigger",
             "",
             &format!("No skill matched query: {}", trimmed.chars().take(60).collect::<String>()),
-            &format!("`get_skill {{ query: {:?} }}` returned 0 hits.", trimmed),
+            &format!("`get_skill {{ query: {trimmed:?} }}` returned 0 hits."),
             &format!("Consider adding trigger phrases or a modular skill covering `{trimmed}`."),
         );
         if res.get("ok").and_then(Value::as_bool) == Some(true)
@@ -669,7 +669,24 @@ pub fn propose_skill_update(
     let title = head.get("title").cloned().unwrap_or_default();
     let suggested_rule = extract_suggested_rule(&body);
 
-    let (target_skill, current_content, proposed_content, diff) = if !skill_id.is_empty() {
+    let (target_skill, current_content, proposed_content, diff) = if skill_id.is_empty() {
+        let new_id = slugify(&title);
+        let next = format!(
+            "---\nid: {new_id}\ntitle: {}\nuse: Use when {}\ntags:\n  - workflow\ntriggers:\n  - {}\n---\n\n# {}\n\n## Rules\n- {suggested_rule}\n",
+            title.chars().take(55).collect::<String>(),
+            title.to_ascii_lowercase().chars().take(160).collect::<String>(),
+            title.to_ascii_lowercase().chars().take(60).collect::<String>(),
+            title.chars().take(55).collect::<String>()
+        );
+        let diff = format!(
+            "--- /dev/null\n+++ b/{new_id}/SKILL.md\n{}",
+            next.lines()
+                .map(|l| format!("+{l}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        (new_id, String::new(), next, diff)
+    } else {
         let read_res = library::read_skill_file(builtin_dir, ext_dir, &skill_id, "SKILL.md");
         let cur = read_res
             .get("content")
@@ -693,23 +710,6 @@ pub fn propose_skill_update(
             cur.lines().count() + 1
         );
         (skill_id.clone(), cur, next, diff)
-    } else {
-        let new_id = slugify(&title);
-        let next = format!(
-            "---\nid: {new_id}\ntitle: {}\nuse: Use when {}\ntags:\n  - workflow\ntriggers:\n  - {}\n---\n\n# {}\n\n## Rules\n- {suggested_rule}\n",
-            title.chars().take(55).collect::<String>(),
-            title.to_ascii_lowercase().chars().take(160).collect::<String>(),
-            title.to_ascii_lowercase().chars().take(60).collect::<String>(),
-            title.chars().take(55).collect::<String>()
-        );
-        let diff = format!(
-            "--- /dev/null\n+++ b/{new_id}/SKILL.md\n{}",
-            next.lines()
-                .map(|l| format!("+{l}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
-        (new_id, String::new(), next, diff)
     };
 
     // Update observation status to `proposed` and embed the proposed content block
@@ -784,7 +784,7 @@ pub fn dismiss_skill_proposal(obs_root: &Path, obs_id: &str, reason: Option<&str
         .replacen("status: proposed", "status: dismissed", 1)
         .replacen("status: open", "status: dismissed", 1);
     if let Some(r) = reason.filter(|s| !s.trim().is_empty()) {
-        archived.push_str(&format!("\n## Dismissed Reason\n{}\n", r.trim()));
+        let _ = write!(archived, "\n## Dismissed Reason\n{}\n", r.trim());
     }
     if let Some(fname) = obs_path.file_name() {
         let _ = fs::write(arch_dir.join(fname), archived);
@@ -806,9 +806,9 @@ mod tests {
         let body = "# Prompt Optimizer\n\n## Hard Rules\n- NEVER emit placeholders like [paste X here].\n- Ship a finished prompt.\n";
         let rec = extract_skill_rules("prompt-optimizer", "Prompt Optimizer", body, &[]);
         assert!(rec.forbid_placeholders);
-        assert!(!rec.rules.is_empty());
+        assert_ne!(rec.rules.len(), 0);
 
-        let bad = verify_active_skills(&[rec.clone()], "Here is your prompt: [paste text here]", &[], false);
+        let bad = verify_active_skills(std::slice::from_ref(&rec), "Here is your prompt: [paste text here]", &[], false);
         assert!(!bad.passed);
         assert_eq!(bad.violations.len(), 1);
         assert!(bad.nudge.is_some());

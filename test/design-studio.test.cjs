@@ -125,7 +125,7 @@ app.whenReady().then(async () => {
       && designToolNames.has('design_validate')
       && designToolNames.has('design_component')
       && designToolNames.has('design_preview')
-      && designToolNames.has('skill_get'),
+      && designToolNames.has('get_skill'),
     [...designToolNames]);
 
   check('Design Studio uses dedicated OpenDesign + Claude Design system prompt',
@@ -133,8 +133,8 @@ app.whenReady().then(async () => {
     designReq.sys.slice(0, 300));
 
   // Verify Design Studio skill lookup works independently of Base
-  const dsSkillRes = await harness.call('main', 'skill_get', { id: 'design-system-architect' });
-  check('skill_get reads Design Studio dedicated skills when studio="design"',
+  const dsSkillRes = await harness.call('main', 'get_skill', { id: 'design-system-architect' });
+  check('get_skill reads Design Studio dedicated skills when studio="design"',
     dsSkillRes && dsSkillRes.id === 'design-system-architect' && dsSkillRes.body.includes('DESIGN.md'),
     dsSkillRes);
 
@@ -204,8 +204,8 @@ app.whenReady().then(async () => {
   // 8. Design format selection (slides / animation / website / document) routes pro skills & prompt directive
   await runTurn([{ role: 'user', content: 'make a pitch deck' }], 's-slides', { studio: 'design', designFormat: 'slides' });
   const slidesReq = mock.log[mock.log.length - 1];
-  const slideSkill = await harness.call('main', 'skill_get', { id: 'slides-pro' });
-  const motionSkill = await harness.call('main', 'skill_get', { id: 'motion-pro' });
+  const slideSkill = await harness.call('main', 'get_skill', { id: 'slides-pro' });
+  const motionSkill = await harness.call('main', 'get_skill', { id: 'motion-pro' });
   check('designFormat routes pro anti-slop directives & OpenSlide/OpenMotion skills cleanly',
     slidesReq.sys.includes('Selected Output Mode: SLIDES')
       && slideSkill && slideSkill.body.includes('1920')
@@ -213,8 +213,8 @@ app.whenReady().then(async () => {
     { hasSlideDirective: slidesReq.sys.includes('SLIDES'), slideSkill: Boolean(slideSkill), motionSkill: Boolean(motionSkill) });
 
   // 9. OpenDesign Anti-AI-Slop rules (skills + mechanical validator checks) & Built-in Dose theme
-  const antiSlopSkill = await harness.call('main', 'skill_get', { id: 'anti-ai-slop' });
-  const craftGatesSkill = await harness.call('main', 'skill_get', { id: 'design-craft-gates' });
+  const antiSlopSkill = await harness.call('main', 'get_skill', { id: 'anti-ai-slop' });
+  const craftGatesSkill = await harness.call('main', 'get_skill', { id: 'design-craft-gates' });
   const slopRes = ds.validate.validateHtmlArtifact(`<!doctype html><html><head><style>
     .hero { background: linear-gradient(135deg, #6366f1, #06b6d4); }
     .kpi { border-radius: 12px; border-left: 4px solid #6366f1; transition: all 0.2s; }
@@ -248,7 +248,7 @@ app.whenReady().then(async () => {
   // 10. Scrollable slides, choreographed motion design engine + film-in-code skill, and native PDF generation + preview scan
   const slideHtml = fs.readFileSync(path.join(ws, 'decks', 'q4-deck.html'), 'utf8');
   const animHtml = fs.readFileSync(path.join(ws, 'motion', 'hero-seq.html'), 'utf8');
-  const filmSkill = await harness.call('main', 'skill_get', { id: 'film-in-code' });
+  const filmSkill = await harness.call('main', 'get_skill', { id: 'film-in-code' });
   const exportedPdf = await ds.tools.call('design_export_pdf', { path: 'docs/brief.pdf', htmlPath: 'docs/brief.html' }, { root: ws });
   const scannedAfterPdf = ds.tools.scanWorkspacePreviews(ws);
 
@@ -264,7 +264,7 @@ app.whenReady().then(async () => {
     { exportedPdf, pdfFiles: scannedAfterPdf.pdfFiles, hasFilmSkill: Boolean(filmSkill) });
 
   // 11. Kinetic Poster UI skill + dynamic interactive kit.html & website poster scaffold
-  const posterSkill = await harness.call('main', 'skill_get', { id: 'kinetic-poster-ui' });
+  const posterSkill = await harness.call('main', 'get_skill', { id: 'kinetic-poster-ui' });
   const kitHtml = fs.readFileSync(path.join(ws, 'design', 'nordic-slate', 'kit.html'), 'utf8');
   const webHtml = fs.readFileSync(path.join(ws, 'web', 'home.html'), 'utf8');
   const kitVal = ds.validate.validateHtmlArtifact(kitHtml);

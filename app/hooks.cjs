@@ -18,17 +18,18 @@ const judge = (r, event) => rust.callSync('plugins.hooks.judge', { code: r && ty
 const reverse = (name, args, input, root) => rust.callSync('plugins.hooks.reverse', { name: String(name || ''), args: args || {}, input: input || {}, ...(root ? { root } : {}) });
 const responseOf = (result) => rust.callSync('plugins.hooks.tool_response', { result: result === undefined ? null : result });
 const isMcpCall = (name) => rust.callSync('plugins.hooks.is_mcp_call', { name: String(name || '') });
-async function evaluate(h, payload, signal) {
+async function evaluate(h, payload, signal, model) {
   if (!ask) return { code: 0, stdout: '', stderr: '' };
   const text = rust.callSync('plugins.hooks.build_eval_prompt', { prompt: h.prompt, payload }), limit = AbortSignal.timeout(Math.max(1, Number(h.timeout) || 30) * 1000);
   let answer;
-  try { answer = await ask(text, { tools: h.kind === 'agent', signal: signal ? AbortSignal.any([signal, limit]) : limit, cwd: payload.cwd }); }
+  try { answer = await ask(text, { tools: h.kind === 'agent', signal: signal ? AbortSignal.any([signal, limit]) : limit, cwd: payload.cwd, model }); }
   catch (e) { return { code: null, stdout: '', stderr: '', error: (e && e.message) || 'the model did not answer', timedOut: limit.aborted }; }
   const v = verdictOf(answer);
   return v.ok === false ? { code: 2, stdout: '', stderr: v.reason || 'the model did not accept it' } : { code: 0, stdout: '', stderr: '' };
 }
-function exec(h, payload, signal) {
-  if (h.kind) return evaluate(h, payload, signal);
+// model: the turn's own model for a prompt or agent hook (a one-agent turn never starts the swarm, so the swarm has none)
+function exec(h, payload, signal, model) {
+  if (h.kind) return evaluate(h, payload, signal, model);
   return new Promise((resolve) => {
     const command = claude().expandVars(h.command, { CLAUDE_PLUGIN_ROOT: h.root }, process.env);
     const opts = { cwd: payload.cwd || undefined, env: { ...process.env, CLAUDE_PROJECT_DIR: payload.cwd || '', CLAUDE_PLUGIN_ROOT: h.root || '' }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] };
@@ -55,7 +56,7 @@ async function run(event, base, ctx, extraPayload) {
   for (const h of hooksOf(event)) {
     const { tool, input } = identity(base.name, args, ctx.root);
     if (!matches(h.matcher, tool)) continue;
-    const began = Date.now(), r = await exec(h, { session_id: ctx.session || 'zenith', cwd: ctx.root || '', hook_event_name: event, tool_name: tool, tool_input: input, agent: base.agent, ...(typeof extraPayload === 'function' ? extraPayload(out) : extraPayload) }, ctx.signal);
+    const began = Date.now(), r = await exec(h, { session_id: ctx.session || 'zenith', cwd: ctx.root || '', hook_event_name: event, tool_name: tool, tool_input: input, agent: base.agent, ...(typeof extraPayload === 'function' ? extraPayload(out) : extraPayload) }, ctx.signal, ctx.model);
     const v = judge(r, event);
     note(event, h, tool, Date.now() - began, r, v.block); if (v.context) out.context.push(v.context);
     if (v.block) { out.block = v.block; changed = false; break; }
@@ -77,7 +78,7 @@ async function fire(event, selector, payload, ctx) {
   const file = todo.length && Array.isArray(ctx.transcript) && ctx.transcript.length ? writeTranscript(ctx.session, ctx.transcript) : '';
   try {
     for (const h of todo) {
-      const began = Date.now(), r = await exec(h, { session_id: ctx.session || 'zenith', transcript_path: file, cwd: ctx.root || '', hook_event_name: event, ...payload }, ctx.signal);
+      const began = Date.now(), r = await exec(h, { session_id: ctx.session || 'zenith', transcript_path: file, cwd: ctx.root || '', hook_event_name: event, ...payload }, ctx.signal, ctx.model);
       const v = judge(r, event);
       note(event, h, selector || '', Date.now() - began, r, v.block); if (v.context) out.context.push(v.context);
       if (v.block) { out.block = v.block; break; }

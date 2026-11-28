@@ -1741,7 +1741,7 @@ pub fn route_command(p: &Value) -> Value {
             } else if low == "render" || low.starts_with("render ") {
                 format!("Validate the Remotion project with design_remotion {{ action: \"validate\" }}, render key QA frames with design_remotion {{ action: \"frames\" }} and inspect them, then render the final MP4 via design_remotion {{ action: \"render\" }} and open it on the Preview Board. Request: {arg}")
             } else {
-                format!("Call skill_get {{ id: \"remotion-best-practices\" }} and skill_get {{ id: \"remotion-markup\" }}. Check the workspace with design_remotion {{ action: \"status\" }}, scaffold or update the Remotion TypeScript project synced to active DESIGN.md tokens via design_remotion {{ action: \"init\" }}, author frame-accurate compositions with inline interpolate()/Easing.spring()/<TransitionSeries>, validate via design_remotion {{ action: \"validate\" }}, and preview/render as requested. Brief: {arg}")
+                format!("Call get_skill {{ id: \"remotion-best-practices\" }} and get_skill {{ id: \"remotion-markup\" }}. Check the workspace with design_remotion {{ action: \"status\" }}, scaffold or update the Remotion TypeScript project synced to active DESIGN.md tokens via design_remotion {{ action: \"init\" }}, author frame-accurate compositions with inline interpolate()/Easing.spring()/<TransitionSeries>, validate via design_remotion {{ action: \"validate\" }}, and preview/render as requested. Brief: {arg}")
             };
             json!({
                 "kind": "ask",

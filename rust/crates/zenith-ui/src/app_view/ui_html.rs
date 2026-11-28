@@ -1066,6 +1066,7 @@ const FOLDER_SVG: &str = r#"<svg class="ch-proj-ico" width="14" height="14" view
 const PLUS_MINI_SVG: &str = r#"<svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>"#;
 const X_MINI_SVG: &str = r#"<svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><path d="M3 3l6 6M9 3l-6 6"/></svg>"#;
 
+#[allow(clippy::too_many_lines)]
 pub fn chats_sidebar_html(p: &Value) -> Value {
     let projects = p
         .get("projects")

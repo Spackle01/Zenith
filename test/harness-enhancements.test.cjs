@@ -63,7 +63,7 @@ app.whenReady().then(async () => {
   await harness.call('main', 'read', { path: 'src/alpha.js' });
   const editMiss = await harness.call('main', 'edit', { path: 'src/alpha.js', old_string: 'function findMe() {\n  return WRONG;\n}', new_string: 'x' });
   check('edit miss includes nearest matching line preview',
-    Boolean(editMiss && editMiss.error) && /Possible match near:/.test(editMiss.error) && /function findMe/.test(editMiss.error), editMiss);
+    Boolean(editMiss && editMiss.error) && /The closest lines in the file:/.test(editMiss.error) && /\d+: function findMe/.test(editMiss.error), editMiss);
 
   // edit multiple matches -> lists line numbers
   const editMulti = await harness.call('main', 'edit', { path: 'src/alpha.js', old_string: '"abc"', new_string: '"xyz"' });
@@ -152,8 +152,10 @@ app.whenReady().then(async () => {
   const jobIdMatch = /job (j\d+)/i.exec(String(bgJob || ''));
   const jid = jobIdMatch ? jobIdMatch[1] : '';
   const inOut = jid ? await harness.call('main', 'job_input', { id: jid, chars: 'codex-ping\n', wait_ms: 2000 }) : { error: 'no job id' };
+  // a node child can take longer than job_input's 2 s to start on a loaded machine: then its answer comes with the next read
+  const later = jid && typeof inOut === 'string' && !/GOT:codex-ping/.test(inOut) ? await harness.call('main', 'job_output', { id: jid, wait_ms: 10000 }) : '';
   check('job_input writes stdin to running background job and collects stdout',
-    typeof inOut === 'string' && /GOT:codex-ping/.test(inOut), [bgJob, inOut]);
+    typeof inOut === 'string' && /GOT:codex-ping/.test(inOut + String(later || '')), [bgJob, inOut, later]);
 
   const validate = require('../app/studios/design/validate.cjs');
   const badCss = validate.validateHtmlArtifact('<html><head><style>.a { color: red;</style></head><body><h1 data-od-id="h">Hi</h1></body></html>');

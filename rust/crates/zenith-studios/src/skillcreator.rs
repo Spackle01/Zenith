@@ -31,6 +31,7 @@ Never write a skill from vague memory alone. Whenever the user asks you to creat
 
 /// Native OpenAI/Zenith function tool schemas for the Skillcreator studio agent.
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn tool_defs() -> Value {
     let read_defs = vec![
         json!({
@@ -169,6 +170,7 @@ pub fn tool_defs() -> Value {
 
 /// Generate a clean starter skill draft from minimal user inputs.
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn scaffold_draft(id_raw: &str, title_raw: &str, domain_raw: &str) -> Value {
     let clean_id: String = id_raw
         .trim()
@@ -354,8 +356,8 @@ pub fn is_looking(name: &str, _args: &Value) -> bool {
 
 /// Whether a Skillcreator Studio tool call may run in parallel.
 #[must_use]
-pub fn parallel(name: &str, _args: &Value) -> bool {
-    is_looking(name, _args)
+pub fn parallel(name: &str, args: &Value) -> bool {
+    is_looking(name, args)
 }
 
 #[cfg(test)]

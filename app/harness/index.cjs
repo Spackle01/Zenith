@@ -62,7 +62,12 @@ function assembleDefs(env, role, opts = {}) {
     if (role === 'main' || role === 'manager') list = list.concat(designTools.defs.filter((d) => d.name === 'design_save'));
   }
   // skill_save only when the request is about skills (managers and workers keep it: the coach and its scouts save skills)
-  list = list.concat(role === 'main' && scoped && !opts.skills ? skillTools.readDefs : skillTools.defs); if (env.team && !opts.solo) list = list.concat(declared.forRole(role, { ...opts, brainTalk: env.brain && Boolean(brain.root()) }));
+  list = list.concat(role === 'main' && scoped && !opts.skills ? skillTools.readDefs : skillTools.defs);
+  if (env.team && !opts.solo) {
+    const team = declared.forRole(role, { ...opts, brainTalk: env.brain && Boolean(brain.root()) });
+    // team_portions only when the conversation sounds like the same work on many items (chat.rs Scope)
+    list = list.concat(role === 'main' && scoped && !opts.portions ? team.filter((d) => d.name !== 'team_portions') : team);
+  }
   if (role === 'main' && opts.goal) list.push(GOAL); return list;
 }
 const globalTools = { files, shell, view, images, web };
@@ -236,8 +241,21 @@ function createSessionContext(opts = {}) {
   const sTools = { files: sFiles, shell: sShell, view: sView, images: sImages, web: sWeb };
   const sDefsFor = (role, dOpts = {}) => assembleDefs({ studio: s.studio, brain: s.brain, scratch: s.scratch, root: s.root, tools: sTools, team: false }, role, dOpts);
 
+  // The swarm's loop guard (orchestrator runtime.rs), for a turn that runs here instead: the third identical
+  // call gets a note, the fifth and later a firmer one, in the same words and result shape.
+  const sSigs = new Map();
+  const repeatNote = (agent, name, args) => {
+    if (agent !== 'main' || name === 'job_output') return '';
+    let sig; try { sig = name + ' ' + JSON.stringify(args || {}).slice(0, 500); } catch { return ''; }
+    const n = (sSigs.get(sig) || 0) + 1; sSigs.set(sig, n);
+    if (sSigs.size > 40) sSigs.delete(sSigs.keys().next().value);
+    if (n === 3) return 'Note from Zenith: third time you have made exactly this call (' + name + '). If the result is unchanged, try a different diagnostic or approach before repeating it.';
+    if (n >= 5) return 'Note from Zenith (circuit breaker): ' + n + 'th identical call to `' + name + '` with the same arguments. Do NOT repeat this call again; change your approach, inspect the underlying state, or report the blocker.';
+    return '';
+  };
   async function sCall(agent, name, args, signal) {
-    return trackSessionResult(name, await sCallInner(agent, name, args, signal));
+    const note = repeatNote(agent, name, args);
+    return withNotes(trackSessionResult(name, await sCallInner(agent, name, args, signal)), note ? [note] : []);
   }
 
   async function sCallInner(agent, name, args, signal) {
@@ -365,12 +383,20 @@ function createSessionContext(opts = {}) {
     brainPrompt: (bOpts) => (s.brain ? brainPrompt.text(bOpts) : ''),
     brainStats: () => ({ work: s.work, wrote: brain.writeCount() - s.brainBase }),
     skillTracking: () => ({ active: [...sSkillTurn.active.values()], misses: [...sSkillTurn.misses], tools: [...sSkillTurn.tools], mutated: sSkillTurn.mutated }),
+    todosOf: (agent) => sTodos.get(agent) || [],
     killJobs: () => sShell.killAll(),
   };
 }
+// Notes that go with a tool result, in the swarm's shape (orchestrator host.rs wrap_call_result).
+function withNotes(res, notes) {
+  if (!notes || !notes.length) return res;
+  if (typeof res === 'string') return res + '\n\n[Read before you continue]\n' + notes.join('\n\n');
+  if (res && typeof res === 'object' && !Array.isArray(res)) return { ...res, read_before_you_continue: notes };
+  return { result: res, read_before_you_continue: notes };
+}
 
 module.exports = {
-  defsFor, call, describe, parallel, environment, isLooking, projectNotes, fit, spillDir, createSessionContext,
+  defsFor, call, describe, parallel, environment, isLooking, projectNotes, fit, spillDir, createSessionContext, withNotes,
   setRoot: (p, opts) => { state.root = p || null; state.scratch = Boolean(p && opts && opts.scratch); files.forgetGrants(); images.forgetGrants(); },
   root: () => state.root,
   isScratch: () => state.scratch,

@@ -75,6 +75,7 @@ function mail(who, text, fyi = false, read = null, allModes = false) {
   if (hasCb && r && r.callbackId != null) mailCbs.set(r.callbackId, read); changed();
 }
 const EMPTY_TOOLS = { defs: [], names: new Set() };
+const SCOPE_KEYS = ['scoped', 'plugins', 'managers', 'design', 'browser', 'skills', 'portions'];
 function toolsEntry(caller) {
   const inf = orc('info', { caller, toolCache: {
     studio: harness.studio(), decisionAvailable: Boolean(decision.available()),
@@ -83,7 +84,9 @@ function toolsEntry(caller) {
   const rev = plugins.revision() + ':' + (typeof harness.toolsRevision === 'function' ? harness.toolsRevision() : 0);
   if (rev !== toolsCacheRev) { toolsCache.clear(); toolsCacheRev = rev; }
   const f = inf.toolFlags;
-  const { key, grant } = inf.toolCache;
+  const { grant } = inf.toolCache;
+  // the lead's tools also depend on what the conversation asked for (chat.rs Scope), which the orchestrator's key leaves out
+  const key = caller === 'main' ? inf.toolCache.key + '|' + SCOPE_KEYS.map((k) => (mainOpts[k] ? 1 : 0)).join('') : inf.toolCache.key;
   let hit = toolsCache.get(key);
   if (!hit) {
     // Managers and workers get browser_open until a tab is open (then all browser tools, as for the lead);
@@ -433,7 +436,8 @@ async function call(caller, rawName, args, signal, ctx) {
   if (cls.isDescriber) return rawName === 'view_image' ? harness.call(caller, rawName, args, signal) : { error: 'The tool ' + rawName + ' is not available here.' };
   if (caller === 'hook') return hookTools().some((d) => d.name === rawName) ? harness.call(caller, rawName, args, signal || mainSignal) : { error: 'The tool ' + rawName + ' is not available here.' };
   if (!cls.role) return { error: 'Unknown agent.' };
-  const name = cls.name;
+  // skill_get is get_skill's old name: old chats and user skills still call it, so it is the same tool here too
+  const name = cls.name === 'skill_get' && toolsEntry(caller).names.has('get_skill') ? 'get_skill' : cls.name;
   args = args && typeof args === 'object' ? args : {}; if (!toolsEntry(caller).names.has(name)) return { error: 'The tool ' + name + ' is not available here.' };
   if (!signal) signal = caller === 'main' ? mainSignal : agentAborts.get(caller)?.signal;
   const roster = caller === 'main' && name === 'write' ? await catalog.roster().catch(() => []) : [];
@@ -479,8 +483,8 @@ async function call(caller, rawName, args, signal, ctx) {
   runlog.log('tool', fin.log);
   runMailCbs(fin.callbacks); return fin.result;
 }
-hooks.setAsk(async (text, { tools, signal }) => (mainModel ? engine.turn({
-  model: mainModel, sys: tools ? P.HOOK_AGENT : P.HOOK_PROMPT, messages: [{ role: 'user', content: text }], caller: 'hook',
+hooks.setAsk(async (text, { tools, signal, model }) => ((model || mainModel) ? engine.turn({
+  model: model || mainModel, sys: tools ? P.HOOK_AGENT : P.HOOK_PROMPT, messages: [{ role: 'user', content: text }], caller: 'hook',
   session: 'hook-' + Date.now().toString(36), signal, tools: tools ? hookTools() : null, priority: 900,
   callTool: (toolName, toolArgs, sig) => (tools ? call('hook', toolName, toolArgs, sig) : { error: 'No tools are available for this hook.' }),
 }) : ''));

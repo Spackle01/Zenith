@@ -174,23 +174,44 @@ A pass over everything an agent receives (system prompts, tool definitions, the 
 - **get_skill** gains the `file` parameter the prompts already told agents to use. Ranking no longer surfaces junk for common verbs: a larger stop list, stricter fuzzy matching (length ≥ 5, same first letter), body-only matches demoted, a relative score floor, and weak matches offered as suggestions instead of hits.
 - **Stale claims removed:** the circuit-breaker notes named design-only tools; the solo prompt claimed a goal gate that solo mode does not have; the duplicate get_skill sentences in BASE and TEAM are gone.
 
+### Second pass: bugs the stale tests were hiding, and more scoping
+The harness suite had 20 failures and parity 11. Some were stale tests, and some were real bugs in the one-agent path, which since the studio refactor runs its tools through a harness session instead of the swarm:
+- **Plan mode could write, and plugin hooks never ran, in one-agent turns.** `swarm.call` refuses a tool the agent was not offered and runs the PreToolUse, PostToolUse, PostToolUseFailure, TaskCompleted and prompt/agent hooks; the session path did neither, so a plan-mode `write` went through and a hook that refuses a write was never asked. `callStudioTool` in `app/chat.cjs` now does both, with the swarm's wording and note format (`harness.withNotes`). This fixed all 11 parity failures.
+- **Pictures never reached a one-agent turn.** Tools ran as `main` while the engine collected pictures for the turn's own caller, so `view_image` and `page_check` screenshots said "Shown" and the model never saw them. `callStudioTool` in `app/chat.cjs` now hands them over.
+- **A note sent mid-turn arrived as bare text.** The swarm wraps it ("Message from the user, written while you were working: … Act on it now"); the session inbox did not, so the model could not tell it from the original request. It now uses the swarm's wording.
+- **No loop guard in one-agent turns.** The swarm's "third time you have made exactly this call" and circuit-breaker notes lived only in the orchestrator. The session (`sCall` in `app/harness/index.cjs`) now gives the same notes in the same result shape.
+- **Prompt and agent hooks ran on a stale model, or not at all, in one-agent turns.** They took the swarm's `mainModel`, which only `swarm.begin` sets. The turn's model now travels in the hook context (`app/hooks.cjs`, `app/swarm.cjs`).
+- **The lead's tool cache ignored the conversation scope.** The cache key left out the scope flags, so after a later message asked for the design, plugin, browser or skill tools, the lead kept the old list. The key now includes them.
+- **`skill_get` → `get_skill` finished.** Prompts, presets and skills still told agents to call `skill_get`, which the swarm refused as "not available here". Every mention now says `get_skill`, and the swarm accepts the old name as the same tool. The built-in skill-creator skill told agents to call `skill_tree` and `skill_validate`, which only the Skill Creator studio has, and never mentioned `skill_save`; it now says how to save.
+- **`team_portions` only for batch jobs.** The tool (460 tokens) and its job-kind line in TEAM are offered once the conversation sounds like the same work on many items (`portions` in `prep_send`, generous on purpose, English and German).
+- **Browser tools for browsing, not for building.** Words such as "website", "form", "login" or ".html" turned on all ten `browser_*` tools (about 1,190 tokens) for every web build. They now turn on for URLs, localhost, browser, click, navigate, scrape, screenshot, "log in to" and "fill out". `browser_open` stays offered, and the rest come once a tab is open.
+
 ### Measured
-Tokens ≈ chars / 4, from the release backend and the app's own prompt and tool assembly.
+Tokens ≈ chars / 4. Measured end to end through the app's own code: `prep_send` → opts → the studio's system prompt and request note → the tool list. Same script and same requests for both columns: "before" is `app/` at 985f175 with the backend binary saved before this work began, "after" is this branch. These are the first request of a turn; later rounds repeat the system prompt and tools.
 
-**What each role receives per request** (system prompt + tool definitions; managers and workers also carry their preset and skills, unchanged):
+| Request | Lead before | Lead after | Solo before | Solo after |
+|---|---|---|---|---|
+| Build a landing page with an order form | 11,337 (46 tools) | 7,759 (34) −32% | 6,864 (34) | 4,287 (23) −38% |
+| Fix a bug and run the tests | 9,814 (36) | 7,800 (34) −21% | 5,342 (24) | 4,328 (23) −19% |
+| Caption every image in a folder | 9,846 (36) | 8,330 (35) −15% | 5,373 (24) | 4,298 (23) −20% |
+| A plain question | 9,864 (36) | 7,714 (34) −22% | 5,391 (24) | 4,242 (23) −21% |
 
-| Role | Tools before | Tools after | System prompt before | System prompt after | Total change |
-|---|---|---|---|---|---|
-| Team lead | 6,742 (36 tools) | 5,837 (35) | ≈ 2,800–2,900, varies per request | 2,289, stable | ≈ −15% |
-| Solo agent | 4,093 (24) | 3,393 (23) | ≈ 1,050–1,150, varies per request | 700, stable | ≈ −21% |
-| Manager | 7,376 (47) | 5,410 (37) | | skills block −300 | tools −27% |
-| Worker | 6,001 (39) | 4,157 (29) | | rules +28 | tools −31% |
+The lead's system prompt is now 2,290 tokens for every request (2,389 with the batch line). Before it was 3,003–3,077 and different for every message, so the prompt cache missed every turn.
+
+**Managers and workers** (tool definitions; they also carry their preset and skills, unchanged):
+
+| Role | Tools before | Tools after | Change |
+|---|---|---|---|
+| Manager | 7,376 (47) | 5,410 (37) | −27% |
+| Worker | 6,001 (39) | 4,157 (29) | −31% |
 
 **Prompt cache.** The old system prompt changed with every request: between a bug fix and a landing page it shared only 85% (lead) and 61% (solo) of its text before the first difference, and everything after that point, the whole history included, missed the cache. The new one is byte-identical across requests; the matching skills (about 60 tokens) ride in the user message.
 
 WORK (169 → 196) and the worker rules (305 → 333) grew a little because they now carry the tool practice listed under Quality, which BASE and TEAM no longer repeat.
 
 ### Verification
-- **Rust**: tests for `zenith-harness`, `zenith-knowledge`, `zenith-backend`, `zenith-tools`, `zenith-swarm`, `zenith-codex`: all pass. Release backend built for `aarch64-pc-windows-gnullvm` and `x86_64-pc-windows-gnullvm`. Clippy (`-D warnings`) still reports errors, all in code this pass did not touch (font_foundry, governance, scaffolds, skillcreator, other library.rs functions).
-- **Node** (`node --test`, 42 files): 497/498. The one failure is the startup test "window finishes loading quickly even when two enabled MCP servers never respond", which times out under the load of the full parallel run and passes 6/6 when its file runs alone.
-- **Electron**: plugin-integration 47/47 and harness-enhancements 14/15, both the same as before; parity 119/130 (the same 11 failures as before); harness 317/337, up from 312/337. Five prompt tests that failed before now pass, and nothing new fails.
+- **Rust**: tests for `zenith-harness`, `zenith-knowledge`, `zenith-backend`, `zenith-tools`, `zenith-swarm`, `zenith-codex` and `zenith-studios` all pass, including a new `prep_send` scope test (`codex_suite.rs`). Release backend built for `aarch64-pc-windows-gnullvm`.
+- **Clippy** `--workspace --all-targets -D warnings`: clean. The 19 errors in the skill library and the skill audit (`library.rs`, `governance.rs`) and the small ones in the studios are fixed. The font foundry's geometry gets a module-level allow, with its reason, for midpoints, float casts and x/y names.
+- **Node** (`node --test`, 42 files): 498/498.
+- **Electron** (`npm test`): plugin-integration 47/47, harness-enhancements 15/15, harness 337/337 (was 312/337 before this work), parity 130/130 (was 119/130), wires-live 9/9. Outside `npm test`: managers 16/16. design-studio still fails its older checks (it expects four studios in another order, and reads design skills outside the design studio); those failures predate this work.
+- **Stale tests updated** where a deliberate change had moved on: `get_skill`, the compaction hysteresis (newest 3 results kept whole, compacted below 70%), the checkpoint sections, the edit-miss hint, per-studio chat history in the renderer. The `job_input` check now gives a slow-starting child process a second read instead of failing.

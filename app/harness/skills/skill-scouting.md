@@ -4,7 +4,7 @@ title: Skill scouting
 use: Finding skills, rules and know-how that already exist online (GitHub including little-known repos, official docs) for a task at hand, judging them, and turning them into a compact skill agents can use.
 sources: anthropics/skills (Apache-2.0); VoltAgent/awesome-agent-skills (MIT); magnus919/agent-skills (MIT)
 ---
-Find what exists before anyone invents it. Check Zenith's library first (`skill_get` / `skill_get {query}`), then scout GitHub and official docs with zero wasted round-trips. Name each gap crisply: task, library + version, and what breaks without know-how.
+Find what exists before anyone invents it. Check Zenith's library first (`get_skill` / `get_skill {query}`), then scout GitHub and official docs with zero wasted round-trips. Name each gap crisply: task, library + version, and what breaks without know-how.
 
 ## High-yield places to look (fastest first)
 1. **Tool's own repo on GitHub:** `skills/`, `.claude/skills/`, `.agents/skills/`, `AGENTS.md`, `CLAUDE.md`, `.cursor/rules`, `.github/copilot-instructions.md`, `README.md`, recent release notes. Maintainers' own rules beat generic blogs.

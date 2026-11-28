@@ -1993,7 +1993,7 @@ impl SwarmEngine {
             })
             .collect();
         format!(
-            "The team (id, name, role, state \u{00B7} skills \u{00B7} model \u{00B7} task). skill_get lists the skills you can give.\n{}",
+            "The team (id, name, role, state \u{00B7} skills \u{00B7} model \u{00B7} task). get_skill lists the skills you can give.\n{}",
             formatted.join("\n")
         )
     }
@@ -2015,7 +2015,7 @@ impl SwarmEngine {
         let raw_skill = args.get("skill").and_then(Value::as_str).unwrap_or("");
         let (known, _) = known_skill_ids(&ctx.skills, &[raw_skill.to_string()]);
         let Some(id) = known.first().cloned() else {
-            return json!({ "error": format!("Unknown skill \"{raw_skill}\". skill_get lists them; a skill you found is saved with skill_save first.") });
+            return json!({ "error": format!("Unknown skill \"{raw_skill}\". get_skill lists them; a skill you found is saved with skill_save first.") });
         };
         let o = self.agents.get(&o_id).cloned().expect("exists");
         if !Self::is_pending(&o) {

@@ -9,6 +9,17 @@
 //!   `hmtx`, `kern`, `loca`, `maxp`, `name`, `post`) with valid checksums & `checkSumAdjustment`
 //! - Emits `@font-face` CSS + interactive Preview Board `specimen.html`.
 
+// Glyph geometry: coordinates are small f64s (no midpoint overflow), counts stay far below 2^52, and the
+// x/y/w/h/cx/cy names are the domain's own; the outline and table builders are long by nature.
+#![allow(
+    clippy::manual_midpoint,
+    clippy::cast_precision_loss,
+    clippy::similar_names,
+    clippy::many_single_char_names,
+    clippy::too_many_lines,
+    clippy::struct_excessive_bools
+)]
+
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
@@ -1230,7 +1241,7 @@ fn mutate_contours(contours: &mut Vec<Vec<Pt>>, p: &FoundryParams, cp: u32) {
             if signed_area(c) >= 0.0 {
                 continue;
             }
-            for pt in c.iter() {
+            for pt in c {
                 if pt.on && pt.y <= 35.0 && pt.y >= -30.0 && rng.next_f64() < (0.28 * p.drip) && drips.len() < 2 {
                     let drop = max_drop * (0.45 + rng.next_f64() * 0.55);
                     let r = 18.0 + rng.next_f64() * 18.0;
@@ -1316,7 +1327,7 @@ fn encode_glyf_entry(contours: &[Vec<Pt>]) -> (Vec<u8>, (i16, i16, i16, i16), u1
     }
     push_u16(&mut out, 0);
     for &(_, _, on) in &all_pts {
-        out.push(if on { 0x01 } else { 0x00 });
+        out.push(u8::from(on));
     }
     let mut prev_x: i16 = 0;
     for &(x, _, _) in &all_pts {
@@ -1548,7 +1559,7 @@ fn compile_ttf(
 
     let mut cp_to_gid: BTreeMap<u32, u16> = BTreeMap::new();
     for (idx, g) in all_glyphs.iter().enumerate().skip(1) {
-        if g.cp > 0 && idx <= usize::from(u16::MAX) {
+        if g.cp > 0 && u16::try_from(idx).is_ok() {
             #[allow(clippy::cast_possible_truncation)]
             cp_to_gid.insert(g.cp, idx as u16);
         }
@@ -1689,9 +1700,9 @@ fn compile_ttf(
     let cmap = build_cmap_table(&cp_to_gid);
     let ps_name: String = family
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
+        .filter(char::is_ascii_alphanumeric)
         .chain(std::iter::once('-'))
-        .chain(subfamily.chars().filter(|c| c.is_ascii_alphanumeric()))
+        .chain(subfamily.chars().filter(char::is_ascii_alphanumeric))
         .collect();
     let name_tbl = build_name_table(family, subfamily, &ps_name);
 
@@ -1795,7 +1806,7 @@ fn parse_char_key(k: &str) -> Option<u32> {
 fn parse_params(args: &Value) -> FoundryParams {
     let name = args["name"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Zenith Custom").to_string();
     let style_name = args["styleName"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Regular").to_string();
-    let base_style = args["style"].as_str().map(str::trim).unwrap_or("geometric").to_ascii_lowercase();
+    let base_style = args["style"].as_str().map_or("geometric", str::trim).to_ascii_lowercase();
     let (def_w, def_wd, def_sl, def_co, def_rd, def_sp, def_dr, def_jt, def_gl, def_px, def_ol) = match base_style.as_str() {
         "brutalist" => (118.0, 1.12, 0.0, 0.14, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, false),
         "modular" => (96.0, 1.04, 0.0, 0.05, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0, false),

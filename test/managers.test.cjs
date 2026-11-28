@@ -211,7 +211,7 @@ app.whenReady().then(async () => {
       return w && w.all_finished === true ? { text: 'Brand audit complete.' } : { calls: [{ name: 'subagent_wait', args: { timeout: 15 } }] };
     }
     if (r.name === 'Brand Audit Lane') {
-      if (r.step === 0) return { calls: [{ name: 'skill_get', args: { id: compiledSubSkillId } }] };
+      if (r.step === 0) return { calls: [{ name: 'get_skill', args: { id: compiledSubSkillId } }] };
       if (r.step === 1) {
         managerReadSubSkillResult = String(r.last || '');
         return { calls: [{ name: 'subagent_spawn', args: { name: 'Token Check Worker', task: 'Verify token contrast', done_when: ['Tokens checked'] } }] };
@@ -249,7 +249,7 @@ app.whenReady().then(async () => {
     /TODO verify spacing grid later/.test(mgrReq.sys) &&
     /Enforce strict monochrome palette/.test(mgrReq.sys) &&
     /--ink: #ffffff/.test(mgrReq.sys) &&
-    mgrReq.sys.includes(`skill_get({ id: "${compiledSubSkillId}" })`)
+    mgrReq.sys.includes(`get_skill({ id: "${compiledSubSkillId}" })`)
   );
   const subSkillLoadedCleanly = Boolean(
     /Contrast ratio must be >= 4\.5:1/.test(managerReadSubSkillResult) &&
@@ -261,7 +261,7 @@ app.whenReady().then(async () => {
     /--ink: #ffffff/.test(workerReq.sys)
   );
 
-  check('End-to-end AI pipeline: Lead sees manager, Manager receives Prompt/Live File/Draft Skill/Skill/Sub-Skill pointer, Sub-Skill loads via skill_get with attached file, and Worker inherits custom worker_skills',
+  check('End-to-end AI pipeline: Lead sees manager, Manager receives Prompt/Live File/Draft Skill/Skill/Sub-Skill pointer, Sub-Skill loads via get_skill with attached file, and Worker inherits custom worker_skills',
     savedBrand.ok && Boolean(compiledBrandSkillId) && Boolean(compiledSubSkillId) &&
     leadSawManager && mgrGotAllNodes && subSkillLoadedCleanly && workerInheritedSkills &&
     events.some((e) => e.type === 'done'),

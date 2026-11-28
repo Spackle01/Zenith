@@ -481,7 +481,7 @@ pub fn create_prompt(sys_name: &str, custom_instr: &str, file_names: &[&str]) ->
     lines.extend([
         String::new(),
         "Required Deliverables:".to_string(),
-        "0. First read `skill_get { id: \"anti-ai-slop\" }`, `skill_get { id: \"design-craft-gates\" }`, and `skill_get { id: \"kinetic-poster-ui\" }`: reject boring white/gray SaaS boxes; make the showcase kit an interactive graphic instrument with bold poster typography, color-blocked specimen tiles, reactive SVGs, and working live sliders/controls.".to_string(),
+        "0. First read `get_skill { id: \"anti-ai-slop\" }`, `get_skill { id: \"design-craft-gates\" }`, and `get_skill { id: \"kinetic-poster-ui\" }`: reject boring white/gray SaaS boxes; make the showcase kit an interactive graphic instrument with bold poster typography, color-blocked specimen tiles, reactive SVGs, and working live sliders/controls.".to_string(),
         "1. Architect 3-tier tokens (primitive -> semantic -> component) in variables.css + tokens.json, a compliant 8-section DESIGN.md (>=800 bytes), and a bold interactive kit.html showcase with data-od-id attributes and /*EDITMODE-BEGIN*/.../*EDITMODE-END*/ tweaks (you may call design_brand_extract or craft directly).".to_string(),
         "2. Build initial core UI components via design_component { action: \"save\", ... } so they appear in the Left Components Board.".to_string(),
         format!("3. Call design_save with name \"{sys_name}\", colors, fonts, style, description, guide, and sample 1200x630 HTML so Zenith permanently archives the full system (tokens, kit, and components) inside the app (\"Your Design Systems\") independently of any project folder."),

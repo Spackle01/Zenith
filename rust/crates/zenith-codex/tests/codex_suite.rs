@@ -295,3 +295,31 @@ fn upgrade_schema_compaction_image_bounding_overflow_and_output_limit() {
     })];
     assert_eq!(bound_images(small_img.clone()), small_img);
 }
+
+#[test]
+fn prep_send_scopes_optional_tool_groups_by_the_conversation() {
+    let opts = |texts: &[&str]| {
+        let messages: Vec<Value> = texts.iter().map(|t| json!({ "role": "user", "content": t })).collect();
+        chat::prep_send(&json!({
+            "req": { "messages": messages, "work": "subagents" },
+            "studioId": "base", "studioCaps": { "subagents": true }, "hasRoot": true,
+            "hasDecision": false, "reqId": "r1", "modelName": "M", "messages": messages,
+        }))["opts"]
+            .clone()
+    };
+    let build = opts(&["Build a landing page for my bakery with a menu and an order form."]);
+    assert_eq!(build["scoped"], true);
+    assert_eq!(build["browser"], false, "building a page with a form is not browsing");
+    assert_eq!(build["portions"], false);
+    assert_eq!(build["skills"], false);
+    assert_eq!(opts(&["Open https://example.com and read the pricing"])["browser"], true);
+    assert_eq!(opts(&["log in to my dashboard on localhost:3000"])["browser"], true);
+    assert_eq!(opts(&["Caption every image in dataset/"])["portions"], true);
+    assert_eq!(opts(&["Übersetze alle Dateien in docs/"])["portions"], true);
+    assert_eq!(opts(&["review these 40 files for typos"])["portions"], true);
+    assert_eq!(opts(&["What is a mutex?"])["portions"], false);
+    // once a message asks for a group it stays on for the rest of the conversation
+    let later = opts(&["Caption every image in dataset/", "now fix the readme"]);
+    assert_eq!(later["portions"], true);
+    assert_eq!(opts(&["save this as a skill"])["skills"], true);
+}
