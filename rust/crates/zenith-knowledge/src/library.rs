@@ -719,10 +719,17 @@ pub fn load_presets(
 }
 
 fn words(t: &str) -> Vec<String> {
+    // Words that say nothing about the domain of a request; matching them only adds noise.
     const STOP: &[&str] = &[
         "the", "and", "for", "with", "that", "this", "use", "when", "how", "what", "from", "into",
         "your", "you", "are", "can", "make", "need", "want", "get", "using", "skill", "skills",
-        "about", "some", "any", "all",
+        "about", "some", "any", "all", "build", "create", "write", "add", "new", "these", "those",
+        "there", "their", "them", "then", "than", "have", "has", "had", "will", "would", "should",
+        "could", "just", "like", "also", "very", "more", "most", "best", "good", "better", "please",
+        "help", "why", "who", "which", "where", "our", "its", "not", "but", "was", "were", "been",
+        "does", "did", "done", "let", "lets", "one", "two", "each", "every", "other", "only",
+        "file", "files", "thing", "things", "something", "way", "work", "working", "works", "out",
+        "via", "per", "too", "own", "same", "sure", "able", "really", "much", "many", "here",
     ];
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
@@ -773,8 +780,10 @@ fn fuzzy_match(a: &str, b: &str) -> bool {
     if near(a, b) {
         return true;
     }
+    // Typos keep the first letter; short words are too close to each other to guess at
+    // ("slow" would match "flow", "page" would match "sage").
     let min_len = a.len().min(b.len());
-    if min_len < 4 {
+    if min_len < 5 || a.as_bytes()[0] != b.as_bytes()[0] {
         return false;
     }
     let max_dist = if min_len >= 7 { 2 } else { 1 };
@@ -792,7 +801,7 @@ fn expand_synonyms(terms: &[String]) -> Vec<String> {
         (&["demo", "faux", "mockup", "stageshow", "cursor", "walkthrough", "bento", "shot"], &["stageshow", "product", "demos"]),
         (&["grill", "interview", "clarify", "questions", "interrogate"], &["grill", "interview", "planning"]),
         (&["refactor", "deepen", "shallow", "architecture", "module", "seam"], &["codebase", "deepening", "refactoring"]),
-        (&["author", "authoring", "create", "creator", "triggers", "evals"], &["skill", "creator", "authoring"]),
+        (&["author", "authoring", "creator", "triggers", "evals"], &["skill", "creator", "authoring"]),
         (&["video", "motion", "remotion", "film", "animation"], &["remotion", "motion", "film"]),
         (&["slide", "slides", "deck", "presentation", "pptx"], &["slide", "decks"]),
     ];
@@ -866,7 +875,19 @@ pub fn smart_search_skills(
         .collect::<Vec<_>>()
         .join("-");
     let q_terms = words(&q_raw);
-    let syn_terms = expand_synonyms(&q_terms);
+    let mut syn_terms = expand_synonyms(&q_terms);
+    // "create/write/make a skill" is about authoring one; the verbs alone are not.
+    let about_skills = q_raw.contains("skill");
+    let making = ["create", "write", "make", "new ", "build", "author", "save"]
+        .iter()
+        .any(|v| q_raw.contains(v));
+    if about_skills && making {
+        for w in ["skill", "creator", "authoring"] {
+            if !q_terms.iter().any(|t| t == w) && !syn_terms.iter().any(|t| t == w) {
+                syn_terms.push(w.to_string());
+            }
+        }
+    }
 
     if q_raw.is_empty() && clean_filters.is_empty() {
         return SmartSearchResult {
@@ -1027,7 +1048,7 @@ pub fn smart_search_skills(
                     reasons.insert("use");
                 }
                 if has_exact(&r.body, w) {
-                    tf += 1.2;
+                    tf += 0.8;
                     reasons.insert("body");
                 }
                 if tf == 0.0
@@ -1096,15 +1117,22 @@ pub fn smart_search_skills(
         };
     }
 
-    let floor = (scored[0].score / 4.0).max(0.5);
-    let hits: Vec<SmartSkillHit> = scored
-        .into_iter()
-        .filter(|h| h.exact || h.score >= floor)
-        .take(max_items)
-        .collect();
+    // Keep hits that are close to the best one; a lone body-word match is noise.
+    let floor = (scored[0].score / 3.0).max(2.0);
+    // A skill that only mentions a word somewhere in its body is a suggestion, not a hit.
+    let (hits, weak): (Vec<SmartSkillHit>, Vec<SmartSkillHit>) =
+        scored.into_iter().partition(|h| {
+            h.exact || (h.score >= floor && h.matched_on.iter().any(|m| m != "body"))
+        });
+    let hits: Vec<SmartSkillHit> = hits.into_iter().take(max_items).collect();
+    let suggestions = if hits.is_empty() {
+        weak.into_iter().take(max_items.min(5)).map(|h| h.skill).collect()
+    } else {
+        Vec::new()
+    };
     SmartSearchResult {
         hits,
-        suggestions: Vec::new(),
+        suggestions,
         total,
     }
 }
@@ -1466,11 +1494,10 @@ pub fn compact_skill_list_text(skills: &[SkillDoc], query: &str, brain: bool) ->
             featured.push(k);
         }
     }
-    let rest: Vec<&str> = all
+    let rest = all
         .iter()
         .filter(|k| !seen.contains(k.id.as_str()))
-        .map(|k| k.id.as_str())
-        .collect();
+        .count();
     let mut lines: Vec<String> = featured
         .into_iter()
         .map(|k| {
@@ -1483,10 +1510,11 @@ pub fn compact_skill_list_text(skills: &[SkillDoc], query: &str, brain: bool) ->
             format!("- {}{m}: {label}", k.id)
         })
         .collect();
-    if !rest.is_empty() {
+    // A count, not every id: the ids cost every request hundreds of tokens, and a search by task finds
+    // the right ones (the skills that match a request are named with that request).
+    if rest > 0 {
         lines.push(format!(
-            "More (get_skill {{query|id}}): {}",
-            rest.join(", ")
+            "More (get_skill {{query|id}}): {rest} other skills; get_skill {{ query }} finds them by task."
         ));
     }
     lines.join("\n")

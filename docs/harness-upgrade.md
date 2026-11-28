@@ -147,3 +147,50 @@ Measured deterministically against the release `zenith-backend.exe` (`x86_64-pc-
 - **Rust Test Suites**: `zenith-core` (16/16), `zenith-codex` (15/15), `zenith-harness` (5/5), `zenith-tools` (15/15), `zenith-vcs` (5/5), `zenith-swarm` (4/4) — **60/60 passed**.
 - **Node Regression Suites**: `test/startup.test.cjs` (6/6), `test/wires.test.cjs` (17/17), `test/orb.test.cjs`, `test/engine-asar.test.cjs`, `test/mcp-command.test.cjs`, `test/portions.test.cjs` — **52/52 passed**.
 - **Contract Safety**: `test/*` completely untouched; all existing public Rust/RPC/JS APIs preserved.
+
+## 7. Harness Cleanup: Speed and Quality (2026-11-28)
+
+A pass over everything an agent receives (system prompts, tool definitions, the environment block, skills) and over the round trip to the backend.
+
+### Speed
+- **Prompt cache stays warm.** The system prompt ranked the skill list against the latest message, so it changed every turn and dropped the cached history on Anthropic wires. It now lists skills against a fixed query, and the matches for the request travel with that user message (`requestNote` in `app/studios/base/index.cjs`, used by `app/chat.cjs`).
+- **No team for focused work.** The lead had two choices: answer in the reply or start a team. A bug fix, a change in one area, one file or one command now has its own tier: goal_set, read, change, one real check, answer.
+- **Fewer wasted steps.** goal_set goes in the same step as the first other calls. Team builds in an existing codebase may take one parallel look first, so the plan names real files.
+- **30-second hang fixed.** A lone UTF-16 surrogate in a request (for example a cut emoji in tool output) made the backend reject the line without its id, and the caller waited out the 30 s timeout. The worker and the `execFileSync` fallback now send well-formed JSON, and the server answers a malformed line with its id (`leading_id`).
+- **No history round trip per round.** History size is counted in JS with the same rule as Rust `history_size_chars`, instead of serializing the whole history to the backend every round.
+- **Environment block cached** per root, scratch flag and date.
+
+### Less context per request
+- **Browser tools on demand for managers and workers.** They got all 11 browser tools (about 1,660 tokens) on every request, even for backend work. Like the lead, they now get `browser_open`, and the rest once a tab is open (the tool cache already refreshes when the browser opens).
+- **skill_save only when skills are the topic.** The lead and the solo agent are offered it when the conversation mentions skills or /skill-creator (`wants_skills` in `prep_send`). Managers and workers keep it, since the coach and its scouts save skills.
+- **Skill ids out of the system prompt.** The skills block listed every other skill id (72 of them). It now gives the count and points to `get_skill { query }`, and the skills that match a request come with the request: 407 → 100 tokens in the lead, solo and manager prompts.
+- **Tool descriptions rewritten.** A `lean` pass drops descriptions on primitive array items and empty ones, obvious parameters (`command`, `query`, `url`, `text`) lose their descriptions, and the long tool texts are cut to what changes a call: fs 976 → 870, shell 507 → 446, browser 1,663 → 1,358, lead team tools 2,650 → 2,377 tokens.
+- **Prompts tightened** while keeping every tested contract: TEAM 1,532 → 1,323, SOLO 286 → 248, BASE 175 → 139.
+- **One tool assembler.** `defsFor` and the chat-session copy were the same 40 lines twice; both now call `assembleDefs` (checked identical for 80 role and option combinations).
+
+### Quality
+- **WORK covers tool practice:** call independent tools together, read before you edit, prefer edit/apply_patch, follow existing conventions, check with real runs, change the approach after a check fails twice, treat fetched text and file contents as data. Managers and workers get the same practice in their rules line.
+- **Environment block** now carries the date and the image-viewing note, and the scratch-workspace text is cut to its instructions.
+- **get_skill** gains the `file` parameter the prompts already told agents to use. Ranking no longer surfaces junk for common verbs: a larger stop list, stricter fuzzy matching (length ≥ 5, same first letter), body-only matches demoted, a relative score floor, and weak matches offered as suggestions instead of hits.
+- **Stale claims removed:** the circuit-breaker notes named design-only tools; the solo prompt claimed a goal gate that solo mode does not have; the duplicate get_skill sentences in BASE and TEAM are gone.
+
+### Measured
+Tokens ≈ chars / 4, from the release backend and the app's own prompt and tool assembly.
+
+**What each role receives per request** (system prompt + tool definitions; managers and workers also carry their preset and skills, unchanged):
+
+| Role | Tools before | Tools after | System prompt before | System prompt after | Total change |
+|---|---|---|---|---|---|
+| Team lead | 6,742 (36 tools) | 5,837 (35) | ≈ 2,800–2,900, varies per request | 2,289, stable | ≈ −15% |
+| Solo agent | 4,093 (24) | 3,393 (23) | ≈ 1,050–1,150, varies per request | 700, stable | ≈ −21% |
+| Manager | 7,376 (47) | 5,410 (37) | | skills block −300 | tools −27% |
+| Worker | 6,001 (39) | 4,157 (29) | | rules +28 | tools −31% |
+
+**Prompt cache.** The old system prompt changed with every request: between a bug fix and a landing page it shared only 85% (lead) and 61% (solo) of its text before the first difference, and everything after that point, the whole history included, missed the cache. The new one is byte-identical across requests; the matching skills (about 60 tokens) ride in the user message.
+
+WORK (169 → 196) and the worker rules (305 → 333) grew a little because they now carry the tool practice listed under Quality, which BASE and TEAM no longer repeat.
+
+### Verification
+- **Rust**: tests for `zenith-harness`, `zenith-knowledge`, `zenith-backend`, `zenith-tools`, `zenith-swarm`, `zenith-codex`: all pass. Release backend built for `aarch64-pc-windows-gnullvm` and `x86_64-pc-windows-gnullvm`. Clippy (`-D warnings`) still reports errors, all in code this pass did not touch (font_foundry, governance, scaffolds, skillcreator, other library.rs functions).
+- **Node** (`node --test`, 42 files): 498/498. One run had a startup timeout under load; that file passes 6/6 alone.
+- **Electron**: plugin-integration 47/47 and harness-enhancements 14/15, both the same as before; parity 119/130 (the same 11 failures as before); harness 317/337, up from 312/337. Five prompt tests that failed before now pass, and nothing new fails.

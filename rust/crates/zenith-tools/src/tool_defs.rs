@@ -4,37 +4,65 @@ use serde_json::Value;
 use std::sync::OnceLock;
 
 fn parse(raw: &str) -> Value {
-    serde_json::from_str(raw).expect("valid tool schema json")
+    let mut v = serde_json::from_str(raw).expect("valid tool schema json");
+    lean(&mut v);
+    v
+}
+
+/// Drop what a model never needs to read and every request pays for: the description of a
+/// primitive array item (the array's own description says it) and empty descriptions.
+pub(crate) fn lean(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            if m.get("description").and_then(Value::as_str) == Some("") {
+                m.remove("description");
+            }
+            if m.get("type").and_then(Value::as_str) == Some("array")
+                && let Some(Value::Object(items)) = m.get_mut("items")
+                && matches!(
+                    items.get("type").and_then(Value::as_str),
+                    Some("string" | "integer" | "number" | "boolean")
+                )
+            {
+                items.remove("description");
+            }
+            for x in m.values_mut() {
+                lean(x);
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(lean),
+        _ => {}
+    }
 }
 
 const RAW_SHELL: &str = r#"[
   {
     "name": "shell",
-    "description": "Run a command in workspace by default (PowerShell on Windows, bash elsewhere). Fresh shell each call (use workdir, not cd); slow runs become background jobs. Check the resolved target before deleting or moving files.",
+    "description": "Run a command (PowerShell on Windows, bash elsewhere) in a fresh shell; use workdir, not cd. Slow runs become background jobs. Check the resolved target before deleting or moving files.",
     "parameters": {
       "type": "object",
       "properties": {
         "description": {
           "type": "string",
-          "description": "5-10 word summary shown to user."
+          "description": "5-10 word summary for the user."
         },
         "command": {
           "type": "string",
-          "description": "Command to run."
+          "description": ""
         },
         "workdir": {
           "type": "string",
-          "description": "Working folder (workspace-relative, or absolute/~ when task targets elsewhere). Default: workspace root."
+          "description": "Folder to run in (default: workspace root)."
         },
         "timeout_ms": {
           "type": "integer",
-          "description": "Ms before becoming background job (120000 default, 600000 max).",
+          "description": "Ms before it becomes a background job (default 120000).",
           "minimum": 1,
           "maximum": 600000
         },
         "background": {
           "type": "boolean",
-          "description": "Run in background and return immediately."
+          "description": "Start as a background job and return at once."
         }
       },
       "required": [
@@ -52,11 +80,11 @@ const RAW_SHELL: &str = r#"[
       "properties": {
         "id": {
           "type": "string",
-          "description": "Job id, e.g. \"j3\"."
+          "description": "Job id."
         },
         "wait_ms": {
           "type": "integer",
-          "description": "Ms to wait for completion (0 default, 600000 max).",
+          "description": "Ms to wait for it to finish (default 0).",
           "minimum": 0,
           "maximum": 600000
         }
@@ -69,13 +97,13 @@ const RAW_SHELL: &str = r#"[
   },
   {
     "name": "job_input",
-    "description": "Write stdin to an interactive running background job and wait briefly for response output (Codex unified_exec write_stdin).",
+    "description": "Send input to a running interactive job and return the output that follows.",
     "parameters": {
       "type": "object",
       "properties": {
         "id": {
           "type": "string",
-          "description": "Job id, e.g. \"j3\"."
+          "description": "Job id."
         },
         "chars": {
           "type": "string",
@@ -83,7 +111,7 @@ const RAW_SHELL: &str = r#"[
         },
         "wait_ms": {
           "type": "integer",
-          "description": "Ms to wait before reading output (250 default, 30000 max).",
+          "description": "Ms to wait before reading (default 250).",
           "minimum": 0,
           "maximum": 30000
         }
@@ -103,7 +131,7 @@ const RAW_SHELL: &str = r#"[
       "properties": {
         "id": {
           "type": "string",
-          "description": "Job id, e.g. \"j3\"."
+          "description": "Job id."
         }
       },
       "required": [
@@ -121,13 +149,13 @@ fn group_shell() -> &'static Value {
 const RAW_FS: &str = r#"[
   {
     "name": "read",
-    "description": "Read a text file from the workspace (numbered lines; use offset/limit for long files).",
+    "description": "Read a text file from the workspace, with numbered lines; offset/limit for long files.",
     "parameters": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "File path, workspace-relative or absolute (~ for home). Outside workspace only when user asked."
+          "description": "File path (workspace-relative, absolute or ~)."
         },
         "offset": {
           "type": "integer",
@@ -136,7 +164,7 @@ const RAW_FS: &str = r#"[
         },
         "limit": {
           "type": "integer",
-          "description": "Max lines to return.",
+          "description": "Max lines.",
           "minimum": 1,
           "maximum": 10000
         }
@@ -149,13 +177,13 @@ const RAW_FS: &str = r#"[
   },
   {
     "name": "write",
-    "description": "Create or overwrite a file (read existing first; prefer edit for small changes). Write large files in chunks with append.",
+    "description": "Create or overwrite a file (prefer edit to change an existing one). Write large files in chunks with append.",
     "parameters": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "File path, workspace-relative or absolute (~ for home). Outside workspace only when user asked."
+          "description": "File path (workspace-relative, absolute or ~)."
         },
         "content": {
           "type": "string",
@@ -181,7 +209,7 @@ const RAW_FS: &str = r#"[
       "properties": {
         "path": {
           "type": "string",
-          "description": "File path, workspace-relative or absolute (~ for home). Outside workspace only when user asked."
+          "description": "File path (workspace-relative, absolute or ~)."
         },
         "old_string": {
           "type": "string",
@@ -229,7 +257,7 @@ const RAW_FS: &str = r#"[
       "properties": {
         "path": {
           "type": "string",
-          "description": "Path, workspace-relative or absolute (~ for home); defaults to workspace root. Outside only when user asked."
+          "description": "Folder (default: workspace root)."
         },
         "depth": {
           "type": "integer",
@@ -244,7 +272,7 @@ const RAW_FS: &str = r#"[
   },
   {
     "name": "glob",
-    "description": "Find files by glob (**, *, ?, [abc], {a,b}), newest first, max 100. Skips .git, node_modules, dist unless path enters one.",
+    "description": "Find files by glob, newest first, max 100; skips .git, node_modules and dist unless path is inside one.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -254,7 +282,7 @@ const RAW_FS: &str = r#"[
         },
         "path": {
           "type": "string",
-          "description": "Path, workspace-relative or absolute (~ for home); defaults to workspace root. Outside only when user asked."
+          "description": "Folder (default: workspace root)."
         }
       },
       "required": [
@@ -265,7 +293,7 @@ const RAW_FS: &str = r#"[
   },
   {
     "name": "grep",
-    "description": "Search file contents by regex, grouped by file. Skips .git, node_modules, dist unless path enters one.",
+    "description": "Search file contents by regex, grouped by file; skips .git, node_modules and dist unless path is inside one.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -275,7 +303,7 @@ const RAW_FS: &str = r#"[
         },
         "path": {
           "type": "string",
-          "description": "Path, workspace-relative or absolute (~ for home); defaults to workspace root. Outside only when user asked."
+          "description": "Folder (default: workspace root)."
         },
         "include": {
           "type": "string",
@@ -293,7 +321,7 @@ const RAW_FS: &str = r#"[
         },
         "files_only": {
           "type": "boolean",
-          "description": "Return only matching file paths with match counts."
+          "description": "Only file paths with match counts."
         }
       },
       "required": [
@@ -311,7 +339,7 @@ fn group_fs() -> &'static Value {
 const RAW_VIEW: &str = r##"[
   {
     "name": "page_check",
-    "description": "Open a page in a hidden browser window as the user will: returns load/console errors, warnings, uncaught exceptions, draw check, and evaluated JS result. Use to verify pages, games or 3D scenes and measure positions/sizes. Pass path for an existing file, or html for inline snippet testing.",
+    "description": "Load a page in a hidden window as the user would; returns load and console errors, uncaught exceptions, a draw check and the result of expression. Verifies pages, games and 3D scenes; measures positions and sizes.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -321,11 +349,11 @@ const RAW_VIEW: &str = r##"[
         },
         "html": {
           "type": "string",
-          "description": "Inline HTML snippet evaluated at root (or base) and removed afterwards."
+          "description": "Inline HTML to test instead of a path."
         },
         "base": {
           "type": "string",
-          "description": "With html: folder relative to workspace; default root."
+          "description": "With html: the folder it runs in (default root)."
         },
         "expression": {
           "type": "string",
@@ -333,7 +361,7 @@ const RAW_VIEW: &str = r##"[
         },
         "wait_ms": {
           "type": "integer",
-          "description": "Wait ms before eval (1500 default, 15000 max).",
+          "description": "Ms to wait before evaluating (default 1500).",
           "minimum": 0,
           "maximum": 15000
         },
@@ -360,7 +388,7 @@ const RAW_VIEW: &str = r##"[
   },
   {
     "name": "page_audit",
-    "description": "Audit all views of a page in one call for visual defects: clipping, overlapping text, low contrast, tiny text, broken/stretched images, horizontal overflow, blank views, console errors. Pass slides: 10 for #1..#10. Run once to check, once after fixes.",
+    "description": "Check every view of a page in one call for visual defects (clipping, overlap, low contrast, tiny text, broken or stretched images, overflow, blank views, console errors). Run once, and once after fixes.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -370,7 +398,7 @@ const RAW_VIEW: &str = r##"[
         },
         "slides": {
           "type": "integer",
-          "description": "Number of #1..#N slides to audit.",
+          "description": "Audit slides #1..#N.",
           "minimum": 1,
           "maximum": 40
         },
@@ -419,13 +447,13 @@ fn group_view() -> &'static Value {
 const RAW_WEB: &str = r#"[
   {
     "name": "web_search",
-    "description": "Search the web (returns titles, URLs, snippets); read hits with web_fetch. Start broad, narrow down, batch distinct queries.",
+    "description": "Search the web for titles, URLs and snippets; read hits with web_fetch.",
     "parameters": {
       "type": "object",
       "properties": {
         "query": {
           "type": "string",
-          "description": "Search query."
+          "description": ""
         },
         "limit": {
           "type": "integer",
@@ -448,11 +476,11 @@ const RAW_WEB: &str = r#"[
       "properties": {
         "url": {
           "type": "string",
-          "description": "http(s) URL."
+          "description": ""
         },
         "save_as": {
           "type": "string",
-          "description": "Workspace path to save file, e.g. \"assets/seahorse.jpg\"."
+          "description": "Save the file to this workspace path instead, e.g. \"assets/photo.jpg\"."
         },
         "offset": {
           "type": "integer",
@@ -461,7 +489,7 @@ const RAW_WEB: &str = r#"[
         },
         "max_chars": {
           "type": "integer",
-          "description": "Max chars to return, default 12000.",
+          "description": "Max chars (default 12000).",
           "minimum": 500,
           "maximum": 40000
         }
@@ -480,7 +508,7 @@ const RAW_WEB: &str = r#"[
       "properties": {
         "query": {
           "type": "string",
-          "description": "Image query, e.g. \"seahorse Hippocampus underwater\"."
+          "description": ""
         },
         "limit": {
           "type": "integer",
@@ -504,29 +532,29 @@ fn group_web() -> &'static Value {
 const RAW_BROWSER: &str = r#"[
   {
     "name": "browser_open",
-    "description": "Open a URL or workspace HTML file inside Zenith's built-in visible Chrome browser (replaces the middle stage). Pass path for local HTML (e.g. \"index.html\") or url for websites/localhost. Returns tab id, title, and interactive snapshot.",
+    "description": "Open a URL or workspace HTML file in Zenith's visible built-in browser; returns the tab id, title and an interactive snapshot. The other browser_* tools arrive once a tab is open.",
     "parameters": {
       "type": "object",
       "properties": {
         "url": {
           "type": "string",
-          "description": "Website URL (http(s)://... or localhost:PORT)."
+          "description": "http(s) or localhost URL."
         },
         "path": {
           "type": "string",
-          "description": "Workspace HTML path (optional ?query / #hash), opened inside the app browser."
+          "description": "Workspace HTML path (optional ?query or #hash)."
         },
         "tab": {
           "type": "string",
-          "description": "Optional tab id; default active tab."
+          "description": "Tab id (default: active tab)."
         },
         "new_tab": {
           "type": "boolean",
-          "description": "Open in a new tab instead of reusing active tab."
+          "description": "Open in a new tab."
         },
         "snapshot": {
           "type": "boolean",
-          "description": "Include initial interactive elements and page text (default true)."
+          "description": "Return the snapshot (default true)."
         }
       },
       "required": [],
@@ -535,32 +563,32 @@ const RAW_BROWSER: &str = r#"[
   },
   {
     "name": "browser_snapshot",
-    "description": "Read the active browser tab: returns URL, title, tabs list, scroll position, console errors, readable text, and numbered interactive elements [1..N] for clicking/typing. Pass wait_for to await dynamic SPA text/selector.",
+    "description": "Read a tab: URL, title, tabs, scroll position, console errors, text and numbered interactive elements [1..N].",
     "parameters": {
       "type": "object",
       "properties": {
         "tab": {
           "type": "string",
-          "description": "Optional tab id; default active tab."
+          "description": "Tab id (default: active tab)."
         },
         "wait_for": {
           "type": "string",
-          "description": "Optional CSS selector or text to wait for before reading (up to 10s)."
+          "description": "CSS selector or text to wait for first."
         },
         "timeout_ms": {
           "type": "integer",
-          "description": "Wait timeout ms (200-10000, default 5000).",
+          "description": "Wait timeout in ms (default 5000).",
           "minimum": 200,
           "maximum": 10000
         },
         "offset": {
           "type": "integer",
-          "description": "Start character offset for long page text.",
+          "description": "Text start offset.",
           "minimum": 0
         },
         "max_chars": {
           "type": "integer",
-          "description": "Max page text chars (500-24000, default 6000).",
+          "description": "Max text chars (default 6000).",
           "minimum": 500,
           "maximum": 24000
         }
@@ -571,32 +599,32 @@ const RAW_BROWSER: &str = r#"[
   },
   {
     "name": "browser_click",
-    "description": "Click an element in the built-in browser by snapshot index, CSS selector, or viewport (x, y) coordinates.",
+    "description": "Click by snapshot index, CSS selector or viewport x, y.",
     "parameters": {
       "type": "object",
       "properties": {
         "index": {
           "type": "integer",
-          "description": "Element index from browser_snapshot [1..N].",
+          "description": "Snapshot element index.",
           "minimum": 1
         },
         "selector": {
           "type": "string",
-          "description": "CSS selector fallback if index is omitted."
+          "description": "CSS selector (without index)."
         },
         "x": {
           "type": "integer",
-          "description": "Viewport X coordinate fallback.",
+          "description": "Viewport x.",
           "minimum": 0
         },
         "y": {
           "type": "integer",
-          "description": "Viewport Y coordinate fallback.",
+          "description": "Viewport y.",
           "minimum": 0
         },
         "button": {
           "type": "string",
-          "description": "Mouse button: left (default), right, middle.",
+          "description": "Default left.",
           "enum": [
             "left",
             "right",
@@ -605,11 +633,11 @@ const RAW_BROWSER: &str = r#"[
         },
         "double": {
           "type": "boolean",
-          "description": "Double click when true."
+          "description": "Double-click."
         },
         "tab": {
           "type": "string",
-          "description": "Optional tab id; default active tab."
+          "description": "Tab id (default: active tab)."
         }
       },
       "required": [],
@@ -618,22 +646,22 @@ const RAW_BROWSER: &str = r#"[
   },
   {
     "name": "browser_type",
-    "description": "Type or fill text into an input, textarea, or editable element by snapshot index or selector. Supports clear (default true) and submit (presses Enter).",
+    "description": "Type into an input, textarea or editable element by snapshot index or selector.",
     "parameters": {
       "type": "object",
       "properties": {
         "text": {
           "type": "string",
-          "description": "Text to type or fill."
+          "description": ""
         },
         "index": {
           "type": "integer",
-          "description": "Element index from browser_snapshot [1..N].",
+          "description": "Snapshot element index.",
           "minimum": 1
         },
         "selector": {
           "type": "string",
-          "description": "CSS selector fallback if index is omitted."
+          "description": "CSS selector (without index)."
         },
         "clear": {
           "type": "boolean",
@@ -645,7 +673,7 @@ const RAW_BROWSER: &str = r#"[
         },
         "tab": {
           "type": "string",
-          "description": "Optional tab id; default active tab."
+          "description": "Tab id (default: active tab)."
         }
       },
       "required": [
@@ -656,17 +684,17 @@ const RAW_BROWSER: &str = r#"[
   },
   {
     "name": "browser_key",
-    "description": "Send a keyboard key or shortcut (e.g. \"Enter\", \"Tab\", \"Escape\", \"ArrowDown\", \"Control+A\") to the active browser tab.",
+    "description": "Press a key or shortcut, e.g. \"Enter\", \"Escape\", \"Control+A\".",
     "parameters": {
       "type": "object",
       "properties": {
         "key": {
           "type": "string",
-          "description": "Key or shortcut combo."
+          "description": ""
         },
         "tab": {
           "type": "string",
-          "description": "Optional tab id; default active tab."
+          "description": "Tab id (default: active tab)."
         }
       },
       "required": [
@@ -677,13 +705,13 @@ const RAW_BROWSER: &str = r#"[
   },
   {
     "name": "browser_scroll",
-    "description": "Scroll the browser page (down, up, top, bottom, left, right) or scroll a snapshot element index into view.",
+    "description": "Scroll the page, or a snapshot element into view.",
     "parameters": {
       "type": "object",
       "properties": {
         "direction": {
           "type": "string",
-          "description": "down (default), up, top, bottom, left, right.",
+          "description": "Default down.",
           "enum": [
             "down",
             "up",
@@ -695,18 +723,18 @@ const RAW_BROWSER: &str = r#"[
         },
         "amount": {
           "type": "integer",
-          "description": "Pixels to scroll (default 520).",
+          "description": "Pixels (default 520).",
           "minimum": 40,
           "maximum": 5000
         },
         "index": {
           "type": "integer",
-          "description": "Element index from browser_snapshot [1..N].",
+          "description": "Snapshot element index.",
           "minimum": 1
         },
         "tab": {
           "type": "string",
-          "description": "Optional tab id; default active tab."
+          "description": "Tab id (default: active tab)."
         }
       },
       "required": [],
@@ -721,16 +749,16 @@ const RAW_BROWSER: &str = r#"[
       "properties": {
         "index": {
           "type": "integer",
-          "description": "Element index from browser_snapshot [1..N].",
+          "description": "Snapshot element index.",
           "minimum": 1
         },
         "selector": {
           "type": "string",
-          "description": "CSS selector fallback if index is omitted."
+          "description": "CSS selector (without index)."
         },
         "value": {
           "type": "string",
-          "description": "Option value attribute."
+          "description": "Option value."
         },
         "label": {
           "type": "string",
@@ -738,7 +766,7 @@ const RAW_BROWSER: &str = r#"[
         },
         "tab": {
           "type": "string",
-          "description": "Optional tab id; default active tab."
+          "description": "Tab id (default: active tab)."
         }
       },
       "required": [],
@@ -747,7 +775,7 @@ const RAW_BROWSER: &str = r#"[
   },
   {
     "name": "browser_eval",
-    "description": "Evaluate JavaScript in the open browser tab and return its JSON result and any console errors.",
+    "description": "Run JavaScript in a tab; returns its JSON result and console errors.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -757,7 +785,7 @@ const RAW_BROWSER: &str = r#"[
         },
         "tab": {
           "type": "string",
-          "description": "Optional tab id; default active tab."
+          "description": "Tab id (default: active tab)."
         }
       },
       "required": [
@@ -768,13 +796,13 @@ const RAW_BROWSER: &str = r#"[
   },
   {
     "name": "browser_screenshot",
-    "description": "Capture a PNG screenshot of the open browser tab and return its file path (inspect visually with view_image).",
+    "description": "Save a PNG of a tab and return its path (look at it with view_image).",
     "parameters": {
       "type": "object",
       "properties": {
         "tab": {
           "type": "string",
-          "description": "Optional tab id; default active tab."
+          "description": "Tab id (default: active tab)."
         }
       },
       "required": [],
@@ -783,13 +811,13 @@ const RAW_BROWSER: &str = r#"[
   },
   {
     "name": "browser_tabs",
-    "description": "Manage or navigate built-in browser tabs: list, new, switch, close, back, forward, reload.",
+    "description": "List, open, switch, close or navigate tabs.",
     "parameters": {
       "type": "object",
       "properties": {
         "action": {
           "type": "string",
-          "description": "Action to run.",
+          "description": "",
           "enum": [
             "list",
             "new",
@@ -802,15 +830,15 @@ const RAW_BROWSER: &str = r#"[
         },
         "tab": {
           "type": "string",
-          "description": "Optional tab id; default active tab."
+          "description": "Tab id (default: active tab)."
         },
         "url": {
           "type": "string",
-          "description": "Optional URL for action \"new\"."
+          "description": "For \"new\": URL."
         },
         "path": {
           "type": "string",
-          "description": "Optional workspace HTML path for action \"new\"."
+          "description": "For \"new\": workspace HTML path."
         }
       },
       "required": [
@@ -821,13 +849,13 @@ const RAW_BROWSER: &str = r#"[
   },
   {
     "name": "browser_close",
-    "description": "Close one browser tab (by tab id) or omit tab to close all tabs and exit the built-in browser view.",
+    "description": "Close a tab; without tab, close all tabs and the browser.",
     "parameters": {
       "type": "object",
       "properties": {
         "tab": {
           "type": "string",
-          "description": "Optional tab id; default active tab."
+          "description": "Tab id (default: active tab)."
         }
       },
       "required": [],
@@ -1851,13 +1879,13 @@ fn group_decision_grant() -> &'static Value {
 const RAW_SKILL_ALL: &str = r#"[
   {
     "name": "get_skill",
-    "description": "Smart-search Zenith's skill library by natural-language task/domain/symptom (`query`), filter by `tags`, read a specific skill in full (`id`), or list all skills (no arguments). Proactively call this BEFORE starting domain, workflow, debugging, planning, design, memory, usage, or verification tasks instead of guessing or re-deriving procedures from scratch.",
+    "description": "Find and read skills (tested procedures, rules and checks for a domain or workflow): search by task (`query`), read one in full (`id`), load a companion file (`file`), or list all (no arguments). Call it before domain, workflow, debugging, design or verification work instead of guessing a procedure.",
     "parameters": {
       "type": "object",
       "properties": {
         "query": {
           "type": "string",
-          "description": "Natural-language task, domain, symptom, or keywords (e.g. \"debug flaky test\", \"faux product ui demo\", \"context budget\"). Ranked across names, descriptions, tags, triggers, and content with typo/synonym matching."
+          "description": "Task, domain or symptom in plain words, e.g. \"debug flaky test\", \"slide deck\", \"three.js performance\"."
         },
         "id": {
           "type": "string",
@@ -1865,7 +1893,7 @@ const RAW_SKILL_ALL: &str = r#"[
         },
         "file": {
           "type": "string",
-          "description": "Optional relative path inside a skill folder (e.g. \"references/model-profiles.md\" or \"scripts/spring-lut.mjs\") to load Tier-3 resources on demand."
+          "description": "With id: a file inside a folder skill, e.g. \"references/model-profiles.md\"."
         },
         "tags": {
           "type": "array",
@@ -1946,7 +1974,7 @@ fn group_skill_all() -> &'static Value {
 const RAW_SKILL_READ: &str = r#"[
   {
     "name": "get_skill",
-    "description": "Smart-search Zenith's skill library by natural-language task/domain/symptom (`query`), filter by `tags`, read a specific skill in full (`id`), or list all skills (no arguments). Proactively call this BEFORE starting domain, workflow, debugging, planning, design, memory, usage, or verification tasks instead of guessing or re-deriving procedures from scratch.",
+    "description": "Find and read skills (tested procedures, rules and checks for a domain or workflow): search by task (`query`), read one in full (`id`), load a companion file (`file`), or list all (no arguments). Call it before domain, workflow, debugging, design or verification work instead of guessing a procedure.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1960,7 +1988,7 @@ const RAW_SKILL_READ: &str = r#"[
         },
         "file": {
           "type": "string",
-          "description": "Optional relative path inside a skill folder (e.g. \"references/model-profiles.md\" or \"scripts/spring-lut.mjs\") to load Tier-3 resources on demand."
+          "description": "With id: a file inside a folder skill, e.g. \"references/model-profiles.md\"."
         },
         "tags": {
           "type": "array",
@@ -2336,24 +2364,24 @@ fn group_design_look() -> &'static Value {
 const RAW_IMAGE: &str = r#"[
   {
     "name": "view_image",
-    "description": "View a picture (png, jpg, webp, gif, bmp, svg, avif) in your context after this call; pass paths for multiple. Non-vision models receive a description steered by question. Not for text (use read).",
+    "description": "See a picture (png, jpg, webp, gif, bmp, svg, avif) after this call; paths for several. A model without vision gets a description, steered by question.",
     "parameters": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "Image path (workspace-relative, attachment, or user-specified external path)."
+          "description": "Image path."
         },
         "paths": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "Multiple image paths instead of path (max 6)."
+          "description": "Several image paths (max 6)."
         },
         "question": {
           "type": "string",
-          "description": "Optional focus for non-vision description."
+          "description": "What to look for (steers the description)."
         }
       },
       "required": [],

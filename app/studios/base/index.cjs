@@ -1,24 +1,28 @@
 'use strict';
 const shared = require('../shared.cjs'), P = shared.prompts, library = shared.library;
-const libraryText = (brainOn, query) => {
-  const presets = library.presetList(), skills = library.compactSkillList(query, { brain: Boolean(brainOn) });
+// Skills every list shows already; a request hint names the others.
+const ALWAYS_LISTED = new Set(['test-and-verify', 'visual-qa', 'clean-code']);
+const libraryText = (brainOn) => {
+  const presets = library.presetList(), skills = library.compactSkillList('', { brain: Boolean(brainOn) });
   return (presets ? 'Available Managers (preset id — name: short selection instruction):\n' + presets : '') +
-    (skills ? '\n\nRelevant skills (proactively call get_skill {query|id} before matching tasks / pass via skills):\n' + skills : '');
+    (skills ? '\n\nSkills (get_skill { id } reads one, get_skill { query } searches; pass them to managers via skills):\n' + skills : '');
 };
+// The system prompt depends only on the mode and the workspace, never on the latest message, so a
+// provider's prompt cache keeps the whole conversation warm from one turn to the next. What fits the
+// current request goes into that request instead (see requestNote).
 function systemPrompt(opts, team, ctx) {
-  // Static prefix first for prompt-cache stability (inspired by OpenCode system.txt, MIT).
   const parts = [P.standing(shared.userInstructions.get())].filter(Boolean);
   const dynamic = [];
   if (opts.plan) {
-    parts.push(opts.report ? P.REPORT_RUN : P.PLAN, 'Read project instructions and relevant files first; proactively call get_skill {query} whenever a task matches a domain or workflow.');
+    parts.push(opts.report ? P.REPORT_RUN : P.PLAN, 'Read project instructions and relevant files first; call get_skill { query } whenever a task matches a domain or workflow.');
   } else {
     if (opts.solo) {
       parts.push(P.SOLO.replace(/\{\{model\}\}/g, () => opts.soloModel || 'the selected'));
-      const skills = library.compactSkillList(opts.skillQuery, { brain: false });
-      if (skills) dynamic.push('Skills (proactively call get_skill {query|id} before starting matching tasks):\n' + skills);
+      const skills = library.compactSkillList('', { brain: false });
+      if (skills) dynamic.push('Skills (get_skill { id } reads one, get_skill { query } searches):\n' + skills);
     } else {
       parts.push(P.TEAM);
-      const lib = libraryText(opts.brain, opts.skillQuery);
+      const lib = libraryText(opts.brain);
       if (lib) dynamic.push(lib);
       if (team) dynamic.push(team);
     }
@@ -31,6 +35,16 @@ function systemPrompt(opts, team, ctx) {
   if (notes) parts.push(notes);
   if (dynamic.length) parts.push(...dynamic);
   return parts.join('\n\n');
+}
+// Skills that match the latest request, sent with that request (not in the system prompt).
+function requestNote(opts) {
+  const query = String((opts && opts.skillQuery) || '').trim();
+  if (!query) return '';
+  let res;
+  try { res = library.smartSearchSkills(query, { brain: Boolean(opts.brain && !opts.solo), limit: 6 }); } catch (e) { return ''; }
+  const hits = ((res && res.hits) || []).map((h) => h.skill || h).filter((k) => k && k.id && !ALWAYS_LISTED.has(k.id)).slice(0, 5);
+  if (!hits.length) return '';
+  return '[Zenith: skills that match this request; load the ones you need with get_skill { id }]\n' + hits.map((k) => '- ' + k.id + ': ' + (k.use || k.title || '')).join('\n');
 }
 module.exports = {
   id: 'base',
@@ -50,4 +64,5 @@ module.exports = {
     design: true,
   },
   systemPrompt,
+  requestNote,
 };

@@ -57,11 +57,39 @@ fn s_obj(props: Vec<(&str, Value)>, required: &[&str]) -> Value {
 
 #[allow(clippy::needless_pass_by_value)]
 fn def(name: &str, description: &str, parameters: Value) -> Value {
-    json!({
+    let mut d = json!({
         "name": name,
         "description": description,
         "parameters": parameters,
-    })
+    });
+    lean(&mut d);
+    d
+}
+
+/// Drop what a model never needs to read and every request pays for: the description of a
+/// primitive array item (the array's own description says it) and empty descriptions.
+fn lean(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            if m.get("description").and_then(Value::as_str) == Some("") {
+                m.remove("description");
+            }
+            if m.get("type").and_then(Value::as_str) == Some("array")
+                && let Some(Value::Object(items)) = m.get_mut("items")
+                && matches!(
+                    items.get("type").and_then(Value::as_str),
+                    Some("string" | "integer" | "number" | "boolean")
+                )
+            {
+                items.remove("description");
+            }
+            for x in m.values_mut() {
+                lean(x);
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(lean),
+        _ => {}
+    }
 }
 
 pub fn shared_core_defs() -> Value {
@@ -120,7 +148,7 @@ pub fn shared_core_defs() -> Value {
                     s_arr(
                         s_obj(vec![
                             ("id", s_str("Short key, e.g. \"format\".")),
-                            ("question", s_str("Short question.")),
+                            ("question", s_str("")),
                             (
                                 "options",
                                 s_arr(
@@ -131,20 +159,20 @@ pub fn shared_core_defs() -> Value {
                                     "2-6 short clickable options.",
                                 ),
                             ),
-                            ("multi", s_bool("Allow multi-select (default false).")),
+                            ("multi", s_bool("Allow several (default false).")),
                             ("allow_custom", s_bool("Allow custom text (default true).")),
                         ], &["question", "options"]),
-                        "1-4 questions.",
+                        "",
                     ),
                 ),
             ], &["questions"]),
         ),
         "request_workspace": def(
             "request_workspace",
-            "Ask the user to create a new project folder or choose an existing workspace folder right in chat. Only call this when no project folder is open and the task genuinely needs a real project directory (e.g., building a multi-file app or editing an existing codebase). Pauses until the user picks or cancels.",
+            "Ask the user in chat to create or choose a project folder, when none is open and the task needs a real project (a multi-file app, an existing codebase). Pauses until they pick or cancel.",
             s_obj(vec![
-                ("reason", s_str("Short 1-line explanation of why a workspace folder is needed.")),
-                ("suggested_name", s_str("Optional suggested name if the user creates a new project folder.")),
+                ("reason", s_str("One line: why a project folder is needed.")),
+                ("suggested_name", s_str("Name to suggest for a new folder.")),
             ], &[]),
         ),
     })
@@ -602,21 +630,21 @@ fn manager_props(required: &[&str], brief: bool, preset_ids: &[String]) -> Value
     let as_desc = |d: &'static str| -> &'static str { if brief { "As in team_start." } else { d } };
     let preset_schema = if preset_ids.is_empty() {
         s_str(as_desc(
-            "Optional preset id from instructions (brings role, method, skills); omit for custom.",
+            "Preset id (brings role, method and skills); omit for a custom manager.",
         ))
     } else {
         s_str_enum_vec(
             as_desc(
-                "Optional preset id from instructions (brings role, method, skills); omit for custom.",
+                "Preset id (brings role, method and skills); omit for a custom manager.",
             ),
             preset_ids,
         )
     };
     let level_desc = as_desc(
-        "Reasoning level; omit for preset default. Zenith picks one step higher (medium -> high); never lower to save usage.",
+        "Omit (Zenith picks one step above the preset).",
     );
     let effort_desc = as_desc(
-        "Thinking effort; omit for Zenith's +1 default. Use xhigh/max only for very hard work; never lower to save time.",
+        "Omit (Zenith picks one step up); xhigh/max only for very hard work.",
     );
     s_obj(
         vec![
@@ -641,14 +669,14 @@ fn manager_props(required: &[&str], brief: bool, preset_ids: &[String]) -> Value
                 "done_when",
                 s_arr(
                     s_str("Verifiable check."),
-                    as_desc("1-4 concrete checks (run, open or read), not vague wishes."),
+                    as_desc("1-4 concrete checks (run, open or read)."),
                 ),
             ),
             (
                 "files",
                 s_arr(
                     s_str("Workspace-relative path or folder."),
-                    as_desc("Paths this manager exclusively owns while running."),
+                    as_desc("Paths only this manager writes."),
                 ),
             ),
             (
@@ -671,7 +699,7 @@ fn manager_props(required: &[&str], brief: bool, preset_ids: &[String]) -> Value
             (
                 "model",
                 s_str(as_desc(
-                    "Specific model key (e.g. \"claude-code/sonnet\"); omit to auto-pick least busy at level.",
+                    "Omit to auto-pick; e.g. \"claude-code/sonnet\".",
                 )),
             ),
             (
@@ -687,9 +715,10 @@ fn manager_props(required: &[&str], brief: bool, preset_ids: &[String]) -> Value
 fn subagent_defs(role: &str, preset_ids: &[String]) -> Vec<Value> {
     let lead = role == "main";
     let kid = if lead { "manager" } else { "worker" };
+    let kid_cap = if lead { "Manager" } else { "Worker" };
     let sample = if lead { "m1" } else { "m1.w1" };
     let agent = s_str(&format!(
-        "Target {kid} id (e.g. \"{sample}\") or exact name."
+        "{kid_cap} id (e.g. \"{sample}\") or name."
     ));
     let worker_schema = s_obj(
         vec![
@@ -707,14 +736,14 @@ fn subagent_defs(role: &str, preset_ids: &[String]) -> Vec<Value> {
                 "done_when",
                 s_arr(
                     s_str("Verifiable check."),
-                    "1-4 concrete checks (run, open or read), not vague wishes.",
+                    "1-4 concrete checks (run, open or read).",
                 ),
             ),
             (
                 "files",
                 s_arr(
                     s_str("Workspace-relative path or folder."),
-                    "Paths this worker exclusively owns while running.",
+                    "Paths only this worker writes.",
                 ),
             ),
             (
@@ -738,13 +767,13 @@ fn subagent_defs(role: &str, preset_ids: &[String]) -> Vec<Value> {
             (
                 "model",
                 s_str(
-                    "Specific model key (e.g. \"claude-code/sonnet\"); omit to auto-pick least busy at level.",
+                    "Omit to auto-pick; e.g. \"claude-code/sonnet\".",
                 ),
             ),
             (
                 "effort",
                 s_str_enum(
-                    "Thinking effort; omit for Zenith's +1 default. Use xhigh/max only for very hard work; never lower to save time.",
+                    "Omit (Zenith picks one step up); xhigh/max only for very hard work.",
                     &["low", "medium", "high", "xhigh", "max"],
                 ),
             ),
@@ -801,7 +830,7 @@ fn subagent_defs(role: &str, preset_ids: &[String]) -> Vec<Value> {
         ),
         def(
             "subagent_status",
-            &format!("Show {kid} state, step and runtime; omit agent for all."),
+            &format!("{kid_cap} state, step and runtime; all without agent."),
             s_obj(vec![("agent", agent.clone())], &[]),
         ),
         def(
@@ -917,7 +946,7 @@ pub fn declared_for_role(input: &DeclaredRoleInput) -> Vec<Value> {
                         ),
                         (
                             "evidence",
-                            s_arr(s_str("Path, URL or command output proving it."), "Proof."),
+                            s_arr(s_str("Path, URL or command output proving it."), "Paths, URLs or command output that prove it."),
                         ),
                     ],
                     &["text"],
@@ -947,14 +976,14 @@ pub fn declared_for_role(input: &DeclaredRoleInput) -> Vec<Value> {
                         (
                             "goal",
                             s_str(
-                                "1-2 sentence end-state goal as the user judges it (shared in blueprint).",
+                                "1-2 sentence end state, as the user would judge it.",
                             ),
                         ),
                         (
                             "success_when",
                             s_arr(
                                 s_str("Job check."),
-                                "2-5 concrete checks verified against reports at end.",
+                                "2-5 concrete checks held against the reports at the end.",
                             ),
                         ),
                         (
@@ -982,14 +1011,14 @@ pub fn declared_for_role(input: &DeclaredRoleInput) -> Vec<Value> {
                         (
                             "goal",
                             s_str(
-                                "1-2 sentence end-state goal as the user judges it (shared in blueprint).",
+                                "1-2 sentence end state, as the user would judge it.",
                             ),
                         ),
                         (
                             "success_when",
                             s_arr(
                                 s_str("Job check."),
-                                "2-5 concrete checks verified against reports at end.",
+                                "2-5 concrete checks held against the reports at the end.",
                             ),
                         ),
                         (
@@ -1002,7 +1031,7 @@ pub fn declared_for_role(input: &DeclaredRoleInput) -> Vec<Value> {
                             "items",
                             s_arr(
                                 s_str("Path, folder, or glob e.g. \"dataset/**/*.png\"."),
-                                "Expanded by Zenith automatically.",
+                                "Paths, folders or globs, e.g. \"dataset/**/*.png\" (Zenith expands them).",
                             ),
                         ),
                         (
@@ -1032,20 +1061,20 @@ pub fn declared_for_role(input: &DeclaredRoleInput) -> Vec<Value> {
                         (
                             "level",
                             s_str_enum(
-                                "Reasoning level; omit for preset default. Zenith picks one step higher (medium -> high); never lower to save usage.",
+                                "Omit (Zenith picks one step above the preset).",
                                 &["low", "medium", "high"],
                             ),
                         ),
                         (
                             "model",
                             s_str(
-                                "Specific model key (e.g. \"claude-code/sonnet\"); omit to auto-pick least busy at level.",
+                                "Omit to auto-pick; e.g. \"claude-code/sonnet\".",
                             ),
                         ),
                         (
                             "effort",
                             s_str_enum(
-                                "Thinking effort; omit for Zenith's +1 default. Use xhigh/max only for very hard work; never lower to save time.",
+                                "Omit (Zenith picks one step up); xhigh/max only for very hard work.",
                                 &["low", "medium", "high", "xhigh", "max"],
                             ),
                         ),

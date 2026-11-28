@@ -43,7 +43,8 @@ function callSync(op, params = {}, timeoutMs = DEFAULT_SYNC_TIMEOUT_MS) {
   if (!w || !syncLocalPort) {
     const binPath = findBinary();
     if (!binPath) throw new Error('zenith-backend binary not found.');
-    const parsed = JSON.parse(execFileSync(binPath, ['call', op], { input: JSON.stringify(params || {}), encoding: 'utf8', windowsHide: true, maxBuffer: 32 * 1024 * 1024 }));
+    const raw = JSON.stringify(params || {}), input = raw.includes('\\ud') ? JSON.stringify(params || {}, (k, v) => (typeof v === 'string' && !v.isWellFormed() ? v.toWellFormed() : v)) : raw;
+    const parsed = JSON.parse(execFileSync(binPath, ['call', op], { input, encoding: 'utf8', windowsHide: true, maxBuffer: 32 * 1024 * 1024 }));
     if (!parsed.ok) throw new Error(parsed.error || `Rust RPC ${op} failed`);
     return parsed.result;
   }

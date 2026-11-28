@@ -208,8 +208,8 @@ app.whenReady().then(async () => {
   check('a medium preset and a worker with no level get a high-level model; a low named gets a medium one',
     /^good-h/.test(modelOf('Plain')) && /^good-h/.test(modelOf('Look')) && /^good-h/.test(modelOf('Part one')) && /^good-[12]$/.test(modelOf('Soft')) && /^good-[12]$/.test(modelOf('Part two')),
     ['Plain', 'Look', 'Part one', 'Soft', 'Part two'].map((n) => n + ' ' + modelOf(n)).join(', '));
-  check('the lead is told that Zenith lifts both, and not to lower them to save time or usage', /one step above the standard in both/.test(sysOf('lead')) && /never a lower level or effort to save time or usage/.test(sysOf('lead')) && !/can think for minutes while everyone waits/.test(sysOf('lead')), sysOf('lead').slice(-700));
-  const QUALITY_RE = /The quality of the result is your only priority\. Never weigh usage, tokens, price/;
+  check('the lead is told that Zenith lifts both, and not to lower them to save time or usage', /one step above standard/.test(sysOf('lead')) && /never a lower level or effort to save time or usage/.test(sysOf('lead')) && !/can think for minutes while everyone waits/.test(sysOf('lead')), sysOf('lead').slice(-700));
+  const QUALITY_RE = /Never weigh usage, tokens, price/;
   const seen = { lead: QUALITY_RE.test(sysOf('lead')), manager: QUALITY_RE.test(sysOf(idOf('Plain'))), worker: QUALITY_RE.test(sysOf(idOf('Part one'))) };
   check('lead, managers and workers all carry the rule that usage is never weighed', seen.lead && seen.manager && seen.worker, JSON.stringify(seen));
   check('no agent is shown tokens, billing or cost: not the model list, the progress note nor the status of an agent',
@@ -249,16 +249,6 @@ app.whenReady().then(async () => {
     toolTexts(smith).some((t) => /Skills \(id \[where\]: use\)/.test(t) && /- skill-creator: Make or improve/.test(t)) && toolTexts(smith).some((t) => /"saved":true/.test(t) && /"id":"release-notes"/.test(t)), errorOf(evA4) + ' ' + statuses() + ' ' + smithTools.join(','));
   check('it is written as the library\'s own file and the library has it at once', /^---\nid: release-notes\ntitle: Release notes\nuse: Writing release notes from a diff/.test(written) && /\nsources: the user, 2026-11-17\n---\nOpen with what changed/.test(written) &&
     (library.skill('release-notes') || {}).source === 'extension' && (library.skill('release-notes') || {}).body.startsWith('Open with what changed') && /- release-notes \[extension\]: Writing release notes/.test(library.skillList(null, {})), written.slice(0, 300));
-  // the news shelf: what the user should look at (a skill that was saved, a file that was handed over) is put on the news column by Zenith
-  const shelfNews = require('../app/news.cjs');
-  const shelfSkill = shelfNews.list().find((b) => b.key === 'shelf');
-  check('a skill an agent saved lands on the news shelf of its manager with nobody posting it: a files block holding the skill\'s file, the title it was given and a "skill" note',
-    shelfSkill && shelfSkill.template === 'files' && shelfSkill.by === idOf('Maker') && shelfSkill.who === 'Maker' && shelfSkill.tag === 'Files' && shelfSkill.items.length === 1 && shelfSkill.items[0].note === 'skill' && shelfSkill.items[0].label === 'Release notes' && /release-notes\.md$/.test(shelfSkill.items[0].path),
-    JSON.stringify(shelfSkill));
-  fs.writeFileSync(path.join(ws, 'a4-deck.html'), '<html></html>');
-  const handed = await swarm.call('main', 'present', { files: [{ path: 'a4-deck.html', description: 'The deck' }] });
-  const shelfLead = shelfNews.list().find((b) => b.key === 'shelf' && b.by === 'main');
-  check('a file the lead hands over with present is put on its shelf as well, and the agent\'s own posts are not needed', typeof handed === 'string' && /The user can open: a4-deck\.html/.test(handed) && shelfLead && shelfLead.items.length === 1 && /a4-deck\.html$/.test(shelfLead.items[0].path), JSON.stringify([handed, shelfLead]));
   const saveAs = (o) => harness.call('main', 'skill_save', { ...GOOD, ...o });
   const again = await saveAs({});
   const replacedRes = await saveAs({ replace: true, body: 'Open with what changed for the user.\nKeep it under ten lines.', use: 'Writing\nrelease notes\n  for users.' });
@@ -508,135 +498,6 @@ app.whenReady().then(async () => {
       errorOf(ev4) + ' | ' + JSON.stringify([started4 && started4.note, spawned4]).slice(0, 500));
   }
 
-  /* ---------- A7. the news column: the lead and the managers write it, Zenith keeps the block of the whole job ---------- */
-  console.log('\nA7. the news column');
-  {
-    const P = require('../app/harness/prompts.cjs');
-    const news = require('../app/news.cjs');
-    const toolsOfRole = (role, o) => harness.defsFor(role, o).map((d) => d.name);
-    check('the lead and every manager (the coach too) have news_post; no worker and no agent working alone has it',
-      toolsOfRole('main').includes('news_post') && toolsOfRole('manager', { delegate: true }).includes('news_post') && toolsOfRole('manager').includes('news_post')
-        && toolsOfRole('manager', { delegate: true, coach: true }).includes('news_post') && !toolsOfRole('worker').includes('news_post')
-        && !toolsOfRole('worker', { coach: true, delegate: true, architect: true }).includes('news_post') && !toolsOfRole('main', { solo: true }).includes('news_post'));
-    const post = harness.defsFor('main').find((d) => d.name === 'news_post');
-    check('the tool lists every template, asks only for a key and keeps its description short',
-      post && JSON.stringify(post.parameters.properties.template.enum) === JSON.stringify(news.TEMPLATES) && post.parameters.required.length === 1 && post.parameters.required[0] === 'key' && post.description.length < 2000 && post.parameters.properties.from && post.parameters.properties.items, post && post.description.length);
-    check('the lead is told it is the news desk and a manager what to post: one block per topic, the same key, a few blocks',
-      /You are also the news desk/.test(P.TEAM) && /always under the same key/.test(P.TEAM) && /Zenith keeps the whole-task donut live by itself/.test(P.TEAM) && /at most three blocks/.test(P.NEWS_MANAGER) && /never news that only says work is going on/.test(P.NEWS_MANAGER));
-
-    swarm.reset(); mock.reset(); news.reset();
-    mock.brain = (r) => {
-      if (r.who === 'lead') {
-        if (r.step === 0) return { calls: [c('team_start', { goal: 'A part file a7/part.js.', plan: 'One part.', managers: [
-          { preset: 'logic', name: 'Part', task: 'Write a7/part.js.', done_when: ['a7/part.js exists'], files: ['a7/part.js'] },
-          { preset: 'efficiency', name: 'Coach', task: 'A page; the team may not know good rules.' },
-        ] })] };
-        if (r.step === 1) return { calls: [
-          c('news_post', { key: 'plan', template: 'steps', tag: 'Plan', title: 'The part', steps: [{ text: 'Write the part', state: 'active' }] }),
-          c('news_post', { key: 'job', template: 'progress', title: 'The part file', text: 'One manager at work' }),
-        ] };
-        return waitLoop(r, 'Done.');
-      }
-      if (r.name === 'Part') {
-        if (r.step === 0) return { delay: 600, calls: [c('news_post', { key: 'one', template: 'stat', number: '1', title: 'file' }), c('news_post', { key: 'bad', template: 'picture' }), c('write', { path: 'a7/part.js', content: 'x\n' })] };
-        if (r.step === 1) return { calls: [c('news_post', { key: 'two', template: 'finding', title: 'two' }), c('news_post', { key: 'three', template: 'milestone', title: 'three' }), c('news_post', { key: 'four', template: 'gauge', value: 0.5, title: 'four' })] };
-        return { text: 'Part is done.' };
-      }
-      return r.step === 0 ? { calls: [c('news_post', { key: 'x', template: 'finding', title: 'from the coach' })] } : { text: 'Coach done.' };
-    };
-    const evA7 = await turn([{ role: 'user', content: 'make the part' }], 'session-a7');
-    await sleep(250);
-    const idPartA7 = idOf('Part'), idCoachA7 = idOf('Coach');
-    const partSaw = toolTexts(idPartA7).join('\n'), coachSaw7 = toolTexts(idCoachA7).join('\n'), leadSaw7 = toolTexts('lead').join('\n');
-    const blocks = news.list();
-    check('the kick-off asks for the first block, and the lead\'s blocks arrive', !errorOf(evA7) && /post its first block with news_post now/.test(leadSaw7) && /Posted "plan" \(steps\)/.test(leadSaw7) && blocks.some((b) => b.key === 'plan' && b.by === 'main' && b.who === 'Lead'), errorOf(evA7) + ' | ' + leadSaw7.slice(0, 300));
-    check('a manager\'s block says who wrote it, and a block that cannot be drawn is refused with what is missing', /Posted "one" \(stat\)/.test(partSaw) && /picture needs image/.test(partSaw) && blocks.some((b) => b.key === 'one' || b.key === 'four') && blocks.filter((b) => b.by === idPartA7).every((b) => b.who === 'Part'), partSaw.slice(0, 400));
-    check('a manager holds three blocks: the fourth replaces its oldest, and says so', /Your oldest block "file" was replaced/.test(partSaw) && blocks.filter((b) => b.by === idPartA7).map((b) => b.title).sort().join(',') === 'four,three,two', blocks.map((b) => b.id + ':' + b.title).join(' | '));
-    check('the coach is a manager: it writes news too', /Posted "x" \(finding\)/.test(coachSaw7) && blocks.some((b) => b.title === 'from the coach' && b.by === idCoachA7 && b.who === 'Coach'), coachSaw7.slice(0, 300));
-    const job = blocks.find((b) => b.id === 'job');
-    check('the whole-task block is Zenith\'s: it follows the managers (the coach is not one), and the lead only worded it',
-      job && job.live === true && job.value === 1 && job.items.length === 1 && job.items[0].label === 'Part' && job.items[0].state === 'done' && job.title === 'The part file' && job.text === 'One manager at work' && blocks[0].id === 'job', JSON.stringify(job));
-    check('every manager\'s instructions carry the news duty, the coach\'s too', /The user reads a news column, not the agent tree/.test(sysOf(idPartA7)) && /The user reads a news column, not the agent tree/.test(sysOf(idCoachA7)), sysOf(idPartA7).slice(-300));
-    swarm.reset();
-    await sleep(200);
-    check('a new chat starts an empty column', news.list().length === 0 && news.count() === 0);
-
-    // A7b. variety, live blocks and tidiness through the real swarm
-    swarm.reset(); mock.reset(); news.reset();
-    fs.mkdirSync(path.join(ws, 'a7b'), { recursive: true });
-    const sigOf = (p) => { try { const s = fs.statSync(path.join(ws, p)); return s.mtimeMs + '|' + s.size; } catch (e) { return null; } };
-    news.configure({ stat: sigOf, read: (p) => { try { return fs.readFileSync(path.join(ws, p), 'utf8'); } catch (e) { return null; } } });
-    mock.brain = (r) => {
-      if (r.who === 'lead') {
-        if (r.step === 0) return { calls: [c('team_start', { goal: 'A part file a7b/part.js.', plan: 'One part.', managers: [{ preset: 'logic', name: 'Part', task: 'Write a7b/part.js and a7b/q.json.', done_when: ['a7b/part.js exists'], files: ['a7b/'] }] })] };
-        if (r.step === 1) return { calls: [
-          c('news_post', { key: 'a', template: 'finding', title: 'first finding' }),
-          c('news_post', { key: 'b', template: 'finding', title: 'second finding' }),
-          c('news_post', { key: 'c', template: 'finding', title: 'third finding' }),
-        ] };
-        return waitLoop(r, 'Done.');
-      }
-      if (r.step === 0) return { delay: 400, calls: [c('write', { path: 'a7b/part.js', content: 'x\n' }), c('write', { path: 'a7b/q.json', content: '{"value":0.3,"title":"Quality"}\n' })] };
-      if (r.step === 1) return { calls: [
-        c('news_post', { key: 'made', template: 'files', title: 'Made so far', from: 'files' }),
-        c('news_post', { key: 'q', template: 'gauge', from: 'a7b/q.json' }),
-        c('news_post', { key: 'later', template: 'dots', from: 'a7b/progress.log' }),
-        c('news_post', { key: 'nope', template: 'columns', from: 'a7b/q.json' }),
-      ] };
-      return { text: 'Part is done.' };
-    };
-    const evB = await turn([{ role: 'user', content: 'make the part, live' }], 'session-a7b');
-    await sleep(250);
-    const idP = idOf('Part');
-    const lead7 = toolTexts('lead').join('\n'), part7 = toolTexts(idP).join('\n');
-    const blocks7 = news.list();
-    check('a third block of one template is refused and the lead is told which templates the column does not show yet', !errorOf(evB) && /Posted "a" \(finding\)/.test(lead7) && /The column already shows 2 finding blocks\. Show this news with another template \(not on the column yet: line \(/.test(lead7) && !blocks7.some((b) => b.title === 'third finding'), errorOf(evB) + ' | ' + lead7.slice(-400));
-    const made = blocks7.find((b) => b.key === 'made'), qb = blocks7.find((b) => b.key === 'q');
-    check('"files" is live: the block lists the files the manager wrote, and the agent is told not to repost it', /Live: it follows files by itself, do not repost it/.test(part7) && made && made.bound === 'files' && made.items.some((i) => /part\.js$/.test(i.path)), part7.slice(0, 500) + ' | ' + JSON.stringify(made));
-    check('a block connected to a file the work wrote shows it', /Live: it follows a7b\/q\.json/.test(part7) && qb && qb.bound === 'file' && qb.value === 0.3 && qb.title === 'Quality', JSON.stringify(qb));
-    check('a block whose file is not there yet waits quietly; a file that does not fit the template is refused with what it needs', /Connected to a7b\/progress\.log: it shows as soon as there is something to show/.test(part7) && !blocks7.some((b) => b.key === 'later') && /The source \\?"a7b\/q\.json\\?" does not fit a columns block: columns needs items/.test(part7), part7.slice(-600));
-    fs.writeFileSync(path.join(ws, 'a7b', 'q.json'), '{"value":0.9,"title":"Quality"}\n');
-    fs.writeFileSync(path.join(ws, 'a7b', 'progress.log'), 'slides built 4/10\n');
-    news.refresh();
-    const after = news.list();
-    check('when the file changes the block follows it, and the waiting block appears', after.find((b) => b.key === 'q').value === 0.9 && (after.find((b) => b.key === 'later') || {}).items && after.find((b) => b.key === 'later').items.filter((i) => i.state === 'done').length === 4, JSON.stringify(after.filter((b) => b.key === 'q' || b.key === 'later')).slice(0, 400));
-    check('the news of agents that have finished is cleared after a while', news.count() > 0 && news.sweep(Date.now() + 16 * 60000) > 0 && news.count() === 0, 'left: ' + news.count());
-    swarm.reset();
-    news.configure({ stat: () => null, read: () => null });
-
-    // A7c. who writes the news: the lead and the managers, never a worker
-    swarm.reset(); mock.reset(); news.reset();
-    mock.brain = (r) => {
-      if (r.who === 'lead') {
-        if (r.step === 0) return { calls: [c('team_start', { goal: 'One file a7c/h.txt.', plan: 'One manager, one helper.', managers: [{ preset: 'tidy', name: 'Crew', task: 'Have one helper write a7c/h.txt.', files: ['a7c/'] }] })] };
-        return waitLoop(r, 'Done.');
-      }
-      if (r.name === 'Crew') {
-        if (r.step === 0) return { calls: [c('subagent_spawn', { name: 'Helper', task: 'Write a7c/h.txt.', done_when: ['a7c/h.txt exists'], files: ['a7c/h.txt'] })] };
-        if (r.step === 1) return { calls: [c('subagent_wait', { timeout: 30 })] };
-        if (r.step === 2) return { calls: [c('news_post', { key: 'crew', template: 'bars', title: 'The helper', from: 'workers' })] };
-        return { text: 'Crew is done.' };
-      }
-      if (r.name === 'Helper') {
-        if (r.step === 0) return { calls: [c('news_post', { key: 'mine', template: 'finding', title: 'from a worker' })] };
-        if (r.step === 1) return { calls: [c('write', { path: 'a7c/h.txt', content: 'x\n' })] };
-        return { text: 'Helper is done.' };
-      }
-      return { text: 'ok' };
-    };
-    const evC = await turn([{ role: 'user', content: 'a helper writes a file' }], 'session-a7c');
-    await sleep(250);
-    const idCrew = idOf('Crew'), idHelper = idOf('Helper');
-    const helperSaw = toolTexts(idHelper).join('\n'), crewSaw = toolTexts(idCrew).join('\n'), leadSaw = toolTexts('lead').join('\n');
-    const blocksC = news.list();
-    const direct = await swarm.call(idHelper, 'news_post', { key: 'z', template: 'finding', title: 'direct' });
-    check('a worker that tries to post news is refused, and nothing of it reaches the column', !errorOf(evC) && Boolean(idHelper) && /The tool news_post is not available here/.test(helperSaw) && !blocksC.some((b) => b.by === idHelper || b.title === 'from a worker') && direct && /not available here/.test(direct.error || '') && !news.list().some((b) => b.title === 'direct'), errorOf(evC) + ' | ' + helperSaw.slice(0, 300) + ' | ' + JSON.stringify(direct));
-    check('a worker is not told about the news at all: its instructions and its tools leave it out', !/news column|news_post/.test(sysOf(idHelper)) && !harness.defsFor('worker').some((d) => /^news_/.test(d.name)), sysOf(idHelper).slice(-300));
-    check('the manager, not its worker, tells the news: a block that follows its workers shows the helper done', /Posted "crew" \(bars\)/.test(crewSaw) && blocksC.some((b) => b.key === 'crew' && b.by === idCrew && b.who === 'Crew' && b.bound === 'workers' && b.items.some((i) => i.label === 'Helper' && i.state === 'done')), crewSaw.slice(0, 400) + ' | ' + JSON.stringify(blocksC.filter((b) => b.key === 'crew')).slice(0, 300));
-    check('a report is the moment to update the news: the manager waiting for its worker and the lead waiting for its managers are reminded', /News: if these reports change what the user should see, update your news block now \(news_post\)/.test(crewSaw) && /News: if these reports change what the user should see, update your news block now \(news_post\)/.test(leadSaw), crewSaw.slice(0, 300) + ' | ' + leadSaw.slice(-300));
-    swarm.reset();
-  }
-
   /* ---------- A8. portions: the same work on many items, no managers: Zenith cuts, runs and checks ---------- */
   console.log('\nA8. portions');
   {
@@ -753,7 +614,7 @@ app.whenReady().then(async () => {
       names(harness.defsFor('main')).includes('goal_set') && names(harness.defsFor('main', { solo: true })).includes('goal_set') && !names(harness.defsFor('main', { plan: true })).includes('goal_set') &&
       !names(harness.defsFor('worker')).includes('goal_set') && !names(harness.defsFor('manager', { delegate: true })).includes('goal_set'));
     check('both prompts tell the lead and the one agent to call goal_set before anything is changed, run or started',
-      /call goal_set/.test(P.SOLO) && /does not run your first write, command or agent without it/.test(P.SOLO) && /what you do yourself \(an edit, a command\) starts with goal_set/.test(P.TEAM) && /one shell command you run yourself after goal_set/.test(P.TEAM));
+      /call goal_set/.test(P.SOLO) && /Before your first write, command or agent, call goal_set/.test(P.SOLO) && /what you do yourself \(an edit, a command\) starts with goal_set, listed first in the same step/.test(P.TEAM) && /one shell command you run yourself after goal_set/.test(P.TEAM));
     const lead = { group: 'api', provider: 'mockA', id: 'lead-1', name: 'Lead' };
     const begin = (request, opts) => { swarm.reset(); mock.reset(); mock.brain = () => ({ text: 'ok' }); swarm.begin(lead, null, opts || {}, null, request); };
     process.env.ZENITH_GOAL_GATE = '1';
@@ -1551,7 +1412,7 @@ app.whenReady().then(async () => {
   const cmDef = plugTools.defs.find((d) => d.name === 'connect_mcp');
   check('and its description tells the agent to read the server\'s folder first, wherever it is', /command and args/.test(cmDef.description) && /outside the workspace is fine/.test(cmDef.description));
   plugTools.setHost(null);
-  check('the instructions of every agent say when the workspace is not the limit', /anywhere else on this computer when the user's request needs it/.test(require('../app/harness/prompts.cjs').WORK));
+  check('the instructions of every agent say when the workspace is not the limit', /outside the workspace use absolute paths or ~/.test(require('../app/harness/prompts.cjs').WORK));
 
   /* ---------- K. a CLI that hangs is ended and its agent moved to another model ---------- */
   console.log('\nK. a hung CLI');
@@ -1708,7 +1569,7 @@ app.whenReady().then(async () => {
     !errorOf(evN) && file('solo.txt') === 'made by one agent\n' && /Made solo\.txt/.test(saidN) && swarm.list().length === 0,
     errorOf(evN) || file('solo.txt') + ' | ' + saidN.slice(0, 300) + ' | agents ' + swarm.list().length);
   check('the solo system prompt advertises skills and verification before completion',
-    reqN && /- test-and-verify:/.test(reqN.sys) && /- house-style \[extension\]:/.test(reqN.sys) && /real entry point/.test(reqN.sys) && /try a different diagnostic/.test(reqN.sys) &&
+    reqN && /- test-and-verify:/.test(reqN.sys) && /- house-style \[extension\]:/.test(reqN.sys) && /real entry point/.test(reqN.sys) && /change the approach, not retry it/.test(reqN.sys) &&
     toolTexts('lead').some((t) => /representative|request, blueprint and done-when/.test(t)), reqN && reqN.sys.slice(0, 1300));
   check('a solo turn with an open checklist gets one follow-up on the same model and a repeat-call advisory',
     evN.filter((e) => e.type === 'step' && e.text === 'Reviewing open checklist items').length === 1 &&
@@ -2702,7 +2563,7 @@ app.whenReady().then(async () => {
       !names('manager').includes('ask_user') && !names('worker').includes('ask_user'),
       names('main').join(','));
     check('prompts tell the AI to write compact replies, charts, small scripts, and use ask_user',
-      /compact, and scannable/.test(P.BASE) && /```chart/.test(P.BASE) && /```py:script\.py/.test(P.BASE) &&
+      /compact and scannable/.test(P.BASE) && /```chart/.test(P.BASE) && /```py:script\.py/.test(P.BASE) &&
       /call ask_user/.test(P.TEAM) && /call ask_user/.test(P.SOLO) && /call ask_user/.test(P.PLAN));
 
     swarm.reset(); mock.reset();

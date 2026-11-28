@@ -174,7 +174,7 @@ fn parse_goal_arg(req: &Value) -> Option<Value> {
     Some(json!({ "objective": objective, "max": max }))
 }
 
-fn build_skill_query(design_format: &str, msgs: &[Value]) -> (bool, bool, bool, bool, String) {
+fn build_skill_query(design_format: &str, msgs: &[Value]) -> (bool, bool, bool, bool, bool, String) {
     let re_plugins = regex::Regex::new(r"(?i)\b(?:plugins?|mcp)\b|/plugin").expect("plugins re");
     let re_managers =
         regex::Regex::new(r"(?i)\b(?:managers?|presets?|node\s+graph)\b|/managers?").expect("managers re");
@@ -189,6 +189,9 @@ fn build_skill_query(design_format: &str, msgs: &[Value]) -> (bool, bool, bool, 
     let mut wants_managers = false;
     let mut wants_design = !design_format.is_empty();
     let mut wants_browser = false;
+    // skill_save is offered only when the conversation is about skills (/skill-creator, "save this as a skill").
+    let re_skills = regex::Regex::new(r"(?i)\bskills?\b|skill-creator|skill\.md").expect("skills re");
+    let mut wants_skills = false;
     for m in msgs {
         if let Some(s) = m.get("content").and_then(Value::as_str) {
             if !wants_plugins && re_plugins.is_match(s) {
@@ -202,6 +205,9 @@ fn build_skill_query(design_format: &str, msgs: &[Value]) -> (bool, bool, bool, 
             }
             if !wants_browser && re_browser.is_match(s) {
                 wants_browser = true;
+            }
+            if !wants_skills && re_skills.is_match(s) {
+                wants_skills = true;
             }
         }
     }
@@ -221,6 +227,7 @@ fn build_skill_query(design_format: &str, msgs: &[Value]) -> (bool, bool, bool, 
         wants_managers,
         wants_design,
         wants_browser,
+        wants_skills,
         q_parts.join(" ").chars().take(800).collect(),
     )
 }
@@ -260,7 +267,7 @@ pub fn prep_send(params: &Value) -> Value {
     } else {
         None
     };
-    let (wants_plugins, wants_managers, wants_design, wants_browser, skill_query) =
+    let (wants_plugins, wants_managers, wants_design, wants_browser, wants_skills, skill_query) =
         build_skill_query(&design_format, msgs);
     let session = req.get("session").and_then(Value::as_str).filter(|s| is_valid_session_id(s)).unwrap_or(req_id).to_string();
     let effort_want = map_effort(req.get("effort").and_then(Value::as_str).unwrap_or("high"));
@@ -292,6 +299,7 @@ pub fn prep_send(params: &Value) -> Value {
             "managers": wants_managers,
             "design": wants_design || studio_id == "design",
             "browser": wants_browser,
+            "skills": wants_skills,
             "skillQuery": skill_query,
         }
     })

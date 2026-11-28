@@ -22,45 +22,51 @@ const files = createFsTools({ getRoot: () => state.root, extraReadRoots: () => [
 const shell = createShellTools({ getRoot: () => state.root, spillDir, approve: askUser }), view = createViewTools({ getRoot: () => state.root, spillDir });
 const images = createImageTools({ getRoot: () => state.root, extraRoots: () => [spillDir(), path.join(app.getPath('userData'), 'chat'), attachmentsDir()], approveOutside: askUser });
 const web = createWebTools({ getRoot: () => state.root, approve: askUser });
-function defsFor(role, opts = {}) {
-  const studioMod = studios().get(state.studio);
+// The tools an agent is offered. `env` is the global harness or one chat session: its studio, brain,
+// workspace and tool instances; only the global harness (team: true) serves managers, workers and the team tools.
+function assembleDefs(env, role, opts = {}) {
+  const t = env.tools;
+  const studioMod = studios().get(env.studio);
   if (studioMod && typeof studioMod.defsFor === 'function') {
-    const custom = studioMod.defsFor(role, opts, { files, shell, view, images, web, S });
+    const custom = studioMod.defsFor(role, opts, { files: t.files, shell: t.shell, view: t.view, images: t.images, web: t.web, S });
     if (Array.isArray(custom)) return custom;
   }
-  if (role !== 'main' && role !== 'manager' && role !== 'worker') return [];
-  let list = files.defs.slice();
-  if (opts.portion && role === 'worker') return list.concat(images.defs, skillTools.readDefs, opts.commands ? shell.defs.concat(web.defs) : []);
-  const scoped = opts.scoped === true;
+  if (role !== 'main' && !(env.team && (role === 'manager' || role === 'worker'))) return [];
+  let list = t.files.defs.slice();
+  if (opts.portion && role === 'worker') return list.concat(t.images.defs, skillTools.readDefs, opts.commands ? t.shell.defs.concat(t.web.defs) : []);
+  const scoped = opts.scoped === true, noFolder = env.scratch || !env.root;
   if (opts.plan) {
     let planList = list.filter((d) => READ_ONLY.has(d.name));
-    if (state.brain) planList = planList.concat(brainTools.defsFor(false));
+    if (env.brain) planList = planList.concat(brainTools.defsFor(false));
     return planList.concat(
-      images.defs,
+      t.images.defs,
       !scoped || opts.design ? designTools.lookDefs : [],
       skillTools.readDefs,
       role === 'main' && (!scoped || opts.managers) ? managerTools.readDefs : [],
       plugins.defs({ plan: true }),
       TODO,
-      role === 'main' && !opts.report ? (state.scratch || !state.root ? [ASK_USER, REQUEST_WORKSPACE] : [ASK_USER]) : [],
+      role === 'main' && !opts.report ? (noFolder ? [ASK_USER, REQUEST_WORKSPACE] : [ASK_USER]) : [],
     );
   }
   const bDefs = !scoped || opts.browser || browserTools.isOpen() ? browserTools.defs : browserTools.openDef;
-  list = list.concat(shell.defs, view.defs, images.defs, web.defs, bDefs, plugins.defs(), state.brain ? [] : [TODO]); if (state.brain) list = list.concat(brainTools.defsFor(true));
-  if (opts.decision) list = list.concat(decisionTools.defs); if (opts.grant && !opts.solo) list = list.concat(decisionTools.grant);
+  list = list.concat(t.shell.defs, t.view.defs, t.images.defs, t.web.defs, bDefs, plugins.defs(), env.brain ? [] : [TODO]); if (env.brain) list = list.concat(brainTools.defsFor(true));
+  if (opts.decision) list = list.concat(decisionTools.defs); if (env.team && opts.grant && !opts.solo) list = list.concat(decisionTools.grant);
   list = list.concat(PRESENT);
   if (role === 'main') {
     if (!scoped || opts.plugins) list = list.concat(pluginTools.defs);
     if (!scoped || opts.managers) list = list.concat(managerTools.defs);
-    list = list.concat(GOAL_SET, ASK_USER, ...(state.scratch || !state.root ? [REQUEST_WORKSPACE] : []));
+    list = list.concat(GOAL_SET, ASK_USER, ...(noFolder ? [REQUEST_WORKSPACE] : []));
   }
-  if (!scoped || opts.design || state.studio === 'design') {
+  if (!scoped || opts.design || env.studio === 'design') {
     list = list.concat(designTools.readDefs);
     if (role === 'main' || role === 'manager') list = list.concat(designTools.defs.filter((d) => d.name === 'design_save'));
   }
-  list = list.concat(skillTools.defs); if (!opts.solo) list = list.concat(declared.forRole(role, { ...opts, brainTalk: state.brain && Boolean(brain.root()) }));
+  // skill_save only when the request is about skills (managers and workers keep it: the coach and its scouts save skills)
+  list = list.concat(role === 'main' && scoped && !opts.skills ? skillTools.readDefs : skillTools.defs); if (env.team && !opts.solo) list = list.concat(declared.forRole(role, { ...opts, brainTalk: env.brain && Boolean(brain.root()) }));
   if (role === 'main' && opts.goal) list.push(GOAL); return list;
 }
+const globalTools = { files, shell, view, images, web };
+const defsFor = (role, opts = {}) => assembleDefs({ studio: state.studio, brain: state.brain, scratch: state.scratch, root: state.root, tools: globalTools, team: true }, role, opts);
 const describe = (name, args) => rust.callSync('harness.describe', { studio: state.studio, name: String(name || ''), args: args || {} });
 const isLooking = (name, args) => rust.callSync('harness.is_looking', { studio: state.studio, name: String(name || ''), args: args || {} });
 const fit = (result) => (typeof result !== 'string' || result.length <= 40000 ? result : rust.callSync('harness.fit', { text: result, spillFile: path.join(spillDir(), 'tool-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7) + '.txt') }));
@@ -164,7 +170,20 @@ const parallel = (name, args) => {
   }
   return rust.callSync('harness.parallel', { studio: state.studio, name: String(name || ''), args: args || {} });
 };
-const environment = () => rust.callSync('harness.environment', { root: state.root || '', isWindows: process.platform === 'win32', hasRoot: Boolean(state.root), scratch: state.scratch });
+// The date matters for anything recent (web research, versions, "latest"); it changes the prompt once a day at most.
+const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const envCache = new Map();
+function environmentFor(root, scratch) {
+  const key = (root || '') + '|' + Boolean(scratch) + '|' + today();
+  let text = envCache.get(key);
+  if (text === undefined) {
+    text = rust.callSync('harness.environment', { root: root || '', platform: process.platform, isWindows: process.platform === 'win32', hasRoot: Boolean(root), scratch: Boolean(scratch), date: today(), seePrompt: shared.prompts.SEE || '' });
+    if (envCache.size > 16) envCache.clear();
+    envCache.set(key, text);
+  }
+  return text;
+}
+const environment = () => environmentFor(state.root, state.scratch);
 const projectNotes = () => (state.scratch ? '' : agentsMd.projectNotes(state.root));
 
 function createSessionContext(opts = {}) {
@@ -190,13 +209,13 @@ function createSessionContext(opts = {}) {
     if (sErrStreak.count >= 4) {
       return {
         ...res,
-        error: res.error + `\n\n[Zenith circuit breaker]: \`${name}\` has failed ${sErrStreak.count} times in a row. STOP repeating \`${name}\` the same way! Switch strategy now (e.g., for large files use \`design_brand_extract\` / \`design_scaffold\`, write in ~150-line chunks with \`write\` + \`append: true\`, or make targeted \`edit\` calls).`,
+        error: res.error + `\n\n[Zenith]: \`${name}\` has failed ${sErrStreak.count} times in a row. Stop repeating it the same way: re-read the error, check the arguments against the tool's description, and take another route (a smaller write with append: true, a targeted edit, another tool).`,
       };
     }
     if (sErrStreak.count === 2) {
       return {
         ...res,
-        error: res.error + `\n\n[Zenith hint]: \`${name}\` failed twice in a row. Check required arguments or split large content into smaller chunks before retrying.`,
+        error: res.error + `\n\n[Zenith]: \`${name}\` failed twice in a row. Check the required arguments, or split large content into smaller pieces, before you retry.`,
       };
     }
     return res;
@@ -214,43 +233,8 @@ function createSessionContext(opts = {}) {
   };
   const onSkillMiss = (q) => { if (q) sSkillTurn.misses.add(String(q).slice(0, 120)); };
 
-  function sDefsFor(role, dOpts = {}) {
-    const studioMod = studios().get(s.studio);
-    if (studioMod && typeof studioMod.defsFor === 'function') {
-      const custom = studioMod.defsFor(role, dOpts, { files: sFiles, shell: sShell, view: sView, images: sImages, web: sWeb, S });
-      if (Array.isArray(custom)) return custom;
-    }
-    if (role !== 'main') return [];
-    let list = sFiles.defs.slice();
-    const scoped = dOpts.scoped === true;
-    if (dOpts.plan) {
-      let planList = list.filter((d) => READ_ONLY.has(d.name));
-      if (s.brain) planList = planList.concat(brainTools.defsFor(false));
-      return planList.concat(
-        sImages.defs,
-        !scoped || dOpts.design ? designTools.lookDefs : [],
-        skillTools.readDefs,
-        !scoped || dOpts.managers ? managerTools.readDefs : [],
-        plugins.defs({ plan: true }),
-        TODO,
-        !dOpts.report ? (s.scratch || !s.root ? [ASK_USER, REQUEST_WORKSPACE] : [ASK_USER]) : [],
-      );
-    }
-    const bDefs = !scoped || dOpts.browser || browserTools.isOpen() ? browserTools.defs : browserTools.openDef;
-    list = list.concat(sShell.defs, sView.defs, sImages.defs, sWeb.defs, bDefs, plugins.defs(), s.brain ? [] : [TODO]);
-    if (s.brain) list = list.concat(brainTools.defsFor(true));
-    if (dOpts.decision) list = list.concat(decisionTools.defs);
-    list = list.concat(PRESENT);
-    if (!scoped || dOpts.plugins) list = list.concat(pluginTools.defs);
-    if (!scoped || dOpts.managers) list = list.concat(managerTools.defs);
-    list = list.concat(GOAL_SET, ASK_USER, ...(s.scratch || !s.root ? [REQUEST_WORKSPACE] : []));
-    if (!scoped || dOpts.design || s.studio === 'design') {
-      list = list.concat(designTools.readDefs, designTools.defs.filter((d) => d.name === 'design_save'));
-    }
-    list = list.concat(skillTools.defs);
-    if (dOpts.goal) list.push(GOAL);
-    return list;
-  }
+  const sTools = { files: sFiles, shell: sShell, view: sView, images: sImages, web: sWeb };
+  const sDefsFor = (role, dOpts = {}) => assembleDefs({ studio: s.studio, brain: s.brain, scratch: s.scratch, root: s.root, tools: sTools, team: false }, role, dOpts);
 
   async function sCall(agent, name, args, signal) {
     return trackSessionResult(name, await sCallInner(agent, name, args, signal));
@@ -376,7 +360,7 @@ function createSessionContext(opts = {}) {
     call: sCall,
     describe: sDescribe,
     parallel: sParallel,
-    environment: () => rust.callSync('harness.environment', { root: s.root || '', isWindows: process.platform === 'win32', hasRoot: Boolean(s.root), scratch: s.scratch }),
+    environment: () => environmentFor(s.root, s.scratch),
     projectNotes: () => (s.scratch ? '' : agentsMd.projectNotes(s.root)),
     brainPrompt: (bOpts) => (s.brain ? brainPrompt.text(bOpts) : ''),
     brainStats: () => ({ work: s.work, wrote: brain.writeCount() - s.brainBase }),

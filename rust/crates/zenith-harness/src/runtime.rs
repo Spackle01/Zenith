@@ -42,7 +42,7 @@ pub fn environment_text_with_scratch(
     };
     let workspace_line = match (root.filter(|s| !s.is_empty()), scratch) {
         (Some(r), true) => format!(
-            "No project folder is open; you have a temporary chat workspace at {r} for standalone tasks (PDFs, Word, PowerPoint, Excel, scripts, charts, etc.). Every file tool and shell command works inside it with relative paths \u{2014} create deliverables there and hand them to the user with the present tool so they can open or download them directly from chat. If the task genuinely needs a real project folder (e.g., editing an existing codebase or building a multi-file project the user wants saved as a project), call request_workspace so the user can create or choose one right in chat."
+            "No project folder is open; your temporary chat workspace is {r}. File tools and shell commands work there with relative paths: create deliverables there (documents, slides, sheets, scripts, charts) and hand them over with present. If the task needs a real project folder (an existing codebase, or a multi-file project the user keeps), call request_workspace."
         ),
         (Some(r), false) => format!(
             "Workspace: {r} \u{2014} every file tool and shell command works inside it; use relative paths."
@@ -343,15 +343,16 @@ pub fn eval_goal_update(agent: &str, args: &Value) -> Value {
 pub fn skill_tool_defs() -> Value {
     let get = json!({
         "name": "get_skill",
-        "description": "Smart-search Zenith's skill library by natural-language task/domain/symptom (`query`), filter by `tags`, read a specific skill in full (`id`), or list all skills (no arguments). Proactively call this BEFORE starting domain, workflow, debugging, planning, design, memory, usage, or verification tasks instead of guessing or re-deriving procedures from scratch.",
+        "description": "Find and read skills (tested procedures, rules and checks for a domain or workflow): search by task (`query`), read one in full (`id`), load a companion file (`file`), or list all (no arguments). Call it before domain, workflow, debugging, design or verification work instead of guessing a procedure.",
         "parameters": {
             "type": "object",
             "properties": {
-                "query": { "type": "string", "description": "Natural-language task, domain, symptom, or keywords (e.g. \"debug flaky test\", \"faux product ui demo\", \"context budget\", \"token cost tracking\"). Ranked across names, descriptions, tags, triggers, and content with typo/synonym matching." },
-                "id": { "type": "string", "description": "Exact skill id to read in full (e.g. \"systematic-debugging\")." },
-                "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional tag filter(s), e.g. [\"debugging\", \"testing\"]." },
-                "limit": { "type": "integer", "minimum": 1, "maximum": 15, "description": "Maximum ranked matches to return (default 6)." },
-                "full": { "type": "boolean", "description": "When searching by query, include the top matching skill's full body inline (auto-enabled on exact/unambiguous matches)." }
+                "query": { "type": "string", "description": "Task, domain or symptom in plain words, e.g. \"debug flaky test\", \"slide deck\", \"three.js performance\"." },
+                "id": { "type": "string", "description": "Exact skill id to read in full, e.g. \"systematic-debugging\"." },
+                "file": { "type": "string", "description": "With id: a file inside a folder skill, e.g. \"references/model-profiles.md\"." },
+                "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional tag filter, e.g. [\"debugging\"]." },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 15, "description": "Max ranked matches (default 6)." },
+                "full": { "type": "boolean", "description": "With query: include the top match's full body." }
             },
             "required": [],
             "additionalProperties": false

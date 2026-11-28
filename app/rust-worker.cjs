@@ -4,6 +4,11 @@ const { spawn } = require('child_process');
 const { binPath, syncPort } = workerData || {};
 let child = null, buf = '', nextId = 1;
 const inflight = new Map();
+// JSON.stringify writes a lone UTF-16 surrogate (text cut in the middle of an emoji) as a \udXXX escape,
+// which the backend's JSON parser rejects. Paired surrogates are written raw, so the escape only shows up
+// when a lone one is present; only then is the request encoded again with every string made well-formed.
+const wellFormed = (k, v) => (typeof v === 'string' && !v.isWellFormed() ? v.toWellFormed() : v);
+const encode = (obj) => { const s = JSON.stringify(obj); return s.includes('\\ud') ? JSON.stringify(obj, wellFormed) : s; };
 function deliver(entry, resp) {
   if (entry.sync) {
     if (syncPort) syncPort.postMessage({ clientId: entry.clientId, resp });
@@ -47,7 +52,7 @@ parentPort.on('message', (msg) => {
   if (msg.type === 'rpc') {
     let proc; try { proc = ensureChild(); } catch (err) { return deliver({ sync: !!msg.sab, sab: msg.sab, clientId: msg.clientId }, { ok: false, error: err.message }); }
     const id = nextId++; inflight.set(id, { sync: !!msg.sab, sab: msg.sab, clientId: msg.clientId });
-    try { proc.stdin.write(JSON.stringify({ id, op: msg.op, params: msg.params || {} }) + '\n'); }
+    try { proc.stdin.write(encode({ id, op: msg.op, params: msg.params || {} }) + '\n'); }
     catch (err) { inflight.delete(id); deliver({ sync: !!msg.sab, sab: msg.sab, clientId: msg.clientId }, { ok: false, error: err.message }); }
   }
 });

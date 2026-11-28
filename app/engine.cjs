@@ -32,7 +32,24 @@ const parseRetryAfterMs = (headers) => { const raw = headers && typeof headers.g
 const retryWaitMs = (attempt, retryAfterMs) => rust.callSync('codex.retry.wait_ms', { baseMs: retries[attempt] || 1500, retryAfterMs: retryAfterMs || 0, jitterUnit: Math.random() });
 const safeTruncateHead = (s, n) => rust.callSync('core.safe_head', { text: String(s == null ? '' : s), maxBytes: Math.max(0, Number(n) || 0) });
 const safeTruncateTail = (s, n) => rust.callSync('core.safe_tail', { text: String(s == null ? '' : s), maxBytes: Math.max(0, Number(n) || 0) });
-const sizeOf = (msgs) => (Array.isArray(msgs) && msgs.length ? rust.callSync('codex.history.size_chars', { messages: msgs }) : 0);
+// Same count as the backend's history_size_chars (code points; a picture counts 6000), done here so a
+// round does not copy the whole history, pictures included, across to the backend only to measure it.
+const IMAGE_CHARS = 6000;
+const PAIRS = /[\ud800-\udbff][\udc00-\udfff]/g;
+const charLen = (s) => { const pairs = s.match(PAIRS); return pairs ? s.length - pairs.length : s.length; };
+function sizeOf(msgs) {
+  if (!Array.isArray(msgs) || !msgs.length) return 0;
+  let total = 0;
+  for (const m of msgs) {
+    if (!m || typeof m !== 'object') continue;
+    const c = m.content;
+    if (typeof c === 'string') total += charLen(c);
+    else if (Array.isArray(c)) for (const part of c) { if (part && part.type === 'image_url') total += IMAGE_CHARS; else if (part && typeof part.text === 'string') total += charLen(part.text); }
+    if (typeof m.reasoning_content === 'string') total += charLen(m.reasoning_content);
+    if (Array.isArray(m.tool_calls)) for (const tc of m.tool_calls) { const a = tc && tc.function && tc.function.arguments; if (typeof a === 'string') total += charLen(a); }
+  }
+  return total;
+}
 function compact(msgs, force, chars) {
   if (!Array.isArray(msgs) || msgs.length <= 1) return false; if (!force && chars !== undefined && chars < CONTEXT_CHARS) return false;
   const res = rust.callSync('codex.history.compact', { messages: msgs, force: Boolean(force), contextChars: chars === undefined ? CONTEXT_CHARS : 0 });

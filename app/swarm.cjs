@@ -86,7 +86,9 @@ function toolsEntry(caller) {
   const { key, grant } = inf.toolCache;
   let hit = toolsCache.get(key);
   if (!hit) {
-    const base = caller === 'main' ? mainOpts : { delegate: f.delegate, architect: f.architect, early: f.early, coach: f.coach, portion: f.portion, commands: f.commands };
+    // Managers and workers get browser_open until a tab is open (then all browser tools, as for the lead);
+    // design tools stay, since presets build pages without the user naming a design system.
+    const base = caller === 'main' ? mainOpts : { delegate: f.delegate, architect: f.architect, early: f.early, coach: f.coach, portion: f.portion, commands: f.commands, scoped: true, design: true };
     const defs = harness.defsFor(inf.role, { ...base, decision: f.decision, grant });
     hit = { defs, names: new Set(defs.map((d) => d.name)) }; toolsCache.set(key, hit);
   }
