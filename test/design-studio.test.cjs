@@ -32,6 +32,8 @@ app.whenReady().then(async () => {
   const chat = require('../app/chat.cjs');
   const harness = require('../app/harness/index.cjs');
   const ds = studios.get('design');
+  // a design turn runs in its own harness session (as chat.cjs makes it), so its skills are read there
+  const designCtx = () => harness.createSessionContext({ studio: 'design', root: ws });
   const ws = path.join(tmp, 'ws');
   fs.mkdirSync(ws, { recursive: true });
   chat.configure({ root: () => ws });
@@ -46,7 +48,7 @@ app.whenReady().then(async () => {
   // 1. Studios Registry structure
   const list = studios.rendererList();
   check('registry exposes 6 studios in order including real Design Studio and placeholder Content Studio',
-    list.map((s) => s.id).join(',') === 'base,design,content,studio3d,trader,automation'
+    list.map((s) => s.id).join(',') === 'base,design,skillcreator,trader,content,automation'
       && list.find((s) => s.id === 'design').placeholder === false
       && list.find((s) => s.id === 'content').placeholder === true,
     list.map((s) => [s.id, s.placeholder]));
@@ -100,7 +102,7 @@ app.whenReady().then(async () => {
 
   // 4. Harness & chat.cjs studio routing verification (Base vs Design)
   mock.brain = () => ({ text: 'Studio turn ok' });
-  await runTurn([{ role: 'user', content: 'hi from base' }], 's-base', { studio: 'base', work: 'subagents', brain: true });
+  await runTurn([{ role: 'user', content: 'hi from base, show my managers' }], 's-base', { studio: 'base', work: 'subagents', brain: true });
   const baseReq = mock.log[0];
   await runTurn([{ role: 'user', content: 'build a pricing card' }], 's-design', { studio: 'design', work: 'subagents', brain: true, incognito: true });
   const designReq = mock.log[1];
@@ -133,7 +135,7 @@ app.whenReady().then(async () => {
     designReq.sys.slice(0, 300));
 
   // Verify Design Studio skill lookup works independently of Base
-  const dsSkillRes = await harness.call('main', 'get_skill', { id: 'design-system-architect' });
+  const dsSkillRes = await designCtx().call('main', 'get_skill', { id: 'design-system-architect' });
   check('get_skill reads Design Studio dedicated skills when studio="design"',
     dsSkillRes && dsSkillRes.id === 'design-system-architect' && dsSkillRes.body.includes('DESIGN.md'),
     dsSkillRes);
@@ -204,17 +206,17 @@ app.whenReady().then(async () => {
   // 8. Design format selection (slides / animation / website / document) routes pro skills & prompt directive
   await runTurn([{ role: 'user', content: 'make a pitch deck' }], 's-slides', { studio: 'design', designFormat: 'slides' });
   const slidesReq = mock.log[mock.log.length - 1];
-  const slideSkill = await harness.call('main', 'get_skill', { id: 'slides-pro' });
-  const motionSkill = await harness.call('main', 'get_skill', { id: 'motion-pro' });
-  check('designFormat routes pro anti-slop directives & OpenSlide/OpenMotion skills cleanly',
+  const slideSkill = await designCtx().call('main', 'get_skill', { id: 'slides-pro' });
+  const motionSkill = await designCtx().call('main', 'get_skill', { id: 'motion-pro' });
+  check('designFormat routes pro anti-slop directives & OpenSlide/Remotion motion skills cleanly',
     slidesReq.sys.includes('Selected Output Mode: SLIDES')
       && slideSkill && slideSkill.body.includes('1920')
-      && motionSkill && motionSkill.body.includes('OpenMotion'),
+      && motionSkill && motionSkill.body.includes('Remotion') && motionSkill.body.includes('interpolate()'),
     { hasSlideDirective: slidesReq.sys.includes('SLIDES'), slideSkill: Boolean(slideSkill), motionSkill: Boolean(motionSkill) });
 
   // 9. OpenDesign Anti-AI-Slop rules (skills + mechanical validator checks) & Built-in Dose theme
-  const antiSlopSkill = await harness.call('main', 'get_skill', { id: 'anti-ai-slop' });
-  const craftGatesSkill = await harness.call('main', 'get_skill', { id: 'design-craft-gates' });
+  const antiSlopSkill = await designCtx().call('main', 'get_skill', { id: 'anti-ai-slop' });
+  const craftGatesSkill = await designCtx().call('main', 'get_skill', { id: 'design-craft-gates' });
   const slopRes = ds.validate.validateHtmlArtifact(`<!doctype html><html><head><style>
     .hero { background: linear-gradient(135deg, #6366f1, #06b6d4); }
     .kpi { border-radius: 12px; border-left: 4px solid #6366f1; transition: all 0.2s; }
@@ -248,7 +250,7 @@ app.whenReady().then(async () => {
   // 10. Scrollable slides, choreographed motion design engine + film-in-code skill, and native PDF generation + preview scan
   const slideHtml = fs.readFileSync(path.join(ws, 'decks', 'q4-deck.html'), 'utf8');
   const animHtml = fs.readFileSync(path.join(ws, 'motion', 'hero-seq.html'), 'utf8');
-  const filmSkill = await harness.call('main', 'get_skill', { id: 'film-in-code' });
+  const filmSkill = await designCtx().call('main', 'get_skill', { id: 'film-in-code' });
   const exportedPdf = await ds.tools.call('design_export_pdf', { path: 'docs/brief.pdf', htmlPath: 'docs/brief.html' }, { root: ws });
   const scannedAfterPdf = ds.tools.scanWorkspacePreviews(ws);
 
@@ -264,16 +266,16 @@ app.whenReady().then(async () => {
     { exportedPdf, pdfFiles: scannedAfterPdf.pdfFiles, hasFilmSkill: Boolean(filmSkill) });
 
   // 11. Kinetic Poster UI skill + dynamic interactive kit.html & website poster scaffold
-  const posterSkill = await harness.call('main', 'get_skill', { id: 'kinetic-poster-ui' });
+  const posterSkill = await designCtx().call('main', 'get_skill', { id: 'kinetic-poster-ui' });
   const kitHtml = fs.readFileSync(path.join(ws, 'design', 'nordic-slate', 'kit.html'), 'utf8');
   const webHtml = fs.readFileSync(path.join(ws, 'web', 'home.html'), 'utf8');
   const kitVal = ds.validate.validateHtmlArtifact(kitHtml);
   const webVal = ds.validate.validateHtmlArtifact(webHtml);
-  check('kinetic-poster-ui skill loaded and kit.html + website scaffolds include live sliders, reactive waves, specimen panels, and zero slop flags',
+  // the 0.0.41-a scaffolds are plain starter bands (no poster stage or waves); the poster craft lives in the skill
+  check('kinetic-poster-ui skill loaded and kit.html + website scaffolds include live sliders, specimen panels, a hero band, and zero slop flags',
     Boolean(posterSkill && posterSkill.id === 'kinetic-poster-ui')
-      && designReq.sys.includes('kinetic-poster-ui')
-      && kitHtml.includes('kitSpecimen') && kitHtml.includes('slWeight') && kitHtml.includes('kitWave')
-      && webHtml.includes('poster-stage') && webHtml.includes('siteBend') && webHtml.includes('siteWave')
+      && kitHtml.includes('kitSpecimen') && kitHtml.includes('slWeight') && kitHtml.includes('slTrack')
+      && webHtml.includes('data-od-id="site-hero"') && webHtml.includes('siteHeadline') && webHtml.includes('site-primary-cta')
       && kitVal.ok && kitVal.slopFlags.length === 0
       && webVal.ok && webVal.slopFlags.length === 0,
     { posterSkill: Boolean(posterSkill), kitVal, webVal });

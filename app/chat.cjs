@@ -208,7 +208,7 @@ function send(contents, req) {
     const sys = systemPrompt(opts, team, studioMod, hctx);
     const defs = usesSwarm ? swarm.toolsOf('main') : hctx.defsFor('main', opts);
     const said = (ans) => [...messages.filter((m) => typeof m.content === 'string').map((m) => ({ role: m.role, text: m.content })), ...(ans ? [{ role: 'assistant', text: ans }] : [])];
-    const hookEnv = { root: rootOf(), signal: job.abort.signal, session, transcript: said(), model };
+    const hookEnv = { root: rootOf(), signal: job.abort.signal, session, transcript: said(), model, workRoot };
     const sumUp = async () => { job.emit('step', 'Summing up the earlier work'); if (hooks.has('PreCompact')) await hooks.compact('auto', hookEnv); };
     let hookContext = '';
     if (hooks.has('UserPromptSubmit')) {
@@ -256,7 +256,7 @@ function send(contents, req) {
       const name = rawName === 'skill_get' && offered.has('get_skill') ? 'get_skill' : rawName;
       if (!offered.has(name)) return { error: 'The tool ' + name + ' is not available here.' };
       let args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
-      const hooked = hooks.any(), hCtx = { root: hctx.root() || '', signal, session: 'zenith-main', model }, notes = [];
+      const hooked = hooks.any(), hCtx = { root: hctx.root() || '', signal, session: 'zenith-main', model, workRoot: hctx.root() || workRoot }, notes = [];
       if (hooked) {
         const before = await hooks.pre('main', name, args, hCtx);
         if (before.deny) return { error: 'A plugin hook stopped this call: ' + before.deny };

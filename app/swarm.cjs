@@ -483,11 +483,21 @@ async function call(caller, rawName, args, signal, ctx) {
   runlog.log('tool', fin.log);
   runMailCbs(fin.callbacks); return fin.result;
 }
-hooks.setAsk(async (text, { tools, signal, model }) => ((model || mainModel) ? engine.turn({
-  model: model || mainModel, sys: tools ? P.HOOK_AGENT : P.HOOK_PROMPT, messages: [{ role: 'user', content: text }], caller: 'hook',
-  session: 'hook-' + Date.now().toString(36), signal, tools: tools ? hookTools() : null, priority: 900,
-  callTool: (toolName, toolArgs, sig) => (tools ? call('hook', toolName, toolArgs, sig) : { error: 'No tools are available for this hook.' }),
-}) : ''));
+hooks.setAsk(async (text, { tools, signal, model, workRoot }) => {
+  const m = model || mainModel;
+  if (!m) return '';
+  // A one-agent turn works in its own folder and never sets the swarm's: the hook's reads run there too.
+  const local = tools && workRoot && workRoot !== harness.root() ? harness.createSessionContext({ root: workRoot }) : null;
+  const run = (toolName, toolArgs, sig) => {
+    if (!tools) return { error: 'No tools are available for this hook.' };
+    if (!local) return call('hook', toolName, toolArgs, sig);
+    return hookTools().some((d) => d.name === toolName) ? local.call('hook', toolName, toolArgs, sig || signal) : { error: 'The tool ' + toolName + ' is not available here.' };
+  };
+  return engine.turn({
+    model: m, sys: tools ? P.HOOK_AGENT : P.HOOK_PROMPT, messages: [{ role: 'user', content: text }], caller: 'hook',
+    session: 'hook-' + Date.now().toString(36), signal, tools: tools ? hookTools() : null, priority: 900, callTool: run,
+  });
+});
 engine.setTools((caller) => (roleOf(caller) ? toolsOf(caller) : caller === 'hook' ? hookTools() : orc('classify_tool', { caller: String(caller || ''), name: '' }).isDescriber ? [imageTool] : []), call);
 const noteUsage = (who, u) => { const r = orc('note_usage', { who, usage: u }); if (r && r.by) runlog.log('queue.wait', { by: r.by, ms: r.ms, queued: sched.stats().queued }); };
 const exportAgents = () => orc('export_agents_full', { messages: Object.fromEntries(agentMsgs), cli: Object.fromEntries(agentCli), maxBytes: AGENT_HISTORY_MAX });

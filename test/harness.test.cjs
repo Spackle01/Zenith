@@ -1631,10 +1631,14 @@ app.whenReady().then(async () => {
   };
   try {
     hooksN.setSource(() => [{ plugin: 'first-hook', event: 'UserPromptSubmit', kind: 'agent', prompt: 'Inspect solo.txt and answer with a judgment.', timeout: 20 }]);
+    const elsewhere = path.join(tmp, 'elsewhere'); fs.mkdirSync(elsewhere, { recursive: true });
     for (const work of ['agent', 'subagents']) {
       mock.reset();
+      // a one-agent turn never sets the swarm's folder: left at another project, the hook must still read this one
+      if (work === 'agent') harness.setRoot(elsewhere);
       const selected = { ...LEAD, id: 'first-hook-' + work };
       const events = await turn([{ role: 'user', content: 'check the existing file' }], selected.id, { model: selected, work });
+      harness.setRoot(ws);
       const hookRequest = mock.log[0];
       check('a first-message hook uses the selected ' + work + ' model and can only read',
         !errorOf(events) && hookRequest?.who === 'other' && hookRequest.model === selected.id && hookRequest.tools.includes('read') && !hookRequest.tools.includes('write') &&

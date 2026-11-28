@@ -33,7 +33,8 @@ function ensureWorker() {
   }); worker.on('error', resetWorker); worker.on('exit', () => resetWorker(new Error('Rust backend worker terminated'))); worker.unref(); syncLocalPort.unref();
   if (!exitHooked) {
     exitHooked = true; process.on('beforeExit', () => { if (pendingAsync.size === 0 && worker) shutdown(); });
-    process.once('exit', () => { if (childPid) { try { process.kill(childPid); } catch {} childPid = 0; } if (worker) { try { worker.terminate(); } catch {} } });
+    // app.exit() skips will-quit: stop the backend in order here too (killing it under a live worker can hang Electron's exit), and kill it only if it did not stop
+    process.once('exit', () => { if (worker) shutdown(); if (childPid) { try { process.kill(childPid); } catch {} childPid = 0; } });
     try { const el = require('electron'); if (el && el.app && typeof el.app.once === 'function') el.app.once('will-quit', () => shutdown()); } catch {}
   }
   return worker;
