@@ -192,5 +192,5 @@ WORK (169 → 196) and the worker rules (305 → 333) grew a little because they
 
 ### Verification
 - **Rust**: tests for `zenith-harness`, `zenith-knowledge`, `zenith-backend`, `zenith-tools`, `zenith-swarm`, `zenith-codex`: all pass. Release backend built for `aarch64-pc-windows-gnullvm` and `x86_64-pc-windows-gnullvm`. Clippy (`-D warnings`) still reports errors, all in code this pass did not touch (font_foundry, governance, scaffolds, skillcreator, other library.rs functions).
-- **Node** (`node --test`, 42 files): 498/498. One run had a startup timeout under load; that file passes 6/6 alone.
+- **Node** (`node --test`, 42 files): 497/498. The one failure is the startup test "window finishes loading quickly even when two enabled MCP servers never respond", which times out under the load of the full parallel run and passes 6/6 when its file runs alone.
 - **Electron**: plugin-integration 47/47 and harness-enhancements 14/15, both the same as before; parity 119/130 (the same 11 failures as before); harness 317/337, up from 312/337. Five prompt tests that failed before now pass, and nothing new fails.

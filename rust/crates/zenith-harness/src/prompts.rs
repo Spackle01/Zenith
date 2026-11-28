@@ -100,7 +100,7 @@ pub fn rules_for(talk: bool) -> String {
             scope,
             &format!("{blueprint_base} Blueprint is in Plan/; flag mismatches in thread \"Plan\" (brain_talk) and follow it until updated."),
             "- Don't ask what the job should be: take the reasonable reading, state the assumption in the thread or report, go on. Only missing inputs are BLOCKED.",
-            "- The team talks in the brain: brain_talk threads (topic, text, to). Check brain_talks before asking; answer open threads; decide: true (with a key for values that may change) on shared decisions.",
+            "- The team talks in the brain, not in messages: brain_talk threads (topic, text, to). Check brain_talks before asking; answer open threads; decide: true (with a key for values that may change) on shared decisions.",
             "- Follow updates between steps from Zenith, decisions, threads and the lead.",
             "- For files you do not own, ask the owner or lead in brain_talk; never edit them.",
             wait,
