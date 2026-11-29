@@ -1879,36 +1879,25 @@ fn group_decision_grant() -> &'static Value {
 const RAW_SKILL_ALL: &str = r#"[
   {
     "name": "get_skill",
-    "description": "Find and read skills (tested procedures, rules and checks for a domain or workflow): search by task (`query`), read one in full (`id`), load a companion file (`file`), or list all (no arguments). Call it before domain, workflow, debugging, design or verification work instead of guessing a procedure.",
+    "description": "Find and read skills, the tested procedures and checks for a domain or workflow: search by task (`query`), read one (`id`), a file in a folder skill (`id` + `file`), or list all (no arguments). Read the matching one before domain, debugging, design or verification work instead of guessing.",
     "parameters": {
       "type": "object",
       "properties": {
         "query": {
           "type": "string",
-          "description": "Task, domain or symptom in plain words, e.g. \"debug flaky test\", \"slide deck\", \"three.js performance\"."
+          "description": "Task, domain or symptom, e.g. \"debug flaky test\", \"slide deck\"."
         },
         "id": {
           "type": "string",
-          "description": "Exact skill id to read in full."
+          "description": "Exact skill id."
         },
         "file": {
           "type": "string",
-          "description": "With id: a file inside a folder skill, e.g. \"references/model-profiles.md\"."
-        },
-        "tags": {
-          "type": "array",
-          "items": { "type": "string" },
-          "description": "Optional tag filter(s)."
-        },
-        "limit": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 15,
-          "description": "Maximum ranked matches to return (default 6)."
+          "description": "With id: a file in a folder skill, e.g. \"references/x.md\"."
         },
         "full": {
           "type": "boolean",
-          "description": "When searching by query, include the top matching skill's full body inline."
+          "description": "With query: also return the top match in full."
         }
       },
       "required": [],
@@ -1917,43 +1906,43 @@ const RAW_SKILL_ALL: &str = r#"[
   },
   {
     "name": "skill_save",
-    "description": "Save a custom skill for all agents (only when user asks or in Skillcreator; see skill-creator). Keep body short since every using agent loads it. Needs replace: true to overwrite.",
+    "description": "Save a skill for every agent (when the user asks, or as skill-creator says). Keep the body short: every agent that uses it loads it. replace: true overwrites.",
     "parameters": {
       "type": "object",
       "properties": {
         "id": {
           "type": "string",
-          "description": "Lowercase kebab-case (<=40 chars), e.g. \"release-notes\"."
+          "description": "Lowercase kebab-case, at most 40 chars, e.g. \"release-notes\"."
         },
         "title": {
           "type": "string",
-          "description": "Short title (<=60 chars)."
+          "description": "At most 60 chars."
         },
         "use": {
           "type": "string",
-          "description": "One sentence (<=220 chars) opening with \"Use when...\": trigger and scope (used to select skills)."
+          "description": "One sentence (at most 220 chars) starting \"Use when...\": when and for what (skills are picked by it)."
         },
         "body": {
           "type": "string",
-          "description": "Short imperative rules, numbers, checks, traps (15-45 lines, <4000 chars; max 8000)."
+          "description": "Imperative rules, numbers, checks and traps: 15-45 lines, under 4000 chars."
         },
         "tags": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Optional domain tags for smart search."
+          "description": "Domain tags for search."
         },
         "triggers": {
           "type": "array",
           "items": { "type": "string" },
-          "description": "Optional realistic trigger phrases for smart search."
+          "description": "Phrases a user would say."
         },
         "sources": {
           "type": "string",
-          "description": "Optional origin/licence."
+          "description": "Origin and licence."
         },
         "replace": {
           "type": "boolean",
-          "description": "true to overwrite existing id (read first)."
+          "description": "Overwrite this id (read it first)."
         }
       },
       "required": [
@@ -1971,49 +1960,17 @@ fn group_skill_all() -> &'static Value {
     CELL.get_or_init(|| parse(RAW_SKILL_ALL))
 }
 
-const RAW_SKILL_READ: &str = r#"[
-  {
-    "name": "get_skill",
-    "description": "Find and read skills (tested procedures, rules and checks for a domain or workflow): search by task (`query`), read one in full (`id`), load a companion file (`file`), or list all (no arguments). Call it before domain, workflow, debugging, design or verification work instead of guessing a procedure.",
-    "parameters": {
-      "type": "object",
-      "properties": {
-        "query": {
-          "type": "string",
-          "description": "Natural-language task, domain, symptom, or keywords (e.g. \"debug flaky test\", \"faux product ui demo\", \"context budget\")."
-        },
-        "id": {
-          "type": "string",
-          "description": "Exact skill id to read in full."
-        },
-        "file": {
-          "type": "string",
-          "description": "With id: a file inside a folder skill, e.g. \"references/model-profiles.md\"."
-        },
-        "tags": {
-          "type": "array",
-          "items": { "type": "string" },
-          "description": "Optional tag filter(s)."
-        },
-        "limit": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 15,
-          "description": "Maximum ranked matches to return (default 6)."
-        },
-        "full": {
-          "type": "boolean",
-          "description": "When searching by query, include the top matching skill's full body inline."
-        }
-      },
-      "required": [],
-      "additionalProperties": false
-    }
-  }
-]"#;
+/// The read-only skill set: `get_skill` from the full set, so the two never drift apart.
 fn group_skill_read() -> &'static Value {
     static CELL: OnceLock<Value> = OnceLock::new();
-    CELL.get_or_init(|| parse(RAW_SKILL_READ))
+    CELL.get_or_init(|| {
+        Value::Array(
+            group_skill_all()
+                .as_array()
+                .map(|defs| defs.iter().filter(|d| d["name"] == "get_skill").cloned().collect())
+                .unwrap_or_default(),
+        )
+    })
 }
 
 const RAW_PLUGIN: &str = r#"[

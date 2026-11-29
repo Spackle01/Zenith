@@ -1549,6 +1549,43 @@ app.whenReady().then(async () => {
   check('in one-agent mode those tools are gone and the working tools stay',
     !soloDefs.some((n) => /^(team_|subagent_|board_|blueprint_)/.test(n)) && ['read', 'write', 'edit', 'list', 'glob', 'grep', 'shell', 'todo_write', 'page_check'].every((n) => soloDefs.includes(n)),
     soloDefs.join(','));
+
+  // tools that wait for the work to need them (assembleDefs: the web, skills, fonts and video scopes; unlockFrom)
+  const namesOf = (role, o) => harness.defsFor(role, o).map((d) => d.name);
+  harness.resetSkillTracking();
+  const plainLead = namesOf('main', { scoped: true }), webLead = namesOf('main', { scoped: true, web: true });
+  const plainWorker = namesOf('worker', { scoped: true, design: true }), writerWorker = namesOf('worker', { scoped: true, design: true, skillWriter: true });
+  check('scoped, the page checks come with web work and skill_save with skill work; a plain request goes without both',
+    !plainLead.includes('page_check') && !plainLead.includes('page_audit') && webLead.includes('page_check') && webLead.includes('page_audit')
+      && plainLead.includes('get_skill') && !plainLead.includes('skill_save') && !plainWorker.includes('skill_save') && !plainWorker.includes('page_check')
+      && writerWorker.includes('skill_save') && namesOf('main', { scoped: true, skills: true }).includes('skill_save'),
+    JSON.stringify({ plainLead, plainWorker }));
+  const revBefore = harness.toolsRevision();
+  await harness.call('main', 'write', { path: 'gate/index.html', content: '<!doctype html><title>gate</title>' });
+  const afterPage = namesOf('main', { scoped: true }), workerAfterPage = namesOf('worker', { scoped: true, design: true });
+  await harness.call('main', 'get_skill', { id: 'skill-creator' });
+  const afterSkill = namesOf('main', { scoped: true });
+  harness.resetSkillTracking();
+  const nextTurn = namesOf('main', { scoped: true });
+  check('writing a page turns the page checks on for every agent (the swarm\'s cached lists renew), reading skill-creator turns on skill_save, and the next turn starts without them',
+    afterPage.includes('page_check') && afterPage.includes('page_audit') && workerAfterPage.includes('page_check') && harness.toolsRevision() > revBefore
+      && afterSkill.includes('skill_save') && !nextTurn.includes('page_check') && !nextTurn.includes('skill_save'),
+    JSON.stringify({ afterPage, afterSkill, nextTurn }));
+  await harness.call('main', 'list', { path: 'gate' });
+  const afterLook = namesOf('main', { scoped: true });
+  harness.resetSkillTracking();
+  check('seeing a page in the project (a list, glob, grep or read that shows one) turns the page checks on too', afterLook.includes('page_check'), afterLook.join(','));
+  fs.rmSync(path.join(ws, 'gate'), { recursive: true, force: true });
+  const dctx = harness.createSessionContext({ studio: 'design', root: ws });
+  const dNames = (o) => dctx.defsFor('main', o).map((d) => d.name).filter((n) => /^design_(font|remotion)$|^skill_save$/.test(n));
+  const dPlain = dNames({ scoped: true, design: true, web: true }), dFont = dNames({ scoped: true, design: true, web: true, fonts: true });
+  const dVideo = dNames({ scoped: true, video: true }), dAnim = dNames({ scoped: true, format: 'animation' });
+  await dctx.call('main', 'get_skill', { id: 'custom-font-foundry' });
+  const dAfterSkill = dNames({ scoped: true, design: true, web: true });
+  check('the Design Studio offers the font foundry and the Remotion workflow for font or video work, or once a skill that uses one is read',
+    dPlain.length === 0 && dFont.join() === 'design_font' && dVideo.join() === 'design_remotion' && dAnim.join() === 'design_remotion'
+      && dAfterSkill.join() === 'design_font' && dNames({}).length === 3,
+    JSON.stringify({ dPlain, dFont, dVideo, dAnim, dAfterSkill, all: dNames({}) }));
   fs.rmSync(path.join(ws, 'solo.txt'), { force: true });
   const soloTodo = (status) => c('todo_write', { todos: [{ content: 'Verify solo.txt', status }] });
   mock.brain = (r) => {

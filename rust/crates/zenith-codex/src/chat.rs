@@ -184,6 +184,9 @@ struct Scope {
     browser: bool,
     skills: bool,
     portions: bool,
+    web: bool,
+    fonts: bool,
+    video: bool,
     query: String,
 }
 
@@ -214,6 +217,25 @@ fn build_skill_query(design_format: &str, msgs: &[Value]) -> Scope {
     )
     .expect("portions re");
     let mut wants_portions = false;
+    // page_check/page_audit (556 tokens) for work on pages; the harness also turns them on once an agent writes
+    // a page or stylesheet, so a build that never said "page" still gets them before it needs to check one.
+    let re_web = regex::Regex::new(
+        r"(?i)\.(?:html?|css|jsx|tsx|vue|svelte)\b|\b(?:html|css|web\w*|sites?|pages?|landing|front-?end|ui|ux|layouts?|components?|buttons?|forms?|dashboards?|slides?|decks?|presentations?|games?|canvas|svg|three(?:\.js)?|webgl|3d|charts?|animat\w*|react|vue|svelte|vite|next\.?js|tailwind|browser|localhost|https?|responsive|mobile|apps?|screens?|seiten?|webseiten?|spiele?|folien|präsentation\w*|oberfläche\w*)\b",
+    )
+    .expect("web re");
+    let mut wants_web = !design_format.is_empty();
+    // design_font (1,095 tokens) and design_remotion (767) are Design Studio specialists; reading a skill that
+    // names one also turns it on (harness unlock), so a poster that ends up needing a font still gets it.
+    let re_fonts = regex::Regex::new(
+        r"(?i)/font\b|\b(?:fonts?|typefaces?|typo\w*|glyphs?|letter(?:ing|forms?)|alphabets?|ttf|otf|woff2?|schrift\w*)\b",
+    )
+    .expect("fonts re");
+    let mut wants_fonts = false;
+    let re_video = regex::Regex::new(
+        r"(?i)\b(?:videos?|remotion|mp4|webm|prores|films?|reels?|clips?|trailers?|motion|animat\w*|render\w*|frames?|intro|outro|kinetic)\b",
+    )
+    .expect("video re");
+    let mut wants_video = design_format == "animation";
     for m in msgs {
         if let Some(s) = m.get("content").and_then(Value::as_str) {
             if !wants_plugins && re_plugins.is_match(s) {
@@ -233,6 +255,15 @@ fn build_skill_query(design_format: &str, msgs: &[Value]) -> Scope {
             }
             if !wants_portions && re_portions.is_match(s) {
                 wants_portions = true;
+            }
+            if !wants_web && re_web.is_match(s) {
+                wants_web = true;
+            }
+            if !wants_fonts && re_fonts.is_match(s) {
+                wants_fonts = true;
+            }
+            if !wants_video && re_video.is_match(s) {
+                wants_video = true;
             }
         }
     }
@@ -254,6 +285,9 @@ fn build_skill_query(design_format: &str, msgs: &[Value]) -> Scope {
         browser: wants_browser,
         skills: wants_skills,
         portions: wants_portions,
+        web: wants_web,
+        fonts: wants_fonts,
+        video: wants_video,
         query: q_parts.join(" ").chars().take(800).collect(),
     }
 }
@@ -326,6 +360,9 @@ pub fn prep_send(params: &Value) -> Value {
             "browser": scope.browser,
             "skills": scope.skills,
             "portions": scope.portions,
+            "web": scope.web || studio_id == "design",
+            "fonts": scope.fonts,
+            "video": scope.video,
             "skillQuery": scope.query,
         }
     })

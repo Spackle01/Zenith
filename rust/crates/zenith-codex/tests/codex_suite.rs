@@ -322,4 +322,16 @@ fn prep_send_scopes_optional_tool_groups_by_the_conversation() {
     let later = opts(&["Caption every image in dataset/", "now fix the readme"]);
     assert_eq!(later["portions"], true);
     assert_eq!(opts(&["save this as a skill"])["skills"], true);
+    // the page checks come with web work; a bug fix in a library or a plain question goes without them
+    assert_eq!(build["web"], true);
+    assert_eq!(opts(&["Make a snake game"])["web"], true);
+    assert_eq!(opts(&["Baue mir eine Webseite für mein Café"])["web"], true);
+    assert_eq!(opts(&["fix the off-by-one in src/parser.rs and run cargo test"])["web"], false);
+    assert_eq!(opts(&["What is a mutex?"])["web"], false);
+    // the Design Studio's specialists: the font foundry and the Remotion workflow
+    assert_eq!(build["fonts"], false);
+    assert_eq!(build["video"], false);
+    assert_eq!(opts(&["design a custom display typeface for the brand"])["fonts"], true);
+    assert_eq!(opts(&["Entwirf eine eigene Schrift"])["fonts"], true);
+    assert_eq!(opts(&["render a 10 second launch video as mp4"])["video"], true);
 }

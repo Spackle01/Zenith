@@ -338,48 +338,6 @@ pub fn eval_goal_update(agent: &str, args: &Value) -> Value {
     json!({ "status": status, "summary": summary, "reply": reply })
 }
 
-/// Return `[GET_SKILL, SKILL_SAVE]` tool schemas (`app/harness/skill-tools.cjs`).
-#[must_use]
-pub fn skill_tool_defs() -> Value {
-    let get = json!({
-        "name": "get_skill",
-        "description": "Find and read skills (tested procedures, rules and checks for a domain or workflow): search by task (`query`), read one in full (`id`), load a companion file (`file`), or list all (no arguments). Call it before domain, workflow, debugging, design or verification work instead of guessing a procedure.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "query": { "type": "string", "description": "Task, domain or symptom in plain words, e.g. \"debug flaky test\", \"slide deck\", \"three.js performance\"." },
-                "id": { "type": "string", "description": "Exact skill id to read in full, e.g. \"systematic-debugging\"." },
-                "file": { "type": "string", "description": "With id: a file inside a folder skill, e.g. \"references/model-profiles.md\"." },
-                "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional tag filter, e.g. [\"debugging\"]." },
-                "limit": { "type": "integer", "minimum": 1, "maximum": 15, "description": "Max ranked matches (default 6)." },
-                "full": { "type": "boolean", "description": "With query: include the top match's full body." }
-            },
-            "required": [],
-            "additionalProperties": false
-        }
-    });
-    let save = json!({
-        "name": "skill_save",
-        "description": "Save a custom skill for all agents (only when user asks or in Skillcreator; see skill-creator). Keep body short since every using agent loads it. Needs replace: true to overwrite.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "id": { "type": "string", "description": "Lowercase kebab-case (<=40 chars), e.g. \"release-notes\"." },
-                "title": { "type": "string", "description": "Short title (<=60 chars)." },
-                "use": { "type": "string", "description": "One sentence (<=220 chars) opening with \"Use when...\": trigger and scope (used to select skills)." },
-                "body": { "type": "string", "description": "Short imperative rules, numbers, checks, traps (15-45 lines, <4000 chars; max 8000)." },
-                "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional domain tags for smart search." },
-                "triggers": { "type": "array", "items": { "type": "string" }, "description": "Optional realistic trigger phrases for smart search." },
-                "sources": { "type": "string", "description": "Optional origin/licence." },
-                "replace": { "type": "boolean", "description": "true to overwrite existing id (read first)." }
-            },
-            "required": ["id", "title", "use", "body"],
-            "additionalProperties": false
-        }
-    });
-    json!({ "defs": [get.clone(), save], "readDefs": [get] })
-}
-
 /// Format a `skill_save` success result into the agent-facing payload (`skill-tools.cjs`).
 #[must_use]
 pub fn format_skill_save(r: &Value) -> Value {

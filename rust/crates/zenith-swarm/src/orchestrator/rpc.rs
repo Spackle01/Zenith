@@ -9,6 +9,9 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use zenith_harness::prompts::hook_stop;
 
+/// Skills whose holder makes skills, and so is offered `skill_save`.
+const SKILL_WRITING: &[&str] = &["skill-creator", "skill-scouting", "github-skill-extraction", "skill-evaluation", "team-coaching"];
+
 fn opt_str<'a>(p: &'a Value, key: &str) -> &'a str {
     p.get(key).and_then(Value::as_str).unwrap_or("")
 }
@@ -95,8 +98,14 @@ impl SwarmEngine {
                         "report": self.main_opts.report,
                         "portion": false,
                         "commands": false,
+                        "skillWriter": false,
                     })
                 } else if let Some(x) = a {
+                    // skill_save goes to the agents that make skills: the coach, the scouts it starts, and anyone
+                    // handed a skill-making skill (the lead gets it when the conversation is about skills).
+                    let skill_writer = x.coach
+                        || self.agents.get(&x.parent).is_some_and(|p| p.coach)
+                        || x.skills.iter().any(|s| SKILL_WRITING.contains(&s.as_str()));
                     json!({
                         "delegate": x.delegate,
                         "architect": x.architect,
@@ -109,6 +118,7 @@ impl SwarmEngine {
                         "report": false,
                         "portion": x.portion,
                         "commands": x.commands,
+                        "skillWriter": skill_writer,
                     })
                 } else {
                     Value::Null

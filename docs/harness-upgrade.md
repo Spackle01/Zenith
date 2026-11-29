@@ -187,15 +187,41 @@ The harness suite had 20 failures and parity 11. Some were stale tests, and some
 - **`team_portions` only for batch jobs.** The tool (460 tokens) and its job-kind line in TEAM are offered once the conversation sounds like the same work on many items (`portions` in `prep_send`, generous on purpose, English and German).
 - **Browser tools for browsing, not for building.** Words such as "website", "form", "login" or ".html" turned on all ten `browser_*` tools (about 1,190 tokens) for every web build. They now turn on for URLs, localhost, browser, click, navigate, scrape, screenshot, "log in to" and "fill out". `browser_open` stays offered, and the rest come once a tab is open.
 
+### Third pass: tools that wait until the work needs them
+Every role and studio was measured, not only the lead and the solo agent (`allsets.cjs`: each role's and each studio's tool list for a plain request). The biggest remaining costs were tools most requests never use:
+- **The page checks** (`page_check` + `page_audit`, 556 tokens) went to every agent on every request, a bug fix in a library or a plain question included. They now come with web work (`web` in `prep_send`: pages, sites, UI, slides, games, charts, apps, `.html`/`.css`, English and German, generous on purpose), and turn on for every agent as soon as one writes a page or stylesheet or sees one in the project (a `list`, `glob`, `grep` or `read` that shows one), so a build that never said "page" still has them before it needs to check one (`unlockFrom` in `app/harness/index.cjs`). The Design Studio always has them.
+- **`skill_save`** (287) went to every manager and worker and every studio, although its own text says "only when user asks or in Skillcreator". It now goes to the agents that make skills: a conversation about skills, the coach and the scouts it starts, an agent handed a skill-making skill (`skillWriter`, `rpc.rs`), or one that read a skill that tells it to save (skill-creator). The rest keep `get_skill`.
+- **The Design Studio's specialists**: the font foundry `design_font` (1,095) and the Remotion workflow `design_remotion` (767) came with every design request. They now come with font or video work (`fonts`, `video`; the animation format brings Remotion), or once the agent reads a skill that uses them (`custom-font-foundry`, `motion-pro`, `remotion-*`): any gated tool a loaded skill names is turned on for the rest of the turn.
+- **`get_skill`** had two diverging copies (lead 277 tokens, workers 272). One shorter definition (191) now serves both; the read-only set is taken from the full one so they cannot drift again. `tags` and `limit` left the schema (the call still takes them). A third, unused copy in `runtime.rs` is gone.
+- **Enum descriptions** that only list the enum (`"build | inspect | list"` next to `enum: [build, inspect, list]`) are dropped by the schema helper (`s_str_enum` in `defs.rs`), keeping a "For render." lead-in where there is one.
+- **`team_start` / `subagent_spawn`**: the `level`, `effort`, `model` and `needs` descriptions are shorter.
+- Turned-on tools last for the turn: the session's set ends with it, the swarm's is cleared at the next team turn, and the swarm's tool cache is renewed whenever one turns on.
+
+Tool definitions for a plain (non-web) request, before and after this pass:
+
+| Tool set | Before | After | Change |
+|---|---|---|---|
+| Lead | 5,373 (34) | 4,696 (32) | −13% |
+| Solo agent | 3,391 (23) | 2,739 (21) | −19% |
+| Manager | 4,784 (33) | 3,829 (30) | −20% |
+| Worker | 3,803 (26) | 2,869 (23) | −25% |
+| Plan mode | 1,280 (8) | 1,184 (8) | −8% |
+| Design Studio | 7,757 (35) | 5,421 (32) | −30% |
+| Content Studio | 3,058 (19) | 2,124 (16) | −31% |
+| Automation Studio | 4,043 (27) | 3,109 (24) | −23% |
+| Skill Creator Studio | 2,744 (17) | 2,632 (17) | −4% |
+
 ### Measured
 Tokens ≈ chars / 4. Measured end to end through the app's own code: `prep_send` → opts → the studio's system prompt and request note → the tool list. Same script and same requests for both columns: "before" is `app/` at 985f175 with the backend binary saved before this work began, "after" is this branch. These are the first request of a turn; later rounds repeat the system prompt and tools.
 
 | Request | Lead before | Lead after | Solo before | Solo after |
 |---|---|---|---|---|
-| Build a landing page with an order form | 11,337 (46 tools) | 7,759 (34) −32% | 6,864 (34) | 4,287 (23) −38% |
-| Fix a bug and run the tests | 9,814 (36) | 7,800 (34) −21% | 5,342 (24) | 4,328 (23) −19% |
-| Caption every image in a folder | 9,846 (36) | 8,330 (35) −15% | 5,373 (24) | 4,298 (23) −20% |
-| A plain question | 9,864 (36) | 7,714 (34) −22% | 5,391 (24) | 4,242 (23) −21% |
+| Build a landing page with an order form | 11,337 (46 tools) | 7,638 (34) −33% | 6,864 (34) | 4,190 (23) −39% |
+| Fix a bug and run the tests | 9,814 (36) | 7,123 (32) −27% | 5,342 (24) | 3,675 (21) −31% |
+| Caption every image in a folder | 9,846 (36) | 7,646 (33) −22% | 5,373 (24) | 3,645 (21) −32% |
+| A plain question | 9,864 (36) | 7,037 (32) −29% | 5,391 (24) | 3,589 (21) −33% |
+
+After the second pass these were 7,759 / 7,800 / 8,330 / 7,714 (lead) and 4,287 / 4,328 / 4,298 / 4,242 (solo); the third pass took the page checks off the three requests that build no page, and shortened `get_skill` and the team tools for all four.
 
 The lead's system prompt is now 2,290 tokens for every request (2,389 with the batch line). Before it was 3,003–3,077 and different for every message, so the prompt cache missed every turn.
 
@@ -203,18 +229,20 @@ The lead's system prompt is now 2,290 tokens for every request (2,389 with the b
 
 | Role | Tools before | Tools after | Change |
 |---|---|---|---|
-| Manager | 7,376 (47) | 5,410 (37) | −27% |
-| Worker | 6,001 (39) | 4,157 (29) | −31% |
+| Manager | 7,376 (47) | 4,453 (34) | −40% |
+| Worker | 6,001 (39) | 3,221 (26) | −46% |
+
+(A manager or worker on a web job still gets the two page checks, 556 tokens more; one making skills gets `skill_save`, 266 more. After the second pass they were 5,410 and 4,157.)
 
 **Prompt cache.** The old system prompt changed with every request: between a bug fix and a landing page it shared only 85% (lead) and 61% (solo) of its text before the first difference, and everything after that point, the whole history included, missed the cache. The new one is byte-identical across requests; the matching skills (about 60 tokens) ride in the user message.
 
 WORK (169 → 196) and the worker rules (305 → 333) grew a little because they now carry the tool practice listed under Quality, which BASE and TEAM no longer repeat.
 
 ### Verification
-- **Rust**: tests for `zenith-harness`, `zenith-knowledge`, `zenith-backend`, `zenith-tools`, `zenith-swarm`, `zenith-codex` and `zenith-studios` all pass, including a new `prep_send` scope test (`codex_suite.rs`). Release backend built for `aarch64-pc-windows-gnullvm` (what this machine runs) and for `x86_64-pc-windows-gnullvm` (what the installer packs, `package.json` `extraResources`).
+- **Rust**: tests for `zenith-harness`, `zenith-knowledge`, `zenith-backend`, `zenith-tools`, `zenith-swarm`, `zenith-codex` and `zenith-studios` all pass (66), including the `prep_send` scope test (`codex_suite.rs`), which now also checks the `web`, `fonts` and `video` scopes. Release backend built for `aarch64-pc-windows-gnullvm` (what this machine runs) and for `x86_64-pc-windows-gnullvm` (what the installer packs, `package.json` `extraResources`).
 - **Clippy** `--workspace --all-targets -D warnings`: clean. The 19 errors in the skill library and the skill audit (`library.rs`, `governance.rs`) and the small ones in the studios are fixed. The font foundry's geometry gets a module-level allow, with its reason, for midpoints, float casts and x/y names.
-- **Node** (`node --test`, 42 files): 498/498. Once, while a release build had every core busy, two timing checks in `startup.test.cjs` (MCP servers that never answer) failed; that file passes alone, and the next full run passed whole.
-- **Electron** (`npm test`): plugin-integration 47/47, harness-enhancements 15/15, harness 337/337 (was 312/337 before this work), parity 130/130 (was 119/130), wires-live 9/9. Outside `npm test`: managers 16/16, design-studio 21/21 (before, it failed its older checks and then hung on an unhandled rejection; see below).
+- **Node** (`node --test`, 42 files): 498/498 after the second pass. After the third, 497/498: the one failure is the startup timing check in `startup.test.cjs` ("window finishes loading quickly even when two enabled MCP servers never respond", a 15 s limit). It passes alone (4.6–5.8 s earlier in the day, 9–10 s later), and it fails in full runs only as the whole machine slowed down: with C: at under 100 MB free, unrelated tests ran 2–4× slower in the same run (the git helper 4.0 s → 14.3 s, the HTTPS proxy test 9.9 s → 13.3 s).
+- **Electron** (`npm test`): plugin-integration 47/47, harness-enhancements 15/15, harness 341/341 (was 312/337 before this work; four new checks for the tools that wait), parity 130/130 (was 119/130; one automation check that waits 100 ms for a slow run failed once on the slowed machine and passed on its own), wires-live 9/9. Outside `npm test`: managers 16/16, design-studio 21/21 (before, it failed its older checks and then hung on an unhandled rejection; see below).
 - **Stale tests updated** where a deliberate change had moved on: `get_skill`, the compaction hysteresis (newest 3 results kept whole, compacted below 70%), the checkpoint sections, the edit-miss hint, per-studio chat history in the renderer. The `job_input` check now gives a slow-starting child process a second read instead of failing.
 - **design-studio** checked things the 0.0.41-a migration (985f175) had changed: the studio order (Skill Creator is now third, the 3D studio is gone), `motion-pro` (now Remotion, no longer OpenMotion), and the kit and website scaffolds (plain starter bands, no poster stage or waves). It also read design skills through the global harness, which never has the design studio's skills; a design turn reads them in its own session, and the test now does too. The base-studio tool check asks about managers, since manager tools are scoped to a conversation that mentions them.
 - **Test processes that never ended.** The managers suite printed "16 passed" and then hung until killed, on most runs, at 985f175 as well (3 of 3 there, 3 of 4 on this branch). `app.exit()`, which the tests use, skips `will-quit`, so the backend bridge's `exit` handler killed the backend under its live worker thread, and Electron's teardown waited forever. The handler now stops the backend in order, as a normal quit does, and kills it only if it did not stop (`app/rust-bridge.cjs`). Five runs in a row now end in about 10 s. A normal quit was never affected.

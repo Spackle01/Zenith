@@ -8,8 +8,25 @@ fn s_str(desc: &str) -> Value {
     json!({ "type": "string", "description": desc })
 }
 
+/// A description that only lists the enum says nothing the enum does not: drop it, keeping a "For init:" lead-in.
+fn enum_desc(desc: &str, vals: &[&str]) -> String {
+    let listed = vals.join(" | ");
+    if desc == listed {
+        return String::new();
+    }
+    match desc.split_once(": ") {
+        Some((head, tail)) if tail == listed => format!("{head}."),
+        _ => desc.to_string(),
+    }
+}
+
 fn s_str_enum(desc: &str, vals: &[&str]) -> Value {
-    json!({ "type": "string", "description": desc, "enum": vals })
+    let d = enum_desc(desc, vals);
+    if d.is_empty() {
+        json!({ "type": "string", "enum": vals })
+    } else {
+        json!({ "type": "string", "description": d, "enum": vals })
+    }
 }
 
 fn s_str_enum_vec(desc: &str, vals: &[String]) -> Value {
@@ -640,12 +657,8 @@ fn manager_props(required: &[&str], brief: bool, preset_ids: &[String]) -> Value
             preset_ids,
         )
     };
-    let level_desc = as_desc(
-        "Omit (Zenith picks one step above the preset).",
-    );
-    let effort_desc = as_desc(
-        "Omit (Zenith picks one step up); xhigh/max only for very hard work.",
-    );
+    let level_desc = as_desc("Omit; Zenith picks one step above the preset.");
+    let effort_desc = as_desc("Omit; xhigh/max only for very hard work.");
     s_obj(
         vec![
             ("preset", preset_schema),
@@ -683,9 +696,7 @@ fn manager_props(required: &[&str], brief: bool, preset_ids: &[String]) -> Value
                 "needs",
                 s_arr(
                     s_str("Manager name in this call or existing id."),
-                    as_desc(
-                        "Managers that must finish first (Composition ready on structure publish; Kritik waits for final result). Omit if ready now.",
-                    ),
+                    as_desc("Managers that must finish first; omit if ready now."),
                 ),
             ),
             (
@@ -696,12 +707,7 @@ fn manager_props(required: &[&str], brief: bool, preset_ids: &[String]) -> Value
                 ),
             ),
             ("level", s_str_enum(level_desc, &["low", "medium", "high"])),
-            (
-                "model",
-                s_str(as_desc(
-                    "Omit to auto-pick; e.g. \"claude-code/sonnet\".",
-                )),
-            ),
+            ("model", s_str(as_desc("Omit to auto-pick, e.g. \"claude-code/sonnet\"."))),
             (
                 "effort",
                 s_str_enum(effort_desc, &["low", "medium", "high", "xhigh", "max"]),
@@ -759,29 +765,19 @@ fn subagent_defs(role: &str, preset_ids: &[String]) -> Vec<Value> {
             ),
             (
                 "level",
-                s_str_enum(
-                    "low (simple), medium (default), high (hardest). Zenith picks +1 level; omit unless hardest.",
-                    &["low", "medium", "high"],
-                ),
+                s_str_enum("Omit; high only for the hardest piece.", &["low", "medium", "high"]),
             ),
-            (
-                "model",
-                s_str(
-                    "Omit to auto-pick; e.g. \"claude-code/sonnet\".",
-                ),
-            ),
+            ("model", s_str("Omit to auto-pick, e.g. \"claude-code/sonnet\".")),
             (
                 "effort",
                 s_str_enum(
-                    "Omit (Zenith picks one step up); xhigh/max only for very hard work.",
+                    "Omit; xhigh/max only for very hard work.",
                     &["low", "medium", "high", "xhigh", "max"],
                 ),
             ),
             (
                 "decision",
-                s_bool(
-                    "Grant decision_ask (default true; pass false for pure build/write/explore).",
-                ),
+                s_bool("Grant decision_ask (default true; false for pure build or write work)."),
             ),
         ],
         &["name", "task", "done_when"],
@@ -1060,21 +1056,13 @@ pub fn declared_for_role(input: &DeclaredRoleInput) -> Vec<Value> {
                         ("name", s_str("2-4 words.")),
                         (
                             "level",
-                            s_str_enum(
-                                "Omit (Zenith picks one step above the preset).",
-                                &["low", "medium", "high"],
-                            ),
+                            s_str_enum("Omit; Zenith picks one step above the preset.", &["low", "medium", "high"]),
                         ),
-                        (
-                            "model",
-                            s_str(
-                                "Omit to auto-pick; e.g. \"claude-code/sonnet\".",
-                            ),
-                        ),
+                        ("model", s_str("Omit to auto-pick, e.g. \"claude-code/sonnet\".")),
                         (
                             "effort",
                             s_str_enum(
-                                "Omit (Zenith picks one step up); xhigh/max only for very hard work.",
+                                "Omit; xhigh/max only for very hard work.",
                                 &["low", "medium", "high", "xhigh", "max"],
                             ),
                         ),

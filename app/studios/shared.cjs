@@ -23,7 +23,12 @@ function createStudioSkillProvider(getDir, fallbackIds) {
     searchSkills: (query, opts) => rust.callSync('knowledge.library.search_studio_skills', { skills: [...getMap().values()], query: String(query || ''), limit: (opts && opts.limit) || 10 }),
   };
 }
+// A studio tool that waits for the work to need it: offered unscoped, when the conversation asks (chat.rs Scope),
+// or once the agent turned it on (a skill naming it, a page written: harness unlockFrom).
+const offered = (opts, ctx, name, flag) => opts.scoped !== true || Boolean(flag) || Boolean(ctx && typeof ctx.unlocked === 'function' && ctx.unlocked(name));
+const skillDefs = (opts, ctx) => (offered(opts, ctx, 'skill_save', opts.skills) ? require('../harness/skill-tools.cjs').defs : require('../harness/skill-tools.cjs').readDefs);
 module.exports = {
+  offered, skillDefs,
   S, TODO: core().todo, GOAL: core().goal, GOAL_SET: core().goal_set, PRESENT: core().present, ASK_USER: core().ask_user, REQUEST_WORKSPACE: core().request_workspace,
   READ_ONLY: new Set(['read', 'list', 'glob', 'grep']), spillDir, attachmentsDir, rel, cut, createStudioSkillProvider,
   agentsMd: require('../agents-md.cjs'), changes: require('../changes.cjs'), createFsTools, createShellTools, createViewTools, createImageTools, createWebTools,

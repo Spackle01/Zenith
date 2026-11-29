@@ -75,7 +75,7 @@ function mail(who, text, fyi = false, read = null, allModes = false) {
   if (hasCb && r && r.callbackId != null) mailCbs.set(r.callbackId, read); changed();
 }
 const EMPTY_TOOLS = { defs: [], names: new Set() };
-const SCOPE_KEYS = ['scoped', 'plugins', 'managers', 'design', 'browser', 'skills', 'portions'];
+const SCOPE_KEYS = ['scoped', 'plugins', 'managers', 'design', 'browser', 'skills', 'portions', 'web', 'fonts', 'video'];
 function toolsEntry(caller) {
   const inf = orc('info', { caller, toolCache: {
     studio: harness.studio(), decisionAvailable: Boolean(decision.available()),
@@ -85,13 +85,14 @@ function toolsEntry(caller) {
   if (rev !== toolsCacheRev) { toolsCache.clear(); toolsCacheRev = rev; }
   const f = inf.toolFlags;
   const { grant } = inf.toolCache;
-  // the lead's tools also depend on what the conversation asked for (chat.rs Scope), which the orchestrator's key leaves out
-  const key = caller === 'main' ? inf.toolCache.key + '|' + SCOPE_KEYS.map((k) => (mainOpts[k] ? 1 : 0)).join('') : inf.toolCache.key;
+  // every agent's tools also depend on what the conversation asked for (chat.rs Scope), which the orchestrator's key leaves out
+  const key = inf.toolCache.key + '|' + SCOPE_KEYS.map((k) => (mainOpts[k] ? 1 : 0)).join('');
   let hit = toolsCache.get(key);
   if (!hit) {
     // Managers and workers get browser_open until a tab is open (then all browser tools, as for the lead);
-    // design tools stay, since presets build pages without the user naming a design system.
-    const base = caller === 'main' ? mainOpts : { delegate: f.delegate, architect: f.architect, early: f.early, coach: f.coach, portion: f.portion, commands: f.commands, scoped: true, design: true };
+    // design tools stay, since presets build pages without the user naming a design system. The page checks
+    // and skill_save follow the conversation, as for the lead, or the agent's own work (harness unlockFrom).
+    const base = caller === 'main' ? mainOpts : { delegate: f.delegate, architect: f.architect, early: f.early, coach: f.coach, portion: f.portion, commands: f.commands, scoped: true, design: true, web: mainOpts.web, skills: mainOpts.skills, skillWriter: f.skillWriter };
     const defs = harness.defsFor(inf.role, { ...base, decision: f.decision, grant });
     hit = { defs, names: new Set(defs.map((d) => d.name)) }; toolsCache.set(key, hit);
   }

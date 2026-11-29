@@ -20,9 +20,13 @@ function defsFor(role, opts = {}, baseCtx) {
       shared.skillTools.readDefs, shared.plugins.defs({ plan: true }), shared.TODO, !opts.report ? [shared.ASK_USER] : [],
     );
   }
+  // the font foundry (1,095 tokens) and the Remotion workflow (767) come with font or video work, or once a
+  // skill that uses them is read (custom-font-foundry, motion-pro, remotion-*)
+  const own = studioTools.defs.filter((d) => (d.name !== 'design_font' || shared.offered(opts, baseCtx, d.name, opts.fonts))
+    && (d.name !== 'design_remotion' || shared.offered(opts, baseCtx, d.name, opts.video || opts.format === 'animation')));
   return [
     ...files.defs, ...shell.defs, ...view.defs, ...images.defs, ...web.defs,
-    ...shared.designTools.defs, ...studioTools.defs, ...shared.skillTools.defs, ...shared.plugins.defs(),
+    ...shared.designTools.defs, ...own, ...shared.skillDefs(opts, baseCtx), ...shared.plugins.defs(),
     shared.TODO, shared.PRESENT, shared.GOAL_SET, shared.ASK_USER, ...(opts.goal ? [shared.GOAL] : []),
   ];
 }
