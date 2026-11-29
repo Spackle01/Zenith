@@ -45,7 +45,7 @@ contextBridge.exposeInMainWorld('zenith', {
   plugins: { list: inv('plugins:list'), install: inv('plugins:install'), remove: inv('plugins:remove'), toggle: inv('plugins:toggle'), onChange: on('plugins:changed'), onProgress: on('plugins:progress') },
   designs: { list: inv('designs:list'), get: inv('designs:get'), use: inv('designs:use'), save: inv('designs:save'), update: inv('designs:update'), remove: inv('designs:remove'), onChange: on('designs:changed') },
   studios: { list: inv('studios:list'), set: inv('studios:set') },
-  trader: { call: inv('trader:call') },
+  trader: { call: inv('trader:call'), desk: inv('trader:desk'), onDesk: on('trader:desk') },
   designStudio: {
     state: inv('designStudio:state'), readFile: inv('designStudio:readFile'), writeFile: inv('designStudio:writeFile'),
     tweak: inv('designStudio:tweak'), validate: inv('designStudio:validate'), extractBrand: inv('designStudio:extractBrand'),

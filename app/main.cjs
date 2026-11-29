@@ -525,6 +525,7 @@ bindRaw([
   ['designStudio:components:remove', (_e, id) => getDesignStudio().components.remove(String(id || ''), wsPath())],
   ['library:list', () => { const l = getLibrary(); l.reload(); const sk = (id) => { const k = l.skill(id); return k ? { id: k.id, title: k.title, own: k.source === 'extension' } : null; }; return l.presets().map((p) => ({ id: p.id, title: p.title, own: p.source === 'extension', phase: p.phase, skills: p.skills.map(sk).filter(Boolean) })); }],
   ['trader:call', (_e, op, params) => getStudios().get('trader').engine.call(op, params)],
+  ['trader:desk', (_e, action, arg) => getStudios().get('trader').desk.handle(action, arg)],
   ['skills:list', () => getStudios().get('skillcreator').backend.listSkills()],
   ['skills:tree', () => getStudios().get('skillcreator').backend.tree()],
   ['skills:get', (_e, id) => getStudios().get('skillcreator').backend.getSkill(id)],

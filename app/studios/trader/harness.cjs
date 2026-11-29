@@ -1,30 +1,119 @@
 'use strict';
-// Trader Studio — empty template harness.
-// Separated from Base Studio and Design Studio so Trader can define its own
-// system prompt, tools, and execution policy from scratch.
+// Trader Studio harness: the admin agent in the chat column. It runs the desk (agents on/off, replays) and
+// does not trade: no tool here places, changes or cancels an order, and none gives a trade opinion.
+// Separate from the Base and Design studios on purpose (no files, shell, brain or swarm).
+const desk = require('./desk.cjs');
 
-function systemPrompt(_opts, _team, _ctx) {
-  return '';
+const S = {
+  str: (description, extra) => ({ type: 'string', description, ...extra }),
+  bool: (description) => ({ type: 'boolean', description }),
+  num: (description, extra) => ({ type: 'number', description, ...extra }),
+  obj: (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false }),
+};
+
+const AGENT_IDS = [...desk.AGENTS.map((a) => a.id), 'all'];
+
+const DEFS = [
+  {
+    name: 'desk_status',
+    description: 'The desk right now: the six agents and their jobs (which desk agents are on), which core parts run, the replay (status, clock, speed), P&L, alarms and the latest events.',
+    parameters: S.obj({}),
+  },
+  {
+    name: 'agent_switch',
+    description: 'Switch one of the five desk agents on or off (or all five). You, the admin, are the sixth and always on. The desk agents are roadmap phase 3: on means armed, they do no work yet.',
+    parameters: S.obj({
+      agent: S.str('Which agent.', { enum: AGENT_IDS }),
+      on: S.bool('true = on, false = off.'),
+    }, ['agent', 'on']),
+  },
+  {
+    name: 'replay_start',
+    description: 'Start a replay of a synthetic MES day through the engine with the scripted test order (paper only). Replaces a running replay.',
+    parameters: S.obj({
+      date: S.str('Trade date YYYY-MM-DD (a weekday). Default 2026-12-01.'),
+      seed: S.num('Seed of the synthetic day. Default 42.'),
+      speed: S.num('Replay speed (virtual seconds per real second).', { enum: desk.SPEEDS }),
+    }),
+  },
+  {
+    name: 'replay_control',
+    description: 'Pause, resume or stop the replay, or change its speed.',
+    parameters: S.obj({
+      action: S.str('What to do.', { enum: ['pause', 'resume', 'stop', 'speed'] }),
+      speed: S.num('New speed, only for action "speed".', { enum: desk.SPEEDS }),
+    }, ['action']),
+  },
+];
+const NAMES = new Set(DEFS.map((d) => d.name));
+
+const PROMPT = [
+  'You are the admin of Zenith\'s Trader desk, one of its six agents. You run the desk; you do not trade.',
+  '',
+  'Your two jobs: (1) run the desk for the user: report its state, switch the desk agents on and off, start, pause, resume and stop replays; (2) explain the desk: what each part does and why something happened, from tool results only. Use desk_status before you describe the desk, and say what you changed after each switch.',
+  '',
+  'What you never do: place, change or cancel orders; suggest trades, entries, stops or targets; judge a setup or the market. Those belong to the rules engine, the agents, the risk gate and the user. If asked, say that this is not your job on this desk and point to the desk.',
+  '',
+  'Facts to keep straight:',
+  '- Paper only. Live trading is not built.',
+  '- The desk has six agents: you (the admin) and five desk agents, some with two jobs. Desk Lead: session plan, and exits in a trade. Chart Analyst: zones and scenarios before a window, a re-read when a scenario breaks. News Analyst: calendar and headlines before a window, flagged headlines during it. Signal Reviewer: reviews the best setup of a bar and makes the call (its take is the proposal). Journal Reviewer: journal after each window, replays and digests overnight.',
+  '- The five desk agents are roadmap phase 3. Switched on they are armed but do no work yet. Say so when it matters.',
+  '- The rules engine and the risk gate are not built yet either. The replay\'s order is a scripted test order, not a signal.',
+  '- Built and running in a replay: market data, bars and profile, order manager, Zenith Paper, trade manager, audit log.',
+  '- Prices and P&L come from tool results only. Fees are estimates.',
+  '',
+  'Answer briefly, in the user\'s language.',
+].join('\n');
+
+function systemPrompt(_opts, _team, ctx) {
+  const parts = [PROMPT];
+  if (ctx && typeof ctx.environment === 'function') parts.push(ctx.environment());
+  return parts.join('\n\n');
 }
 
-function defsFor(_role, _opts, _baseCtx) {
-  return [];
+function defsFor(role) {
+  return role === 'main' ? DEFS : [];
 }
 
-async function call(_agent, name, _args, _signal, _baseCtx) {
-  return { error: `Trader studio harness is an empty template; tool "${String(name || '')}" is not implemented.` };
+async function call(_agent, name, args) {
+  if (!NAMES.has(name)) return undefined;
+  const a = args && typeof args === 'object' ? args : {};
+  switch (name) {
+    case 'desk_status': return desk.status();
+    case 'agent_switch': {
+      if (typeof a.on !== 'boolean') return { error: '`on` must be true or false.' };
+      const r = desk.setAgent(a.agent, a.on);
+      return r.ok ? r : { error: r.error };
+    }
+    case 'replay_start': {
+      const r = await desk.startReplay({ date: a.date, seed: a.seed, speed: a.speed });
+      return r.ok ? r : { error: r.error };
+    }
+    case 'replay_control': {
+      const r = desk.control(a.action, a.speed);
+      return r.ok ? r : { error: r.error };
+    }
+    default: return undefined;
+  }
 }
 
-function describe(_name, _args) {
-  return null;
+function describe(name, args) {
+  const a = args || {};
+  switch (name) {
+    case 'desk_status': return 'Reading the desk';
+    case 'agent_switch': return `${a.on ? 'Switching on' : 'Switching off'} ${a.agent === 'all' ? 'all five desk agents' : String(a.agent || 'an agent')}`;
+    case 'replay_start': return `Starting a replay${a.date ? ` of ${a.date}` : ''}`;
+    case 'replay_control': return a.action === 'speed' ? `Replay speed ${a.speed}×` : `Replay: ${String(a.action || '')}`;
+    default: return null;
+  }
 }
 
-function isLooking(_name, _args) {
-  return false;
+function isLooking(name) {
+  return name === 'desk_status';
 }
 
-function parallel(_name, _args) {
-  return false;
+function parallel(name) {
+  return name === 'desk_status';
 }
 
 module.exports = {

@@ -2,6 +2,7 @@
 const harness = require('./harness.cjs');
 const backend = require('./backend.cjs');
 const engine = require('./engine.cjs');
+const desk = require('./desk.cjs');
 
 module.exports = {
   id: 'trader',
@@ -23,6 +24,7 @@ module.exports = {
   harness,
   backend,
   engine,
+  desk,
   systemPrompt: harness.systemPrompt,
   defsFor: harness.defsFor,
   call: harness.call,

@@ -111,3 +111,14 @@ The four brain skills in `app/harness/skills/` (`brain-start`, `brain-notes`, `b
 The note windows and the reading view (`app/renderer/note-window.js`, `note-window.css`, the Obsidian options of `md.js`) are Zenith's own code; their sizes, spacing and callout colours were taken from how Obsidian renders a note, by observing the installed app. No Obsidian code is included.
 
 The graph in `app/renderer/brain.js` is Zenith's own code. Its force model follows d3-force (ISC License, Mike Bostock), https://github.com/d3/d3-force, and its sizes, easing and colours were modelled on how Obsidian's graph view behaves, by observing the installed app. No Obsidian code is included.
+
+## TradingView Lightweight Charts
+
+The Trader studio's price chart is drawn by TradingView Lightweight Charts™ v5.3.0, vendored unchanged as `app/renderer/vendor/lightweight-charts.standalone.production.js` and fed by `app/renderer/studios/trader/trader-chart.js`. The chart shows TradingView's attribution logo, which links to https://www.tradingview.com/.
+
+TradingView Lightweight Charts™
+Copyright (c) 2026 TradingView, Inc. https://www.tradingview.com/
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the License. You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0. Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.
+
+It includes parts of tslib (c) Microsoft Corporation, BSD Zero Clause License, and fancy-canvas (MIT License).
