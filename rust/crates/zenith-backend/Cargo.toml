@@ -21,4 +21,5 @@ zenith-plugins = { path = "../zenith-plugins" }
 zenith-studios = { path = "../zenith-studios" }
 zenith-swarm = { path = "../zenith-swarm" }
 zenith-tools = { path = "../zenith-tools" }
+zenith-trader = { path = "../zenith-trader" }
 zenith-vcs = { path = "../zenith-vcs" }

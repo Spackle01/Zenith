@@ -1,12 +1,13 @@
 'use strict';
 const harness = require('./harness.cjs');
 const backend = require('./backend.cjs');
+const engine = require('./engine.cjs');
 
 module.exports = {
   id: 'trader',
   name: 'Trader',
   placeholder: false,
-  tagline: 'Empty Trader studio template',
+  tagline: 'Paper trading desk (engine phase 1: data, bars, Zenith Paper, replay)',
   capabilities: {
     subagents: false,
     brain: false,
@@ -21,6 +22,7 @@ module.exports = {
   },
   harness,
   backend,
+  engine,
   systemPrompt: harness.systemPrompt,
   defsFor: harness.defsFor,
   call: harness.call,

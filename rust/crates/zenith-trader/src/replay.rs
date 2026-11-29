@@ -1,0 +1,815 @@
+//! Replay: one time-ordered event loop that runs a stored day through bars, profiles, the trade manager,
+//! the OMS and Zenith Paper, with a virtual clock (hftbacktest's single-stream design).
+//!
+//! The loop always picks the earliest of: the next trade or quote, a broker ack, an OMS deadline, a
+//! bar close, a trade-manager time or a scheduled action. Same input → same audit log, byte for byte.
+//! Pacing ("60× speed") lives outside: callers step the clock by wall time × speed.
+//!
+//! Faults (feed loss, broker disconnect, rejected legs, rejected modifications, duplicate fills) can be
+//! scheduled to run the chaos tests of plan file 04 §8 in replay.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::audit::AuditLog;
+use crate::bars::{Bar, BarSet, ClosedBar, Footprint, Timeframe};
+use crate::broker::{BrokerAdapter, BrokerError, BrokerEvent};
+use crate::calendar::berlin_string;
+use crate::instruments::Instrument;
+use crate::manager::{ManagerConfig, TradeManager};
+use crate::oms::{BracketRequest, BrokerCommand, EntryType, Leg, Oms, OmsConfig, OmsEvent, Tif, TradingState};
+use crate::paper::{PaperConfig, ZenithPaper};
+use crate::profile::DailyProfiles;
+use crate::types::{Env, NS_PER_MS, Ns, Quote, Side, Trade};
+
+/// The market data of one run.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReplayInput {
+    pub label: String,
+    pub contract: String,
+    pub source: String,
+    pub synthetic: bool,
+    pub trades: Vec<Trade>,
+    #[serde(default)]
+    pub quotes: Vec<Quote>,
+}
+
+/// Something that happens at a set time in the run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum ScheduledAction {
+    /// A bracket priced from the last seen trade: entry = last + `entry_offset_ticks` in the trade's
+    /// direction (a marketable limit), or a market order when `None`.
+    Bracket {
+        at: Ns,
+        side: Side,
+        qty: u32,
+        #[serde(default)]
+        entry_offset_ticks: Option<i64>,
+        stop_ticks: i64,
+        target_ticks: i64,
+        #[serde(default = "one")]
+        candidate: u32,
+    },
+    Flatten { at: Ns },
+    Kill { at: Ns },
+    Disconnect { at: Ns, duration_ms: u64 },
+    FeedLoss { at: Ns, duration_ms: u64 },
+    RejectNext { at: Ns, leg: Leg },
+    RejectModifies { at: Ns, count: u32 },
+    DuplicateNextFill { at: Ns },
+    /// The next entry fill is only `qty` contracts and the rest finds no more liquidity.
+    PartialEntryFill { at: Ns, qty: u32 },
+}
+
+fn one() -> u32 {
+    1
+}
+
+impl ScheduledAction {
+    pub fn at(&self) -> Ns {
+        match self {
+            Self::Bracket { at, .. }
+            | Self::Flatten { at }
+            | Self::Kill { at }
+            | Self::Disconnect { at, .. }
+            | Self::FeedLoss { at, .. }
+            | Self::RejectNext { at, .. }
+            | Self::RejectModifies { at, .. }
+            | Self::DuplicateNextFill { at }
+            | Self::PartialEntryFill { at, .. } => *at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReplayOptions {
+    pub timeframes: Vec<Timeframe>,
+    pub footprint: Vec<Timeframe>,
+    /// Closed bars of these timeframes go into the audit log.
+    pub audit_bars: Vec<Timeframe>,
+    pub paper: PaperConfig,
+    pub oms: OmsConfig,
+    pub manager: Option<ManagerConfig>,
+    pub actions: Vec<ScheduledAction>,
+    pub audit_path: Option<PathBuf>,
+    /// Keep closed bars and footprints in memory for the UI.
+    pub keep_bars: bool,
+    pub strategy: String,
+    /// Berlin trade day used in client order ids (`YYYYMMDD`).
+    pub day: String,
+}
+
+impl Default for ReplayOptions {
+    fn default() -> Self {
+        Self {
+            timeframes: Timeframe::ALL.to_vec(),
+            footprint: vec![Timeframe::M5, Timeframe::M15],
+            audit_bars: vec![Timeframe::M5, Timeframe::M15],
+            paper: PaperConfig::default(),
+            oms: OmsConfig::default(),
+            manager: None,
+            actions: Vec::new(),
+            audit_path: None,
+            keep_bars: true,
+            strategy: "manual".into(),
+            day: "00000000".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplaySummary {
+    pub label: String,
+    pub contract: String,
+    pub source: String,
+    pub synthetic: bool,
+    pub code_version: String,
+    pub done: bool,
+    pub clock: Ns,
+    pub clock_berlin: String,
+    pub trades_total: u64,
+    pub trades_processed: u64,
+    pub trades_hidden_by_feed_loss: u64,
+    pub late_trades: u64,
+    pub bars: BTreeMap<String, u64>,
+    pub orders: u64,
+    pub fills: u64,
+    pub position: i64,
+    pub realized_ticks: i64,
+    pub realized_cents: i64,
+    pub fees_cents: i64,
+    pub net_cents: i64,
+    pub state: String,
+    pub alarms: Vec<String>,
+    pub denials: Vec<String>,
+    pub audit_path: Option<String>,
+    pub audit_lines: u64,
+    pub audit_last_hash: String,
+    pub undelivered_broker_events: u64,
+}
+
+/// What one step produced, for the UI.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StepReport {
+    pub clock: Ns,
+    pub done: bool,
+    pub bars: Vec<Bar>,
+    pub events: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Serialize)]
+struct RunHeader<'a> {
+    label: &'a str,
+    contract: &'a str,
+    source: &'a str,
+    synthetic: bool,
+    code_version: &'a str,
+    instrument: &'a str,
+    tick_size: &'a str,
+    trades: usize,
+    quotes: usize,
+    options: &'a ReplayOptions,
+}
+
+#[derive(Debug)]
+pub struct Replay {
+    input: ReplayInput,
+    instrument: Instrument,
+    opts: ReplayOptions,
+    idx: usize,
+    qidx: usize,
+    clock: Ns,
+    done: bool,
+    bars: BarSet,
+    profiles: DailyProfiles,
+    paper: ZenithPaper,
+    oms: Oms,
+    manager: TradeManager,
+    audit: AuditLog,
+    actions: Vec<ScheduledAction>,
+    feed_down_until: Option<Ns>,
+    reconnect_at: Option<Ns>,
+    last_price: Option<i64>,
+    kept: BTreeMap<Timeframe, Vec<Bar>>,
+    footprints: Vec<Footprint>,
+    step_bars: Vec<Bar>,
+    step_events: Vec<serde_json::Value>,
+    stats: Stats,
+    io_error: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct Stats {
+    processed: u64,
+    hidden: u64,
+    bars: BTreeMap<String, u64>,
+    fills: u64,
+    alarms: Vec<String>,
+    denials: Vec<String>,
+}
+
+impl Replay {
+    pub fn new(input: ReplayInput, instrument: Instrument, mut opts: ReplayOptions) -> std::io::Result<Self> {
+        let mut actions = std::mem::take(&mut opts.actions);
+        actions.sort_by_key(ScheduledAction::at);
+        let audit = match &opts.audit_path {
+            Some(p) => AuditLog::create(p, Env::Paper, None)?,
+            None => AuditLog::memory(Env::Paper),
+        };
+        let mut paper_cfg = opts.paper.clone();
+        paper_cfg.tick_value_cents = instrument.tick_value_cents;
+        let manager = TradeManager::new(opts.manager.clone().unwrap_or_default());
+        let clock = input.trades.first().map_or(0, |t| t.ts.saturating_sub(1));
+        let mut r = Self {
+            bars: BarSet::new(&opts.timeframes, &opts.footprint),
+            profiles: DailyProfiles::default(),
+            paper: ZenithPaper::new(paper_cfg),
+            oms: Oms::new(Env::Paper, opts.oms.clone()),
+            manager,
+            audit,
+            actions,
+            feed_down_until: None,
+            reconnect_at: None,
+            last_price: None,
+            kept: BTreeMap::new(),
+            footprints: Vec::new(),
+            step_bars: Vec::new(),
+            step_events: Vec::new(),
+            stats: Stats::default(),
+            io_error: None,
+            idx: 0,
+            qidx: 0,
+            clock,
+            done: false,
+            input,
+            instrument,
+            opts,
+        };
+        let mut header_opts = r.opts.clone();
+        header_opts.actions.clone_from(&r.actions);
+        // Where the log is written is not part of the run: the same input must hash the same anywhere.
+        header_opts.audit_path = None;
+        let header = RunHeader {
+            label: &r.input.label,
+            contract: &r.input.contract,
+            source: &r.input.source,
+            synthetic: r.input.synthetic,
+            code_version: crate::CODE_VERSION,
+            instrument: &r.instrument.root,
+            tick_size: &r.instrument.tick_size,
+            trades: r.input.trades.len(),
+            quotes: r.input.quotes.len(),
+            options: &header_opts,
+        };
+        let header = serde_json::to_value(&header).unwrap_or_default();
+        r.log(clock, "run", &header);
+        Ok(r)
+    }
+
+    fn log<T: Serialize>(&mut self, ts: Ns, kind: &str, data: &T) {
+        if let Err(e) = self.audit.append(ts, kind, data) {
+            self.io_error.get_or_insert_with(|| e.to_string());
+        }
+    }
+
+    fn record<T: Serialize>(&mut self, ts: Ns, kind: &str, data: &T) {
+        self.log(ts, kind, data);
+        if self.step_events.len() < 500 {
+            let mut v = serde_json::to_value(data).unwrap_or_default();
+            if let Some(o) = v.as_object_mut() {
+                o.insert("_kind".into(), serde_json::Value::String(kind.to_string()));
+                o.insert("_ts".into(), serde_json::Value::from(ts));
+            }
+            self.step_events.push(v);
+        }
+    }
+
+    pub fn clock(&self) -> Ns {
+        self.clock
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+
+    pub fn oms(&self) -> &Oms {
+        &self.oms
+    }
+
+    pub fn paper(&self) -> &ZenithPaper {
+        &self.paper
+    }
+
+    pub fn bars(&self, tf: Timeframe) -> &[Bar] {
+        self.kept.get(&tf).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn footprints(&self) -> &[Footprint] {
+        &self.footprints
+    }
+
+    pub fn profiles(&self) -> &DailyProfiles {
+        &self.profiles
+    }
+
+    pub fn audit(&self) -> &AuditLog {
+        &self.audit
+    }
+
+    pub fn first_ts(&self) -> Option<Ns> {
+        self.input.trades.first().map(|t| t.ts)
+    }
+
+    pub fn last_ts(&self) -> Option<Ns> {
+        self.input.trades.last().map(|t| t.ts)
+    }
+
+    /// Adds an action (for example a bracket the user clicked) at `at` (never before the clock).
+    pub fn schedule(&mut self, mut action: ScheduledAction) {
+        let now = self.clock;
+        match &mut action {
+            ScheduledAction::Bracket { at, .. }
+            | ScheduledAction::Flatten { at }
+            | ScheduledAction::Kill { at }
+            | ScheduledAction::Disconnect { at, .. }
+            | ScheduledAction::FeedLoss { at, .. }
+            | ScheduledAction::RejectNext { at, .. }
+            | ScheduledAction::RejectModifies { at, .. }
+            | ScheduledAction::DuplicateNextFill { at }
+            | ScheduledAction::PartialEntryFill { at, .. } => *at = (*at).max(now),
+        }
+        let pos = self.actions.partition_point(|a| a.at() <= action.at());
+        self.actions.insert(pos, action);
+    }
+
+    fn next_time(&self) -> Option<Ns> {
+        [
+            self.input.trades.get(self.idx).map(|t| t.ts),
+            self.input.quotes.get(self.qidx).map(|q| q.ts),
+            self.paper.next_wakeup(),
+            self.oms.next_deadline(),
+            self.bars.next_close(),
+            self.manager.next_wakeup(),
+            self.actions.first().map(ScheduledAction::at),
+            self.feed_down_until,
+            self.reconnect_at,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    /// Runs until the clock reaches `until` (or the data ends).
+    pub fn step_until(&mut self, until: Ns) -> StepReport {
+        let mut stuck = 0u32;
+        let mut last_t = None;
+        while !self.done {
+            let Some(t) = self.next_time() else {
+                self.finish();
+                break;
+            };
+            if t > until {
+                break;
+            }
+            if last_t == Some(t) {
+                stuck += 1;
+                if stuck > 10_000 {
+                    self.io_error.get_or_insert_with(|| format!("replay made no progress at {t}"));
+                    self.finish();
+                    break;
+                }
+            } else {
+                stuck = 0;
+                last_t = Some(t);
+            }
+            self.clock = self.clock.max(t);
+            self.tick(t);
+        }
+        if !self.done && until != Ns::MAX && until > self.clock {
+            self.clock = until;
+        }
+        StepReport { clock: self.clock, done: self.done, bars: std::mem::take(&mut self.step_bars), events: std::mem::take(&mut self.step_events) }
+    }
+
+    /// Steps by `virtual_ms` of market time.
+    pub fn step_by(&mut self, virtual_ms: u64) -> StepReport {
+        let until = self.clock.saturating_add(virtual_ms.saturating_mul(NS_PER_MS));
+        self.step_until(until)
+    }
+
+    pub fn run_to_end(&mut self) -> StepReport {
+        self.step_until(Ns::MAX)
+    }
+
+    fn tick(&mut self, t: Ns) {
+        // 1. Scheduled actions.
+        while self.actions.first().is_some_and(|a| a.at() <= t) {
+            let a = self.actions.remove(0);
+            self.run_action(&a, t);
+        }
+        // 2. Feed and link recovery.
+        if self.feed_down_until.is_some_and(|u| u <= t) {
+            self.feed_down_until = None;
+            let hidden = self.stats.hidden;
+            self.record(t, "data_health", &serde_json::json!({ "status": "feed_restored", "trades_missed": hidden }));
+        }
+        if self.reconnect_at.is_some_and(|u| u <= t) {
+            self.reconnect_at = None;
+            self.paper.set_connected(true, t);
+            self.pump(t);
+            let snap = self.paper.snapshot(t);
+            let fixes = self.oms.reconcile(&snap, t);
+            self.record(t, "reconcile", &serde_json::json!({ "fixes": fixes }));
+        }
+        // 3. Timers.
+        self.oms.on_timer(t);
+        let mev = self.manager.on_time(&mut self.oms, t);
+        for e in &mev {
+            self.record(t, "manager", e);
+        }
+        self.pump(t);
+        // 4. Bars that close by the clock.
+        let closed = self.bars.on_time(t);
+        self.on_closed(closed);
+        // 5. Market data at t (one record per tick keeps the order deterministic).
+        let next_q = self.input.quotes.get(self.qidx).map(|q| q.ts);
+        let next_t = self.input.trades.get(self.idx).map(|x| x.ts);
+        if next_q.is_some_and(|q| q <= t && next_t.is_none_or(|x| q <= x)) {
+            let q = self.input.quotes[self.qidx];
+            self.qidx += 1;
+            self.paper.on_quote(&q);
+            self.pump(t);
+        } else if next_t.is_some_and(|x| x <= t) {
+            let tr = self.input.trades[self.idx];
+            self.idx += 1;
+            self.paper.on_trade(&tr);
+            if self.feed_down_until.is_some() {
+                self.stats.hidden += 1;
+            } else {
+                self.stats.processed += 1;
+                let closed = self.bars.on_trade(&tr);
+                self.on_closed(closed);
+                self.profiles.add(&tr);
+                self.last_price = Some(tr.price);
+                let contract = self.input.contract.clone();
+                self.oms.on_price(&contract, tr.price);
+                let mev = self.manager.on_trade(&mut self.oms, &contract, tr.price, tr.ts);
+                for e in &mev {
+                    self.record(t, "manager", e);
+                }
+            }
+            self.pump(t);
+        }
+    }
+
+    fn on_closed(&mut self, closed: Vec<ClosedBar>) {
+        for c in closed {
+            *self.stats.bars.entry(c.bar.tf.label().to_string()).or_default() += 1;
+            if self.opts.audit_bars.contains(&c.bar.tf) {
+                self.log(c.bar.end, "bar", &c.bar);
+            }
+            self.step_bars.push(c.bar.clone());
+            if self.opts.keep_bars {
+                if let Some(fp) = c.footprint {
+                    if c.bar.tf == Timeframe::M5 {
+                        self.footprints.push(fp);
+                    }
+                }
+                self.kept.entry(c.bar.tf).or_default().push(c.bar);
+            }
+        }
+    }
+
+    fn run_action(&mut self, a: &ScheduledAction, t: Ns) {
+        self.record(t, "action", a);
+        match *a {
+            ScheduledAction::Bracket { side, qty, entry_offset_ticks, stop_ticks, target_ticks, candidate, .. } => {
+                let Some(last) = self.last_price else {
+                    self.record(t, "action_skipped", &serde_json::json!({ "reason": "no price yet" }));
+                    return;
+                };
+                let s = side.sign();
+                let (entry, reference) = match entry_offset_ticks {
+                    Some(off) => (EntryType::Limit(last + s * off), last + s * off),
+                    None => (EntryType::Market { reference: last }, last),
+                };
+                let req = BracketRequest {
+                    strategy: self.opts.strategy.clone(),
+                    day: self.opts.day.clone(),
+                    candidate,
+                    attempt: 1,
+                    contract: self.input.contract.clone(),
+                    side,
+                    qty,
+                    entry,
+                    stop: reference - s * stop_ticks.abs(),
+                    target: reference + s * target_ticks.abs(),
+                    entry_tif: Tif::Day,
+                };
+                if let Err(d) = self.oms.place_bracket(&req, t) {
+                    self.stats.denials.push(format!("{}: {}", d.code, d.detail));
+                }
+            }
+            ScheduledAction::Flatten { .. } => {
+                let c = self.input.contract.clone();
+                self.oms.flatten(&c, "flatten requested", t);
+            }
+            ScheduledAction::Kill { .. } => self.oms.kill("kill switch", t),
+            ScheduledAction::Disconnect { duration_ms, .. } => {
+                self.paper.set_connected(false, t);
+                self.reconnect_at = Some(t + duration_ms.max(1) * NS_PER_MS);
+            }
+            ScheduledAction::FeedLoss { duration_ms, .. } => {
+                self.feed_down_until = Some(t + duration_ms.max(1) * NS_PER_MS);
+                // No new entries without a feed (file 03 §4: data health fail → window closed).
+                self.oms.set_state(TradingState::Reducing.max(self.oms.state()), "market data feed lost", t);
+                self.record(t, "data_health", &serde_json::json!({ "status": "feed_lost", "for_ms": duration_ms }));
+            }
+            ScheduledAction::RejectNext { leg, .. } => self.paper.faults.reject_next = Some(leg),
+            ScheduledAction::RejectModifies { count, .. } => self.paper.faults.reject_modifies = count,
+            ScheduledAction::DuplicateNextFill { .. } => self.paper.faults.duplicate_next_fill = true,
+            ScheduledAction::PartialEntryFill { qty, .. } => self.paper.faults.partial_entry_fill = Some(qty),
+        }
+        self.pump(t);
+    }
+
+    /// Moves broker events into the OMS and OMS commands to the broker until both are quiet.
+    fn pump(&mut self, t: Ns) {
+        for _ in 0..64 {
+            let evs = self.paper.poll_events(t);
+            for ev in &evs {
+                if matches!(ev, BrokerEvent::Fill { .. }) {
+                    self.stats.fills += 1;
+                }
+                self.log(ev.ts().max(t), "broker", ev);
+                self.oms.on_event(ev, t);
+            }
+            let cmds = self.oms.take_commands();
+            for cmd in &cmds {
+                self.log(t, "command", cmd);
+                let result = match cmd {
+                    BrokerCommand::SubmitBracket { orders } => self.paper.submit_bracket(orders, t),
+                    BrokerCommand::Submit { order } => self.paper.submit(order, t),
+                    BrokerCommand::Modify { id, change } => self.paper.modify(id, change, t),
+                    BrokerCommand::Cancel { id } => self.paper.cancel(id, t),
+                };
+                if let Err(e) = result {
+                    self.on_send_error(cmd, &e, t);
+                }
+            }
+            let oevs = self.oms.take_events();
+            for e in &oevs {
+                match e {
+                    OmsEvent::Alarm { code, detail, .. } => self.stats.alarms.push(format!("{code}: {detail}")),
+                    OmsEvent::ProtectionFailed { contract, reason, .. } => self.stats.alarms.push(format!("PROTECTION_FAILED {contract}: {reason}")),
+                    OmsEvent::Denied { code, detail, .. } => self.stats.denials.push(format!("{code}: {detail}")),
+                    _ => {}
+                }
+                self.record(t, "oms", e);
+            }
+            if evs.is_empty() && cmds.is_empty() {
+                break;
+            }
+        }
+    }
+
+    /// A request that never reached the broker becomes the matching refusal for the OMS.
+    fn on_send_error(&mut self, cmd: &BrokerCommand, e: &BrokerError, t: Ns) {
+        let reason = e.to_string();
+        let evs: Vec<BrokerEvent> = match cmd {
+            BrokerCommand::SubmitBracket { orders } => orders.iter().map(|o| BrokerEvent::Rejected { id: o.id.clone(), ts: t, reason: reason.clone() }).collect(),
+            BrokerCommand::Submit { order } => vec![BrokerEvent::Rejected { id: order.id.clone(), ts: t, reason: reason.clone() }],
+            BrokerCommand::Modify { id, .. } => vec![BrokerEvent::ModifyRejected { id: id.clone(), ts: t, reason: reason.clone() }],
+            BrokerCommand::Cancel { id } => vec![BrokerEvent::CancelRejected { id: id.clone(), ts: t, reason: reason.clone() }],
+        };
+        for ev in evs {
+            self.log(t, "send_failed", &ev);
+            self.oms.on_event(&ev, t);
+        }
+    }
+
+    fn finish(&mut self) {
+        if self.done {
+            return;
+        }
+        let t = self.clock;
+        let closed = self.bars.flush();
+        self.on_closed(closed);
+        self.done = true;
+        let mut summary = self.summary();
+        // As in the header: the file location stays out of the hashed content.
+        summary.audit_path = None;
+        self.log(t, "end", &summary);
+        if let Err(e) = self.audit.flush() {
+            self.io_error.get_or_insert_with(|| e.to_string());
+        }
+    }
+
+    pub fn io_error(&self) -> Option<&str> {
+        self.io_error.as_deref()
+    }
+
+    pub fn summary(&self) -> ReplaySummary {
+        let pos = self.oms.position(&self.input.contract);
+        let realized_ticks = pos.map_or(0, |p| p.realized_ticks);
+        let fees_cents = pos.map_or(0, |p| p.fees_cents);
+        let realized_cents = realized_ticks * self.instrument.tick_value_cents;
+        ReplaySummary {
+            label: self.input.label.clone(),
+            contract: self.input.contract.clone(),
+            source: self.input.source.clone(),
+            synthetic: self.input.synthetic,
+            code_version: crate::CODE_VERSION.to_string(),
+            done: self.done,
+            clock: self.clock,
+            clock_berlin: berlin_string(self.clock),
+            trades_total: self.input.trades.len() as u64,
+            trades_processed: self.stats.processed,
+            trades_hidden_by_feed_loss: self.stats.hidden,
+            late_trades: self.bars.late_trades(),
+            bars: self.stats.bars.clone(),
+            orders: self.oms.orders().count() as u64,
+            fills: self.stats.fills,
+            position: pos.map_or(0, |p| p.qty),
+            realized_ticks,
+            realized_cents,
+            fees_cents,
+            net_cents: realized_cents - fees_cents,
+            state: format!("{:?}", self.oms.state()).to_uppercase(),
+            alarms: self.stats.alarms.clone(),
+            denials: self.stats.denials.clone(),
+            audit_path: self.audit.path().map(|p| p.display().to_string()),
+            audit_lines: self.audit.lines_written(),
+            audit_last_hash: self.audit.last_hash().to_string(),
+            undelivered_broker_events: self.paper.undelivered(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::calendar::{BERLIN, HolidayCalendar, local_to_ns};
+    use crate::instruments::InstrumentFile;
+    use crate::oms::OrderStatus;
+    use crate::synthetic::{SyntheticSpec, day};
+    use crate::types::NS_PER_SEC;
+    use chrono::{NaiveDate, NaiveTime};
+
+    fn mes() -> Instrument {
+        InstrumentFile::builtin().get("MES").unwrap().clone()
+    }
+
+    fn date() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, 1).unwrap()
+    }
+
+    fn at(h: u32, m: u32) -> Ns {
+        local_to_ns(BERLIN, date(), NaiveTime::from_hms_opt(h, m, 0).unwrap())
+    }
+
+    fn input() -> ReplayInput {
+        let spec = SyntheticSpec { trade_date: date(), seed: 11, start_price: 24_000, rth_rate: 2.0, from: Some(at(14, 0)), to: Some(at(18, 30)) };
+        ReplayInput { label: "test".into(), contract: "MESZ6".into(), source: "synthetic:11".into(), synthetic: true, trades: day(&spec, &HolidayCalendar::default()), quotes: vec![] }
+    }
+
+    fn opts(actions: Vec<ScheduledAction>) -> ReplayOptions {
+        ReplayOptions {
+            actions,
+            manager: Some(ManagerConfig { fee_ticks: mes().round_trip_fee_ticks(), time_exit_at: Some(at(17, 10)), ..ManagerConfig::default() }),
+            strategy: "test".into(),
+            day: "20261201".into(),
+            ..ReplayOptions::default()
+        }
+    }
+
+    fn bracket_at(t: Ns) -> ScheduledAction {
+        ScheduledAction::Bracket { at: t, side: Side::Buy, qty: 2, entry_offset_ticks: Some(2), stop_ticks: 12, target_ticks: 24, candidate: 1 }
+    }
+
+    #[test]
+    fn same_input_same_audit_log() {
+        let run = || {
+            let mut r = Replay::new(input(), mes(), opts(vec![bracket_at(at(15, 35))])).unwrap();
+            r.run_to_end();
+            (r.audit().memory_lines().to_vec(), r.summary())
+        };
+        let (a, sa) = run();
+        let (b, sb) = run();
+        assert_eq!(a, b);
+        assert_eq!(sa, sb);
+        assert!(sa.done);
+        assert_eq!(sa.position, 0, "time exit or bracket leaves the run flat: {sa:?}");
+        assert!(sa.fills >= 2, "{sa:?}");
+        assert!(sa.alarms.is_empty(), "{:?}", sa.alarms);
+        let bars_5m = sa.bars["5m"];
+        assert!(bars_5m >= 50, "{bars_5m}");
+        let report = crate::audit::verify_lines(a.into_iter().map(Ok)).unwrap();
+        assert!(report.ok);
+    }
+
+    #[test]
+    fn stepping_matches_a_single_run() {
+        let mut whole = Replay::new(input(), mes(), opts(vec![bracket_at(at(15, 35))])).unwrap();
+        whole.run_to_end();
+        let mut stepped = Replay::new(input(), mes(), opts(vec![bracket_at(at(15, 35))])).unwrap();
+        let mut steps = 0;
+        while !stepped.is_done() {
+            stepped.step_by(60_000);
+            steps += 1;
+        }
+        assert!(steps > 100);
+        assert_eq!(whole.audit().last_hash(), stepped.audit().last_hash());
+    }
+
+    #[test]
+    fn chaos_rejected_stop_keeps_the_book_flat() {
+        let mut r = Replay::new(input(), mes(), opts(vec![ScheduledAction::RejectNext { at: at(15, 34), leg: Leg::Stop }, bracket_at(at(15, 35))])).unwrap();
+        r.run_to_end();
+        let s = r.summary();
+        assert_eq!(s.position, 0);
+        // The entry was cancelled before it could fill, or flattened at once if it had filled.
+        let entry = r.oms().order("test-20261201-c1-a1-E").unwrap();
+        assert!(matches!(entry.status, OrderStatus::Canceled | OrderStatus::Filled), "{:?}", entry.status);
+        assert!(s.alarms.iter().any(|a| a.contains("ENTRY_WITHOUT_STOP") || a.contains("PROTECTION")), "{:?}", s.alarms);
+    }
+
+    #[test]
+    fn chaos_disconnect_reconciles_and_stays_protected() {
+        let mut r = Replay::new(
+            input(),
+            mes(),
+            opts(vec![bracket_at(at(15, 35)), ScheduledAction::Disconnect { at: at(15, 35) + 50 * NS_PER_MS, duration_ms: 90_000 }]),
+        )
+        .unwrap();
+        r.step_until(at(15, 36) + 30 * NS_PER_SEC);
+        // During the outage the OMS refuses new entries.
+        assert_eq!(r.oms().state(), TradingState::Reducing);
+        r.step_until(at(15, 40));
+        let s = r.summary();
+        assert!(s.undelivered_broker_events > 0, "{s:?}");
+        // After reconciliation the local position equals the broker's.
+        let broker = r.paper().positions().get("MESZ6").map_or(0, |p| p.qty);
+        assert_eq!(r.oms().position_qty("MESZ6"), broker);
+        r.run_to_end();
+        assert_eq!(r.summary().position, 0);
+    }
+
+    #[test]
+    fn chaos_feed_loss_blocks_entries_but_broker_keeps_working() {
+        let mut r = Replay::new(
+            input(),
+            mes(),
+            opts(vec![ScheduledAction::FeedLoss { at: at(15, 30), duration_ms: 60_000 }, bracket_at(at(15, 30) + NS_PER_SEC)]),
+        )
+        .unwrap();
+        r.run_to_end();
+        let s = r.summary();
+        assert!(s.trades_hidden_by_feed_loss > 0);
+        assert!(s.denials.iter().any(|d| d.starts_with("REDUCING")), "{:?}", s.denials);
+        assert_eq!(s.position, 0);
+    }
+
+    #[test]
+    fn chaos_duplicate_fill_and_rejected_modifications() {
+        let mut r = Replay::new(
+            input(),
+            mes(),
+            opts(vec![ScheduledAction::DuplicateNextFill { at: at(15, 34) }, ScheduledAction::RejectModifies { at: at(15, 34), count: 3 }, bracket_at(at(15, 35))]),
+        )
+        .unwrap();
+        r.run_to_end();
+        let s = r.summary();
+        assert_eq!(s.position, 0);
+        let dup = r.audit().memory_lines().iter().any(|l| l.contains("\"duplicate_execution\""));
+        assert!(dup, "duplicate fill was reported and ignored");
+    }
+
+    #[test]
+    fn chaos_partial_entry_keeps_protection_sized_and_cancels_the_rest() {
+        let entry_id = "test-20261201-c1-a1-E";
+        let mut r = Replay::new(input(), mes(), opts(vec![ScheduledAction::PartialEntryFill { at: at(15, 34), qty: 1 }, bracket_at(at(15, 35))])).unwrap();
+        // Shortly after the entry: one of two contracts filled, and stop and target cover exactly that one.
+        r.step_until(at(15, 35) + 5 * NS_PER_SEC);
+        let entry = r.oms().order(entry_id).unwrap();
+        assert_eq!((entry.status, entry.filled), (OrderStatus::PartiallyFilled, 1), "{entry:?}");
+        assert_eq!(r.oms().position_qty("MESZ6"), 1);
+        for leg in ["S", "T"] {
+            let child = r.paper().orders().into_iter().find(|o| o.id == format!("test-20261201-c1-a1-{leg}")).unwrap();
+            assert_eq!(child.qty, 1, "{leg} follows the filled quantity: {child:?}");
+        }
+        // Ten seconds after the partial fill the unfilled rest is cancelled; the position stays protected.
+        r.step_until(at(15, 35) + 15 * NS_PER_SEC);
+        assert_eq!(r.oms().order(entry_id).unwrap().status, OrderStatus::Canceled);
+        assert_eq!(r.oms().state(), TradingState::Active);
+        r.run_to_end();
+        let s = r.summary();
+        assert_eq!(s.position, 0);
+        assert!(s.alarms.iter().any(|a| a.contains("ENTRY_REMAINDER")), "{:?}", s.alarms);
+        assert!(!s.alarms.iter().any(|a| a.contains("PROTECTION")), "{:?}", s.alarms);
+    }
+}
