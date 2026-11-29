@@ -45,9 +45,9 @@ pub const INDEX_BODY: &str = r#"
         <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2h6l3 3v9h-9z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M9.5 2v3h3M5.5 8h5M5.5 10.7h3.5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
         <span class="lbl"><span>Docs</span></span>
       </button>
-      <button type="button" class="side-btn" id="btnSafe">
-        <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.4" y="2" width="11.4" height="11" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M4.6 13v1.2M11.6 13v1.2M1.5 5.2h1.9M1.5 9.8h1.9" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><circle cx="8.8" cy="7.5" r="2.2" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M8.8 4.6v1.1M8.8 9.3v1.1M5.9 7.5H7M10.6 7.5h1.1" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
-        <span class="lbl"><span>Safe</span></span>
+      <button type="button" class="side-btn ytm-nav" id="btnYtMusic" aria-pressed="false" aria-controls="ytmPane" title="YouTube Music">
+        <svg class="ytm-ico" width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><circle class="ytm-disc" cx="8" cy="8" r="6.3" fill="none" stroke="currentColor" stroke-width="1.2"/><circle class="ytm-ring" cx="8" cy="8" r="3.4" fill="none" stroke="currentColor" stroke-width="1.1"/><path class="ytm-play" d="M7.15 6.55v2.9L9.6 8z" fill="currentColor"/></svg>
+        <span class="lbl"><span>YouTube Music</span></span>
       </button>
       <button type="button" class="side-btn" id="btnManager">
         <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><rect x="6" y="1.8" width="4" height="3.2" rx="0.9" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="1.8" y="10.8" width="4" height="3.2" rx="0.9" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="10.2" y="10.8" width="4" height="3.2" rx="0.9" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M8 5v2.8M3.8 10.8V7.8h8.4v3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -199,6 +199,34 @@ pub const INDEX_BODY: &str = r#"
 
     <section class="trader-mid-pane" id="traderMidPane" aria-label="Trader Workspace" aria-hidden="true" inert></section>
     <section class="sc-mid-pane" id="skillcreatorMidPane" aria-label="Skillcreator Workspace" aria-hidden="true" inert></section>
+
+    <section class="ytm-pane" id="ytmPane" aria-label="YouTube Music" aria-hidden="true" inert>
+      <div class="ytm-phone">
+        <div class="ytm-top">
+          <button type="button" class="ytm-btn" id="ytmBack" aria-label="Back" title="Back" disabled>
+            <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M9.8 3.5 5.3 8l4.5 4.5"/></svg>
+          </button>
+          <button type="button" class="ytm-brand" id="ytmHome" title="YouTube Music home">
+            <svg class="ytm-logo" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9.2" fill="rgb(255,0,51)"/><circle cx="10" cy="10" r="5" fill="none" stroke="white" stroke-width="1.15"/><path d="M8.55 7.75v4.5L12.3 10z" fill="white"/></svg>
+            <span>YouTube Music</span>
+          </button>
+          <span class="ytm-shield" id="ytmShield" title="Ad blocker on">
+            <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.8 3 3.7v3.9c0 3 2.1 5.5 5 6.6 2.9-1.1 5-3.6 5-6.6V3.7z"/><path d="M5.9 8.1 7.4 9.6l2.8-3"/></svg>
+            <span id="ytmBlocked">0</span>
+          </span>
+          <button type="button" class="ytm-btn" id="ytmReload" aria-label="Reload" title="Reload">
+            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.5-3.5"/><path d="M11.8 1.9v2.8H9"/></svg>
+          </button>
+        </div>
+        <div class="ytm-screen">
+          <div class="ytm-splash" aria-hidden="true">
+            <svg width="46" height="46" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9.2" fill="rgb(255,0,51)"/><circle cx="10" cy="10" r="5" fill="none" stroke="white" stroke-width="1.15"/><path d="M8.55 7.75v4.5L12.3 10z" fill="white"/></svg>
+          </div>
+          <div class="ytm-view" id="ytmView"></div>
+        </div>
+        <div class="ytm-home-ind" aria-hidden="true"><i></i></div>
+      </div>
+    </section>
 
     <aside class="panel chat">
       <div class="chat-actions">

@@ -133,7 +133,7 @@ pub const STYLES_CSS: &str = r#"
 .app[data-files-collapsed="1"] .files-edge-tab:focus-visible .files-edge-chev {
   transform: rotate(180deg) translateX(-1px);
 }
-.chat { grid-column: 3; grid-row: 1; position: relative; z-index: 3; background: transparent; transition: background 220ms cubic-bezier(0.22, 1, 0.36, 1); }
+.chat { grid-column: 3; grid-row: 1; position: relative; z-index: 3; background: transparent; transition: background 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease 60ms, visibility 0s; }
 .app[data-browser] .chat { background: var(--bg); }
 .chat-actions { position: relative; z-index: 6; flex: none; display: flex; justify-content: flex-end; align-items: center; gap: 4px; height: 48px; padding: 0 12px; }
 .chat-actions .side-btn:hover, .chat-actions .side-btn:focus-visible { background: var(--surface); }
@@ -865,6 +865,62 @@ pub const STYLES_CSS: &str = r#"
 .bw-ai[hidden] { display: none; }
 .bw-view { flex: 1; min-height: 0; overflow: hidden; background: var(--pane); }
 .bar-nav .side-btn[aria-pressed="true"] { background: var(--bg-hover); color: var(--ink); }
+
+/* YouTube Music: takes the chat column while its button is on, framed like a phone app.
+   The page itself is a native view laid over .ytm-view, so the frame around it is all the HTML here draws. */
+.ytm-nav .ytm-ico * { transition: fill 260ms ease, stroke 260ms ease; }
+.ytm-nav[data-playing] .ytm-disc { fill: #ff0033; stroke: #ff0033; }
+.ytm-nav[data-playing] .ytm-ring { stroke: #fff; }
+.ytm-nav[data-playing] .ytm-play { fill: #fff; }
+.ytm-pane {
+  --ytm-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  grid-column: 3; grid-row: 1; position: relative; z-index: 4; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column; padding: 4px 12px 12px; background: transparent;
+  opacity: 0; transform: translateY(8px) scale(0.992); visibility: hidden; pointer-events: none;
+  will-change: opacity, transform;
+  transition: opacity 150ms ease, transform 180ms var(--ytm-ease), visibility 0s linear 180ms;
+}
+.app[data-ytm] .ytm-pane {
+  opacity: 1; transform: none; visibility: visible; pointer-events: auto;
+  transition: opacity 200ms var(--ytm-ease), transform 220ms var(--ytm-ease), visibility 0s;
+}
+.app[data-ytm] .chat { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 140ms ease, visibility 0s linear 160ms; }
+.app[data-browser] .ytm-pane { background: var(--bg); }
+.ytm-phone { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0 7px; }
+.ytm-top { flex: none; display: flex; align-items: center; gap: 4px; height: 46px; padding: 0 3px; }
+.ytm-btn {
+  flex: none; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; color: var(--fg-2);
+  transition: background 150ms var(--ytm-ease), color 150ms ease, opacity 150ms ease, transform 160ms var(--ease-out);
+}
+.ytm-btn svg, .ytm-brand svg { pointer-events: none; }
+.ytm-btn:hover:not(:disabled), .ytm-btn:focus-visible { background: var(--bg-hover); color: var(--ink); }
+.ytm-btn:active:not(:disabled) { transform: scale(0.94); }
+.ytm-btn:disabled { opacity: 0.32; cursor: default; }
+.ytm-brand {
+  flex: 1; min-width: 0; height: 32px; display: flex; align-items: center; justify-content: center; gap: 8px;
+  border-radius: 16px; color: var(--ink); font: 600 13.5px/1 var(--f-sans); letter-spacing: -0.01em;
+  transition: background 150ms var(--ytm-ease), transform 160ms var(--ease-out);
+}
+.ytm-brand span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ytm-brand:hover, .ytm-brand:focus-visible { background: var(--bg-hover); }
+.ytm-brand:active { transform: scale(0.98); }
+.ytm-shield {
+  flex: none; display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px 0 7px; border-radius: 11px;
+  background: color-mix(in srgb, var(--ink) 6%, transparent); color: var(--fg-3); font: 500 10.5px/1 var(--f-sans); font-variant-numeric: tabular-nums;
+  transition: color 200ms ease, background 200ms ease;
+}
+.ytm-shield[data-hit] { color: var(--fg-2); }
+/* the page has no background of its own; on the light theme its white text needs a dark screen under it */
+.ytm-screen { position: relative; flex: 1; min-height: 0; border-radius: 22px; overflow: hidden; background: light-dark(#0a0a0a, transparent); }
+.ytm-view { position: absolute; inset: 0; }
+.ytm-splash { position: absolute; inset: 0; display: grid; place-items: center; transition: opacity 260ms ease; }
+.ytm-splash svg { animation: ytm-pulse 1.6s var(--ease) infinite; }
+.ytm-pane[data-ready] .ytm-splash { opacity: 0; }
+.ytm-pane[data-ready] .ytm-splash svg { animation: none; }
+@keyframes ytm-pulse { 50% { opacity: 0.45; transform: scale(0.94); } }
+.ytm-home-ind { flex: none; height: 17px; display: grid; place-items: center; }
+.ytm-home-ind i { width: 96px; height: 4px; border-radius: 2px; background: var(--line-2); }
+@media (prefers-reduced-motion: reduce) { .ytm-splash svg { animation: none; } }
 
 
 /* chat */

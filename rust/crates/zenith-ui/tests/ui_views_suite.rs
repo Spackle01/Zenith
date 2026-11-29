@@ -91,6 +91,38 @@ fn orb_melt_and_markdown_rendering_dispatch() {
 }
 
 #[test]
+fn orb_moves_to_music_and_settles_when_it_stops() {
+    let input = |now: f64, audio: serde_json::Value, animate: bool| {
+        json!({ "now": now, "x": 200.0, "y": 200.0, "scale": 1.0, "dpr": 1.0, "animate": animate, "growth": 1.0, "dotRadius": 8.0, "audio": audio })
+    };
+    let frame = |st: &serde_json::Value, inp: serde_json::Value| dispatch("ui.orb.frame", &json!({ "state": st, "input": inp })).expect("orb frame");
+    let rest = json!({ "time": 3.1, "rotX": 0.24, "rotY": -0.32, "energy": 0.0, "pulse": 0.0, "dotChroma": 0.0, "ptr": [0.0, 0.0], "was": null, "wasIncognito": null, "last": 0.0, "stateKey": "", "style": "", "grown": "" });
+    let level = |out: &serde_json::Value| -> Vec<f64> { out["draw"]["audio"].as_array().expect("drawn").iter().map(|v| v.as_f64().unwrap_or(-1.0)).collect() };
+
+    // loud music with a beat: every envelope rises, frames come at full rate
+    let mut st = frame(&rest, input(1000.0, json!(null), true))["state"].clone();
+    let mut out = json!(null);
+    for i in 1..=6 {
+        out = frame(&st, input(1000.0 + 20.0 * f64::from(i), json!([0.9, 0.8, 0.6, 0.7, 1.0]), true));
+        st = out["state"].clone();
+    }
+    assert!(level(&out).iter().all(|v| *v > 0.2), "{:?}", level(&out));
+
+    // the music stops: it settles back to rest
+    for i in 1..=120 {
+        out = frame(&st, input(1120.0 + 50.0 * f64::from(i), json!(null), true));
+        st = out["state"].clone();
+    }
+    assert!(level(&out).iter().all(|v| *v == 0.0), "{:?}", level(&out));
+
+    // malformed levels never fail the frame; reduced motion keeps the orb still
+    let odd = frame(&st, input(8000.0, json!(["loud", null, 2]), true));
+    assert!(odd["state"].is_object());
+    let still = frame(&rest, input(1000.0, json!([1.0, 1.0, 1.0, 1.0, 1.0]), false));
+    assert!(level(&still).iter().all(|v| *v == 0.0));
+}
+
+#[test]
 fn app_view_state_and_command_routing_dispatch() {
     let step = dispatch(
         "ui.app.state.orb_step",

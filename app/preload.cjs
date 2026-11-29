@@ -94,6 +94,11 @@ contextBridge.exposeInMainWorld('zenith', {
     switchTab: inv('browser:switch'), back: inv('browser:back'), forward: inv('browser:forward'), reload: inv('browser:reload'),
     setBounds: snd('browser:bounds'), onChange: on('browser:changed'),
   },
+  ytmusic: {
+    state: inv('ytmusic:state'), toggle: inv('ytmusic:toggle'), hide: inv('ytmusic:hide'), back: inv('ytmusic:back'), home: inv('ytmusic:home'),
+    reload: inv('ytmusic:reload'), setBounds: snd('ytmusic:bounds'), setBackdrop: snd('ytmusic:backdrop'), onChange: on('ytmusic:changed'),
+    onLevel: on('ytmusic:level'),
+  },
   managers: {
     list: inv('managers:list'), get: inv('managers:get'), create: inv('managers:create'), saveGraph: inv('managers:saveGraph'),
     delete: inv('managers:delete'), section: inv('managers:section'), node: inv('managers:node'),

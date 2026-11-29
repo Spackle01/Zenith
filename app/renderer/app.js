@@ -113,6 +113,7 @@ function paintSwarm(res) {
   ctx.globalAlpha = 1;
 }
 kick = () => { if (nap) { clearTimeout(nap); nap = 0; requestAnimationFrame(frame); } }; document.addEventListener('zenith-wake', () => wake(1000));
+document.addEventListener('zenith-music', () => { if (orbLocked) kick(); });
 const nextFrame = (d) => { if (d) nap = setTimeout(() => { nap = 0; requestAnimationFrame(frame); }, d); else requestAnimationFrame(frame); };
 let lastMainPos = { x: CX, y: CY, camK: 1, mainR: 8 };
 function frame(now) {
@@ -142,9 +143,11 @@ function frame(now) {
   const active = Boolean(curJob && !curJob.finished), size = clamp(Math.min(CX * 2 / 440, H_H / 510), 0.42, 1.18);
   const orbX = CX + (lastMainPos.x - CX) * (1 - expansion), orbY = CY + (lastMainPos.y - CY) * (1 - expansion), orbScale = size * clamp(Math.sqrt(lastMainPos.camK), 0.55, 1.55);
   lastOrbMetrics = { x: orbX, y: orbY, scale: orbScale };
-  agentOrb.frame(now, { x: orbX, y: orbY, scale: orbScale, dpr: DPR, light: lightTheme, active, incognito: incognitoOn, dragging: interactingPtr, expansion, growth: orbGrowth, dotRadius: lastMainPos.mainR * lastMainPos.camK });
+  // music from the YouTube Music panel (ytmusic.js): the orb swells and spikes with it, so it draws every frame while it plays
+  const music = window.ZenithMusic ? window.ZenithMusic.levels(now) : null;
+  agentOrb.frame(now, { x: orbX, y: orbY, scale: orbScale, dpr: DPR, light: lightTheme, active, incognito: incognitoOn, dragging: interactingPtr, expansion, growth: orbGrowth, dotRadius: lastMainPos.mainR * lastMainPos.camK, audio: music });
   const moving = agentOrb.moving(), interacting = transitioning || interactingPtr || stageMoving || now < wakeUntil;
-  nextFrame(interacting || (active && moving) ? 0 : moving ? 38 : 1000);
+  nextFrame(interacting || ((active || music) && moving) ? 0 : moving ? 38 : 1000);
 }
 function selectByName(name) { wake(); W.call('ui.app.swarm.select', { name: name || null }); BM.setActive(name || null); }
 const local = (e) => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };

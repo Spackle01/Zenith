@@ -14,6 +14,7 @@ const sameDir = (a, b) => { if (!a || !b) return false; try { return path.resolv
 let win = null, settingsWin = null, tray = null, themeNow = null, quitting = false, pluginsDisposed = false, pluginsDisposing = false;
 let _pluginUi = null, _updater = null, _providers = null, _clis = null, _catalog = null, _chat = null, _swarm = null, _swarmListened = false;
 let _git = null, _instructions = null, _attachments = null, _history = null, _designs = null, _studios = null, _designStudio = null, _library = null, _decision = null;
+let _ytm = null, ytmWinAttached = null;
 let _browser = null, browserWinAttached = null, _managers = null, activeManagerUiId = '', harnessHostsReady = false, verifying = null, activeDesignBundle = null, _maskot = null;
 const noteWins = new Map(), noteCtx = new Map(), skillWins = new Map(), skillCtx = new Map(), mdWins = new Map(), mdCtx = new Map();
 const pluginUiAttached = new WeakSet(), pluginUiErrors = new Map(), wsPath = () => (activeDesignBundle && fs.existsSync(activeDesignBundle.dir) ? activeDesignBundle.dir : projects.activePath());
@@ -315,7 +316,12 @@ function ensureBrowser() {
   if (win && !win.isDestroyed() && browserWinAttached !== win) { browserWinAttached = win; _browser.attachWindow(win); }
   return _browser;
 }
-const ensureManagers = () => (_managers ||= (() => { const m = require('./managers.cjs'); m.onChange(() => broadcast('managers:changed', m.listState())); return m; })());
+function ensureYtm() {
+  if (!_ytm) _ytm = require('./ytmusic.cjs').createYtMusic({ broadcast, openExternal: (url) => { shell.openExternal(url).catch(() => {}); } });
+  if (win && !win.isDestroyed() && ytmWinAttached !== win) { ytmWinAttached = win; _ytm.attachWindow(win); }
+  return _ytm;
+}
+const ensureManagers =() => (_managers ||= (() => { const m = require('./managers.cjs'); m.onChange(() => broadcast('managers:changed', m.listState())); return m; })());
 const skillKey = (managerId, nodeId) => [String(managerId || '').toLowerCase(), String(nodeId || '')].join('|'), skillOf = (e) => skillCtx.get(e.sender.id) || null;
 const noteOf = (e) => noteCtx.get(e.sender.id) || null;
 const inNote = (e, fn, fb) => { const c = noteOf(e); if (!c) return fb || denied; const p = projectOf(c.projectId); return p ? brain.inProject(p.path, () => fn(c)) : { ok: false, error: 'That project does not exist.' }; };
@@ -406,6 +412,8 @@ bindHandles(updateSender, denied, [
   ['browser:closeTab', (_e, id) => ensureBrowser().closeTab(str(id, 40))], ['browser:closeAll', () => ensureBrowser().closeAll()],
   ['browser:switch', (_e, id) => ensureBrowser().switchTab(str(id, 40))], ['browser:back', () => ensureBrowser().back()],
   ['browser:forward', () => ensureBrowser().forward()], ['browser:reload', () => ensureBrowser().reload()],
+  ['ytmusic:state', () => ensureYtm().state()], ['ytmusic:toggle', () => ensureYtm().toggle()], ['ytmusic:hide', () => ensureYtm().hide()],
+  ['ytmusic:back', () => ensureYtm().back()], ['ytmusic:home', () => ensureYtm().home()], ['ytmusic:reload', () => ensureYtm().reload()],
   ['managers:create', (_e, spec) => ensureManagers().createManager(spec && typeof spec === 'object' ? spec : {})],
   ['managers:saveGraph', (_e, id, graph) => ensureManagers().saveGraph(str(id, 60), graph)],
   ['managers:delete', (_e, id) => ensureManagers().deleteManager(str(id, 60))],
@@ -567,6 +575,10 @@ ipcMain.on('note:flushed', flushDone(noteOf)); ipcMain.on('chat:cancel', (_e, id
 ipcMain.on('chat:approve', (_e, key, ok) => { if (_chat) _chat.approve(String(key || ''), ok === true); });
 ipcMain.on('chat:answer', (_e, key, resp) => { if (_chat) _chat.answer(String(key || ''), resp); }); ipcMain.on('access:set', (_e, mode) => getChat().setAccess(mode));
 ipcMain.on('browser:bounds', (e, rect) => { if (updateSender(e)) ensureBrowser().setBounds(rect); });
+ipcMain.on('ytmusic:bounds', (e, rect) => { if (updateSender(e)) ensureYtm().setBounds(rect); });
+ipcMain.on('ytmusic:backdrop', (e, color) => { if (updateSender(e)) ensureYtm().setBackdrop(color); });
+ipcMain.on('ytmusic:adblock', (e) => { if (_ytm) _ytm.countFrom(e.sender); });
+ipcMain.on('ytmusic:level', (e, v) => { if (_ytm) _ytm.levelFrom(e.sender, v); });
 ipcMain.on('managers:active', (e, id) => { if (updateSender(e)) activeManagerUiId = str(id, 60).toLowerCase(); });
 ipcMain.on('skillwin:navigate', (e, p) => { const c = skillOf(e); if (!c || typeof p !== 'string') return; const w = skillWins.get(c.key); skillWins.delete(c.key); c.docPath = str(p, 300); const idx = c.docPath.lastIndexOf('/'); c.nodeId = idx >= 0 ? c.docPath.slice(idx + 1) : c.docPath; c.key = skillKey(c.managerId, c.nodeId); if (w) skillWins.set(c.key, w); });
 ipcMain.on('skillwin:flushed', flushDone(skillOf)); ipcMain.on('window:minimize', (e) => {

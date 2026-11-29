@@ -97,12 +97,15 @@
       gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFBO); gl.viewport(0, 0, width, height); gl.clearColor(0, 0, 0, 1); gl.clearDepth(1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS); gl.depthMask(true); gl.disable(gl.BLEND); gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); gl.useProgram(progOccluder);
       gl.uniformMatrix4fv(uOcc.projection, false, proj); gl.uniformMatrix4fv(uOcc.modelView, false, mv);
+      const [aL, aB, aS, aT] = p.audio || [0, 0, 0, 0];
       gl.uniform1f(uOcc.time, p.time); gl.uniform1f(uOcc.morphAmp, p.morph); gl.uniform3f(uOcc.pointerDir, px, py, pz); gl.uniform1f(uOcc.pointerStrength, p.strength);
+      if (uOcc.audio) gl.uniform4f(uOcc.audio, aL, aB, aS, aT);
       gl.bindVertexArray(occVAO); gl.drawElements(gl.TRIANGLES, geo.numIndices, gl.UNSIGNED_INT, 0); gl.disable(gl.CULL_FACE); gl.useProgram(progDots);
       gl.uniformMatrix4fv(uDot.projection, false, proj); gl.uniformMatrix4fv(uDot.modelView, false, mv); gl.uniformMatrix3fv(uDot.normalMatrix, false, nm);
       gl.uniform1f(uDot.time, p.time); gl.uniform1f(uDot.morphAmp, p.morph); gl.uniform1f(uDot.dotScale, p.dotScale); gl.uniform1f(uDot.viewportHeight, height);
       gl.uniform3f(uDot.pointerDir, px, py, pz); gl.uniform1f(uDot.pointerStrength, p.strength); gl.uniform1f(uDot.dotChroma, p.dotChroma || 0);
       gl.uniform3f(uDot.hoverDir, hx, hy, hz); gl.uniform1f(uDot.hoverStrength, p.hoverStrength || 0);
+      if (uDot.audio) gl.uniform4f(uDot.audio, aL, aB, aS, aT);
       gl.bindVertexArray(dotVAO); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(true); gl.uniform1i(uDot.pass, 0); gl.drawArrays(gl.POINTS, 0, geo.dotCount);
       gl.depthMask(false); gl.depthFunc(gl.LEQUAL); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.uniform1i(uDot.pass, 1); gl.drawArrays(gl.POINTS, 0, geo.dotCount);
       gl.depthMask(true); gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.bindVertexArray(quadVAO); gl.activeTexture(gl.TEXTURE0); gl.useProgram(progBright); gl.uniform1i(uBright.tex, 0);
@@ -152,7 +155,7 @@
         centerX = next.x; centerY = next.y; scale = next.scale;
         const res = W().call('ui.orb.frame', {
           state: st,
-          input: { now, x: next.x, y: next.y, scale: next.scale, dpr: next.dpr, light: Boolean(next.light), active: Boolean(next.active), incognito: Boolean(next.incognito), expansion: next.expansion, growth: next.growth, dotRadius: next.dotRadius, animate: !reduce.matches, hoverX: hoverPt ? hoverPt[0] : null, hoverY: hoverPt ? hoverPt[1] : null },
+          input: { now, x: next.x, y: next.y, scale: next.scale, dpr: next.dpr, light: Boolean(next.light), active: Boolean(next.active), incognito: Boolean(next.incognito), expansion: next.expansion, growth: next.growth, dotRadius: next.dotRadius, animate: !reduce.matches, hoverX: hoverPt ? hoverPt[0] : null, hoverY: hoverPt ? hoverPt[1] : null, audio: Array.isArray(next.audio) ? next.audio : null },
         }); st = res.state; fieldScale = res.fieldScale; if (res.placement) element.style.transform = res.placement;
         if (res.canvasTransform) { canvas.style.transform = res.canvasTransform; canvas.style.opacity = res.canvasOpacity; }
         if (!res.draw || (!backend && !ctx2d)) return; if (canvas.width !== res.draw.size || canvas.height !== res.draw.size) canvas.width = canvas.height = res.draw.size;

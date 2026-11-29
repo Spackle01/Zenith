@@ -198,6 +198,9 @@ pub struct OrbSimState {
     pub hover_pos: [f64; 2],
     #[serde(rename = "hoverStrength", default)]
     pub hover_strength: f64,
+    /// Music the orb moves to, as smoothed envelopes: loudness, bass, sparkle (mids and highs), beat; each 0..1.
+    #[serde(default)]
+    pub music: [f64; 4],
     pub was: Option<bool>,
     #[serde(rename = "wasIncognito")]
     pub was_incognito: Option<bool>,
@@ -234,6 +237,10 @@ pub struct OrbFrameIn {
     pub hover_x: Option<f64>,
     #[serde(rename = "hoverY", default)]
     pub hover_y: Option<f64>,
+    /// Latest music levels from the YouTube Music panel: loudness, bass, mids, highs, beat (0..1); absent when nothing plays.
+    /// Read leniently: anything that is not an array of numbers counts as silence, never as a bad frame.
+    #[serde(default)]
+    pub audio: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -262,6 +269,8 @@ pub struct OrbDrawParams {
     pub dot_chroma: f64,
     pub strength: f64,
     pub ink: f64,
+    /// `uAudio`: loudness, bass swell, spike height, beat.
+    pub audio: [f64; 4],
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -279,6 +288,34 @@ pub struct OrbFrameOut {
     pub draw: Option<OrbDrawParams>,
 }
 
+/// What the music envelopes head for: loudness, bass, sparkle (highs weigh a little more than mids), beat.
+fn music_goal(inp: &OrbFrameIn) -> [f64; 4] {
+    let Some(a) = inp.audio.as_ref().and_then(serde_json::Value::as_array) else {
+        return [0.0; 4];
+    };
+    let at = |i: usize| {
+        a.get(i)
+            .and_then(serde_json::Value::as_f64)
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0)
+    };
+    [at(0), at(1), at(2) * 0.45 + at(3) * 0.55, at(4)]
+}
+
+/// Envelopes jump up with the music and settle back slower, so the orb hits on the beat and does not flicker after it.
+fn follow_music(music: &mut [f64; 4], goal: [f64; 4], dt: f64) {
+    const RISE: [f64; 4] = [14.0, 18.0, 8.0, 12.0];
+    const FALL: [f64; 4] = [3.5, 4.0, 3.0, 3.0];
+    for i in 0..4 {
+        let rate = if goal[i] > music[i] { RISE[i] } else { FALL[i] };
+        music[i] += (goal[i] - music[i]) * (1.0 - (-dt * rate).exp());
+        if music[i] < 0.0005 {
+            music[i] = 0.0;
+        }
+    }
+}
+
 fn advance_state(
     st: &mut OrbSimState,
     dt: f64,
@@ -289,12 +326,15 @@ fn advance_state(
     if !inp.animate {
         st.energy = 0.0;
         st.hover_strength = 0.0;
+        st.music = [0.0; 4];
         st.dot_chroma = target_dot_chroma;
         return;
     }
     let target_energy = if inp.active { 1.0 } else { 0.0 };
     st.energy += (target_energy - st.energy) * (1.0 - (-dt * 2.8).exp());
-    let speed = BASE_SPEED * (1.0 + 0.3 * st.energy);
+    follow_music(&mut st.music, music_goal(inp), dt);
+    // louder music: the surface flows faster
+    let speed = BASE_SPEED * (1.0 + 0.3 * st.energy + 1.6 * st.music[0]);
     st.time += dt * speed;
     st.rot_y += dt * 0.024 * speed;
     st.rot_x += (st.time * 0.12).sin() * dt * 0.007 * speed;
@@ -382,11 +422,12 @@ fn build_draw_params(st: &OrbSimState, size: usize, inp: &OrbFrameIn) -> OrbDraw
         nm[3] * hvx + nm[4] * hvy + nm[5] * hvz,
         nm[6] * hvx + nm[7] * hvy + nm[8] * hvz,
     ];
-    let morph = BASE_MORPH * (1.0 + 0.08 * st.energy);
+    let [loud, bass, sparkle, beat] = st.music;
+    let morph = BASE_MORPH * (1.0 + 0.08 * st.energy + 0.35 * bass);
     let glow = if inp.light {
         0.3
     } else {
-        BASE_GLOW + 0.3 * st.energy + 0.2 * st.pulse.min(1.5)
+        BASE_GLOW + 0.3 * st.energy + 0.2 * st.pulse.min(1.5) + 0.25 * loud + 0.2 * beat
     };
     let chroma = if inp.light { 0.0 } else { BASE_CHROMA };
     OrbDrawParams {
@@ -407,6 +448,7 @@ fn build_draw_params(st: &OrbSimState, size: usize, inp: &OrbFrameIn) -> OrbDraw
         dot_chroma: st.dot_chroma,
         strength: st.pulse.min(2.6),
         ink: if inp.light { 1.0 } else { 0.0 },
+        audio: [loud, bass, sparkle, beat],
     }
 }
 
@@ -454,7 +496,9 @@ pub fn step_frame(mut st: OrbSimState, inp: &OrbFrameIn) -> OrbFrameOut {
             let r_px = (ORB_R * inp.scale * field_scale).max(1.0);
             ((hx - inp.x) / r_px).hypot((hy - inp.y) / r_px) < 1.45
         });
-    let min_ms = if hover_active {
+    let music_on = inp.animate
+        && (st.music.iter().any(|m| *m > 0.0) || music_goal(inp).iter().any(|m| *m > 0.0));
+    let min_ms = if hover_active || music_on {
         14.0
     } else if inp.active || (target_dot_chroma - st.dot_chroma).abs() > 0.01 {
         33.0
@@ -621,6 +665,7 @@ const NOISE_AND_DEFORM_GLSL: &str = r"
       float morphAmp,
       vec3 pointerDir,
       float pointerStrength,
+      vec4 audio,
       out vec3 outPos,
       out float outDisp
     ) {
@@ -638,6 +683,14 @@ const NOISE_AND_DEFORM_GLSL: &str = r"
       float ptrDot = max(0.0, dot(unitDir, pointerDir));
       float ptrRipple = pow(ptrDot, 4.0) * 0.045 * pointerStrength;
       disp += ptrRipple;
+      // music (uAudio: loudness, bass, sparkle, beat): bass swells the whole sphere, highs and beats raise a few broad lobes.
+      // One broad, smooth wave over the whole surface (no threshold, so no flat base and no crease where a lobe starts); an
+      // S-curve keeps both crests and valleys round, and the offset leans it outward while the orb keeps its overall size.
+      if (audio.y + audio.z + audio.w > 0.001) {
+        float lobeN = snoise(unitDir * 0.95 + warp * 0.1 + vec3(t * 0.30, -t * 0.26, t * 0.28));
+        float lobe = smoothstep(0.0, 1.0, lobeN * 0.5 + 0.5);
+        disp += audio.y * 0.05 + (lobe - 0.42) * (audio.z * 0.55 + audio.w * 0.45);
+      }
       float radius = breath + disp;
       vec3 tangentFlow = (warp - dot(warp, unitDir) * unitDir) * (0.088 * morphAmp);
       outPos = unitDir * radius + tangentFlow;
@@ -808,17 +861,18 @@ const OCCLUDER_VS_TEMPLATE: &str = r"#version 300 es
     uniform float uMorphAmp;
     uniform vec3 uPointerDir;
     uniform float uPointerStrength;
+    uniform vec4 uAudio;
     __NOISE__
     void main() {
       vec3 pos; float disp;
-      deformOrb(aUnitPos, uTime, uMorphAmp, uPointerDir, uPointerStrength, pos, disp);
+      deformOrb(aUnitPos, uTime, uMorphAmp, uPointerDir, uPointerStrength, uAudio, pos, disp);
       vec3 up = abs(aUnitPos.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
       vec3 T = normalize(cross(up, aUnitPos));
       vec3 B = cross(aUnitPos, T);
       float eps = 0.022;
       vec3 posT, posB; float dT, dB;
-      deformOrb(normalize(aUnitPos + T * eps), uTime, uMorphAmp, uPointerDir, uPointerStrength, posT, dT);
-      deformOrb(normalize(aUnitPos + B * eps), uTime, uMorphAmp, uPointerDir, uPointerStrength, posB, dB);
+      deformOrb(normalize(aUnitPos + T * eps), uTime, uMorphAmp, uPointerDir, uPointerStrength, uAudio, posT, dT);
+      deformOrb(normalize(aUnitPos + B * eps), uTime, uMorphAmp, uPointerDir, uPointerStrength, uAudio, posB, dB);
       vec3 normal = normalize(cross(posT - pos, posB - pos));
       if (dot(normal, aUnitPos) < 0.0) normal = -normal;
       vec3 insetPos = pos - normal * 0.020;
@@ -837,6 +891,7 @@ const DOT_VS_TEMPLATE: &str = r"#version 300 es
     uniform float uViewportHeight;
     uniform vec3 uPointerDir;
     uniform float uPointerStrength;
+    uniform vec4 uAudio;
     uniform float uDotChroma;
     uniform vec3 uHoverDir;
     uniform float uHoverStrength;
@@ -846,14 +901,14 @@ const DOT_VS_TEMPLATE: &str = r"#version 300 es
     __NOISE__
     void main() {
       vec3 pos; float disp;
-      deformOrb(aUnitPos, uTime, uMorphAmp, uPointerDir, uPointerStrength, pos, disp);
+      deformOrb(aUnitPos, uTime, uMorphAmp, uPointerDir, uPointerStrength, uAudio, pos, disp);
       vec3 up = abs(aUnitPos.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
       vec3 T = normalize(cross(up, aUnitPos));
       vec3 B = cross(aUnitPos, T);
       float eps = 0.02;
       vec3 posT, posB; float dT, dB;
-      deformOrb(normalize(aUnitPos + T * eps), uTime, uMorphAmp, uPointerDir, uPointerStrength, posT, dT);
-      deformOrb(normalize(aUnitPos + B * eps), uTime, uMorphAmp, uPointerDir, uPointerStrength, posB, dB);
+      deformOrb(normalize(aUnitPos + T * eps), uTime, uMorphAmp, uPointerDir, uPointerStrength, uAudio, posT, dT);
+      deformOrb(normalize(aUnitPos + B * eps), uTime, uMorphAmp, uPointerDir, uPointerStrength, uAudio, posB, dB);
       vec3 dP_T = posT - pos; vec3 dP_B = posB - pos;
       vec3 crossTB = cross(dP_T, dP_B);
       float areaStretch = length(crossTB) / (eps * eps);
@@ -940,8 +995,8 @@ pub fn gl_plan() -> serde_json::Value {
             [2, 2, 2.25],
         ],
         "uniforms": {
-            "occ": ["projection", "modelView", "time", "morphAmp", "pointerDir", "pointerStrength"],
-            "dot": ["projection", "modelView", "normalMatrix", "time", "morphAmp", "dotScale", "viewportHeight", "pointerDir", "pointerStrength", "dotChroma", "hoverDir", "hoverStrength", "pass"],
+            "occ": ["projection", "modelView", "time", "morphAmp", "pointerDir", "pointerStrength", "audio"],
+            "dot": ["projection", "modelView", "normalMatrix", "time", "morphAmp", "dotScale", "viewportHeight", "pointerDir", "pointerStrength", "dotChroma", "hoverDir", "hoverStrength", "pass", "audio"],
             "bright": ["tex"],
             "blur": ["tex", "dir"],
             "comp": ["scene", "bloomTight", "bloomMid", "bloomWide", "glowStrength", "chromaStrength", "ink"],
