@@ -106,8 +106,11 @@
       parts = new Map();
       for (const p of [...(snap.agents || []), ...(snap.core || [])]) parts.set(p.id, p);
       const running = snap.run && snap.run.status === 'running';
+      // The test order only plays in a demo replay; in a rules replay the rules engine and risk gate send orders.
+      const demo = snap.run && snap.run.mode === 'demo';
       parts.set('test', { ...TEST, running });
       for (const [id, n] of nodes) {
+        if (id === 'test') n.g.style.display = demo ? '' : 'none';
         const p = parts.get(id);
         const st = nodeState(p);
         const hot = n.g.classList.contains('is-hot');
@@ -117,6 +120,7 @@
         n.tip.textContent = p ? `${p.name}: ${p.does || ''}` : id;
       }
       for (const e of edges.values()) {
+        if (e.from === 'test') e.path.style.display = demo ? '' : 'none';
         const a = parts.get(e.from), b = parts.get(e.to);
         const idle = [a, b].some((p) => !p || p.built === false || (p.kind === 'agent' && !p.on));
         e.path.setAttribute('class', `trg-edge${idle ? ' is-idle' : ''}`);

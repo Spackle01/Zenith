@@ -10,14 +10,18 @@ use chrono::{Datelike, NaiveDate, Weekday};
 use serde_json::{Value, json};
 
 use crate::audit::verify_file;
-use crate::bars::Timeframe;
+use crate::bars::{Bar, Timeframe, build_bars};
 use crate::calendar::{HolidayCalendar, SessionRules, berlin_string, cme_session_bounds, ny_berlin_gap_minutes};
 use crate::data;
+use crate::features::{levels, zones};
 use crate::instruments::{Instrument, InstrumentFile};
 use crate::manager::ManagerConfig;
-use crate::replay::{Replay, ReplayInput, ReplayOptions, ScheduledAction};
+use crate::profile::DailyProfiles;
+use crate::replay::{Replay, ReplayInput, ReplayOptions, RulesSetup, ScheduledAction};
+use crate::risk::Mode;
+use crate::rulebook::Rulebook;
 use crate::synthetic::{self, SyntheticSpec};
-use crate::types::{NS_PER_SEC, Ns, Side};
+use crate::types::{NS_PER_SEC, Ns, Side, Ticks, Trade};
 
 /// Open replay sessions, keyed by id.
 #[derive(Debug, Default)]
@@ -209,12 +213,89 @@ pub fn dispatch(state: &mut TraderState, op: &str, p: &Value) -> R {
             }));
             Ok(json!({ "tf": tf, "from": from, "bars": to_value(&all[from..].to_vec())?, "total": all.len(), "profile": profile }))
         }
+        "trader.replay.rules" => {
+            // Opens a rules-mode replay and runs it to the end (the phase 2 counterpart of the demo).
+            let mut q = p.clone();
+            q["strategy"] = json!("rules");
+            let opened = open_replay(state, &q)?;
+            let id = opened["id"].as_u64().unwrap_or(0);
+            let r = state.sessions.get_mut(&id).ok_or("rules session vanished")?;
+            r.run_to_end();
+            let summary = to_value(&r.summary())?;
+            let features = features(r)?;
+            if p.get("keep").and_then(Value::as_bool) != Some(true) {
+                state.sessions.remove(&id);
+            }
+            Ok(json!({ "id": id, "summary": summary, "plan": opened["plan"], "features": features }))
+        }
+        "trader.replay.features" => features(session(state, p)?),
         "trader.replay.close" => {
             let id = opt_u64(p, "id").ok_or("missing `id`")?;
             Ok(json!({ "closed": state.sessions.remove(&id).is_some() }))
         }
         _ => Err(format!("Unknown trader operation: {op}")),
     }
+}
+
+/// Zones, levels, FVGs, setups and gate verdicts of a rules-mode replay, plus the round levels
+/// around the last price.
+fn features(r: &Replay) -> R {
+    let view = r.rules_view().ok_or("this replay has no rules engine (open it with `strategy: \"rules\"`)")?;
+    let mut v = to_value(&view)?;
+    let inst = r.instrument();
+    let round = match (r.last_price(), levels::round_steps(inst)) {
+        (Some(px), Some((_, major))) => levels::round_levels(inst, px, major),
+        _ => Vec::new(),
+    };
+    v["round"] = to_value(&round)?;
+    v["lastPrice"] = json!(r.last_price());
+    v["clock"] = json!(r.clock());
+    Ok(v)
+}
+
+/// Synthetic prior days for the rules mode: their volume profiles (the zones' market memory), the
+/// last one's trades (warm-up bars) and the price the next day starts from.
+struct History {
+    profiles: DailyProfiles,
+    prior_day: Vec<Trade>,
+    last_price: Ticks,
+}
+
+fn synthetic_history(date: NaiveDate, seed: u64, start_price: Ticks, rate: f64, days: usize) -> History {
+    let holidays = HolidayCalendar::default();
+    let mut dates = Vec::new();
+    let mut d = date;
+    while dates.len() < days {
+        let Some(prev) = d.pred_opt() else { break };
+        d = prev;
+        if !matches!(d.weekday(), Weekday::Sat | Weekday::Sun) && !holidays.closed.contains(&d) {
+            dates.push(d);
+        }
+    }
+    dates.reverse();
+    let mut profiles = DailyProfiles::default();
+    let mut price = start_price;
+    let mut prior_day = Vec::new();
+    for (i, d) in dates.iter().enumerate() {
+        let spec = SyntheticSpec { trade_date: *d, seed: seed.wrapping_mul(1_000).wrapping_add(i as u64 + 1), start_price: price, rth_rate: rate, from: None, to: None };
+        let trades = synthetic::day(&spec, &holidays);
+        for t in &trades {
+            profiles.add(t);
+        }
+        if let Some(last) = trades.last() {
+            price = last.price;
+        }
+        prior_day = trades;
+    }
+    History { profiles, prior_day, last_price: price }
+}
+
+/// Closed 5m, 15m and 1h bars of `trades`, merged in close order (5m before 15m before 1h at the same
+/// close, as the replay's bar set closes them).
+fn warm_up_bars(trades: &[Trade]) -> Vec<Bar> {
+    let mut bars: Vec<Bar> = [Timeframe::M5, Timeframe::M15, Timeframe::H1].into_iter().flat_map(|tf| build_bars(trades, tf)).collect();
+    bars.sort_by_key(|b| (b.end, b.tf.nanos()));
+    bars
 }
 
 fn session<'a>(state: &'a mut TraderState, p: &Value) -> Result<&'a mut Replay, String> {
@@ -234,7 +315,13 @@ fn open_replay(state: &mut TraderState, p: &Value) -> R {
         _ => ReplayOptions::default(),
     };
     let demo = p.get("demo").and_then(Value::as_bool).unwrap_or(false);
+    let rules_mode = opt_s(p, "strategy") == Some("rules");
     let rules = rules(p)?;
+    let rulebook = match p.get("rulebook") {
+        Some(v) if !v.is_null() => serde_json::from_value(v.clone()).map_err(|e| format!("rulebook: {e}"))?,
+        _ => Rulebook::builtin(),
+    };
+    let mut setup: Option<RulesSetup> = None;
     let (input, inst, date) = match kind {
         "dbn" => {
             let path = s(&source, "path")?;
@@ -273,12 +360,34 @@ fn open_replay(state: &mut TraderState, p: &Value) -> R {
                 _ => 24_000,
             });
             let ny = rules.windows_on(date).into_iter().find(|w| w.name == "newyork");
-            let (from, to) = match (&ny, demo) {
+            let (from, to) = match (&ny, demo || rules_mode) {
                 (Some(w), true) => (Some(w.prep_ns.saturating_sub(3600 * NS_PER_SEC)), Some(w.hard_close_ns.unwrap_or(w.close_ns) + 1800 * NS_PER_SEC)),
                 _ => (opt_u64(&source, "from"), opt_u64(&source, "to")),
             };
-            let spec = SyntheticSpec { trade_date: date, seed, start_price, rth_rate: source.get("rate").and_then(Value::as_f64).unwrap_or(2.0), from, to };
-            let trades = synthetic::day(&spec, &HolidayCalendar::default());
+            let rate = source.get("rate").and_then(Value::as_f64).unwrap_or(2.0);
+            let trades = if rules_mode {
+                // The day is generated whole and cut at `from`: the earlier part (and the prior day)
+                // warms up the indicators, the prior days give the zones.
+                let days = usize::try_from(opt_u64(&source, "historyDays").unwrap_or(20)).unwrap_or(20).clamp(1, 120);
+                let hist = synthetic_history(date, seed, start_price, rate, days);
+                let spec = SyntheticSpec { trade_date: date, seed, start_price: hist.last_price, rth_rate: rate, from: None, to };
+                let mut all = synthetic::day(&spec, &HolidayCalendar::default());
+                let cut = from.map_or(0, |f| all.partition_point(|t| t.ts < f));
+                let today = all.split_off(cut);
+                let mut before = hist.prior_day;
+                before.extend(all);
+                let found = zones::detect(hist.profiles.days(), &rulebook.zones);
+                let prior = hist.profiles.days().last().map(levels::prior_day).unwrap_or_default();
+                let mode = match opt_s(p, "mode") {
+                    Some(m) => serde_json::from_value(json!(m)).map_err(|e| format!("mode: {e}"))?,
+                    None => Mode::AutoPaper,
+                };
+                setup = Some(RulesSetup { rulebook: rulebook.clone(), zones: found, mode, levels: prior, warm_up: warm_up_bars(&before) });
+                today
+            } else {
+                let spec = SyntheticSpec { trade_date: date, seed, start_price, rth_rate: rate, from, to };
+                synthetic::day(&spec, &HolidayCalendar::default())
+            };
             let none = BTreeSet::default();
             let contract = inst.front_by_calendar(date, &none).map_or_else(|| inst.root.clone(), |c| c.symbol());
             let input = ReplayInput { label: format!("synthetic {contract} {date} seed {seed}"), contract, source: format!("synthetic:{seed}"), synthetic: true, trades, quotes: Vec::new() };
@@ -312,6 +421,23 @@ fn open_replay(state: &mut TraderState, p: &Value) -> R {
             "side": side, "stopTicks": stop_ticks, "targetTicks": target_ticks,
             "note": "Hand-written test order, not a strategy signal.",
         });
+    }
+    if rules_mode {
+        let rs = setup.take().ok_or("the rules mode needs a synthetic source for now (DBN history comes with phase 0 data)")?;
+        let d = date.ok_or("no date for the rules mode")?;
+        let ny = rules.windows_on(d).into_iter().find(|w| w.name == "newyork").ok_or("no New York window on that day (weekend?)")?;
+        let tm = &rs.rulebook.trade_management;
+        let time_exit = ny.close_ns.saturating_sub(u64::from(tm.time_exit_minutes_before_window_end) * 60 * NS_PER_SEC);
+        opts.strategy = "rules".into();
+        opts.manager = Some(ManagerConfig { breakeven_at: tm.breakeven_at, lock_at: tm.lock_at, lock_keep: tm.lock_keep, fee_ticks: inst.round_trip_fee_ticks(), time_exit_at: Some(time_exit) });
+        plan = json!({
+            "window": ny,
+            "timeExitAt": time_exit, "timeExitAtBerlin": berlin_string(time_exit),
+            "rulebook": rs.rulebook.stamp(), "proposed": rs.rulebook.proposed(), "mode": rs.mode,
+            "zones": rs.zones.len(), "warmUpBars": rs.warm_up.len(),
+            "note": "Rules only: the setup state machine and the risk gate, no agents yet. Synthetic data.",
+        });
+        opts.rules = Some(rs);
     }
     if opts.manager.is_none() {
         opts.manager = Some(ManagerConfig { fee_ticks: inst.round_trip_fee_ticks(), ..ManagerConfig::default() });
@@ -377,5 +503,37 @@ mod tests {
         let status = dispatch(&mut st, "trader.status", &json!({})).unwrap();
         assert_eq!(status["brokers"][0]["state"], json!("ready"));
         assert!(dispatch(&mut st, "trader.nope", &json!({})).is_err());
+    }
+
+    #[test]
+    fn rules_mode_finds_a_setup_and_trades_it() {
+        let mut st = TraderState::default();
+        // Seed 67: the one PASS among the first 120 synthetic seeds (most setups are skipped for R:R).
+        let q = json!({ "source": { "kind": "synthetic", "date": "2026-12-01", "seed": 67 } });
+        let out = dispatch(&mut st, "trader.replay.rules", &q).unwrap();
+        let (s, f) = (&out["summary"], &out["features"]);
+        assert_eq!((s["setups"].as_u64(), s["gate_pass"].as_u64(), s["fills"].as_u64(), s["position"].as_i64()), (Some(1), Some(1), Some(2), Some(0)), "{s}");
+        let v = &f["verdicts"][0];
+        assert_eq!((v["verdict"].as_str(), v["ticket"]["qty"].as_u64(), v["ticket"]["stop_ticks"].as_i64()), (Some("PASS"), Some(4), Some(35)), "{v}");
+        assert!(f["candidates"][0]["target_kind"].as_str().unwrap().starts_with("zone"), "{}", f["candidates"][0]);
+        assert!(f["zones"].as_array().unwrap().len() > 10);
+        assert!(!f["fvgs"].as_array().unwrap().is_empty());
+        assert_eq!(f["levels"].as_array().unwrap().len(), 3, "prior day POC, high, low");
+        assert!(!f["round"].as_array().unwrap().is_empty());
+        assert!(out["plan"]["rulebook"].as_str().unwrap().starts_with("derneff-v1.0#"));
+        assert!(out["plan"]["timeExitAtBerlin"].as_str().unwrap().contains("17:10"));
+        let again = dispatch(&mut st, "trader.replay.rules", &q).unwrap();
+        assert_eq!(again["summary"]["audit_last_hash"], s["audit_last_hash"], "same seed, same run");
+        assert!(st.sessions.is_empty());
+        let observe = dispatch(&mut st, "trader.replay.rules", &json!({ "source": q["source"], "mode": "observe" })).unwrap();
+        assert_eq!((observe["summary"]["gate_block"].as_u64(), observe["summary"]["fills"].as_u64()), (Some(1), Some(0)), "observe never orders");
+        assert_eq!(observe["features"]["verdicts"][0]["reasons"][0]["code"], json!("MODE_OBSERVE"));
+    }
+
+    #[test]
+    fn rules_mode_needs_a_synthetic_source_for_now() {
+        let mut st = TraderState::default();
+        assert!(dispatch(&mut st, "trader.replay.rules", &json!({ "source": { "kind": "dbn", "path": "nope.dbn" } })).is_err());
+        assert!(dispatch(&mut st, "trader.replay.rules", &json!({ "source": { "kind": "synthetic", "date": "2026-11-29" } })).is_err(), "Sunday: no window");
     }
 }

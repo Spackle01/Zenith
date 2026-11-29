@@ -3,8 +3,8 @@
   // Trader Studio panes.
   //   left:   P&L in green/red, which agents are on (the admin agent switches them), the core parts, today's windows
   //   middle: top = the desk graph (agents and engine parts with the messages between them),
-  //           bottom = the instrument the desk is trading (name, price, day change, position), its chart,
-  //           and one list with tabs for trades, orders and events
+  //           bottom = the instrument the desk is trading (name, price, day change, position), its chart with the
+  //           rules engine's zones, FVGs and levels, and one list with tabs for trades, setups, orders and events
   //   right:  the normal chat column; there the admin agent (studios/trader/harness.cjs) runs the desk
   // All state lives in the main process (studios/trader/desk.cjs); this file only shows it and sends requests.
   const q = (id) => document.getElementById(id);
@@ -203,6 +203,10 @@
       .tr-col { text-align: right; }
       .tr-col .tr-num { font-size: 14px; color: var(--ink); }
       .tr-col .tr-sub { font-size: 12.5px; color: var(--fg-3); margin-top: 3px; white-space: nowrap; }
+      .tr-verdict { font-size: 12px; font-weight: 600; letter-spacing: .03em; }
+      .tr-verdict.is-pass { color: var(--cmd); } .tr-verdict.is-block { color: var(--tr-down); } .tr-verdict.is-skip { color: var(--fg-3); font-weight: 500; }
+      .tr-ico.is-setup { background: var(--surface); color: var(--fg-3); }
+      .tr-col .tr-sub.is-reason { max-width: 260px; overflow: hidden; text-overflow: ellipsis; margin-left: auto; }
       .tr-ev { display: grid; grid-template-columns: 66px 1fr; gap: 10px; padding: 5px 8px; font-size: 12.5px; border-radius: 8px; }
       .tr-ev:hover { background: var(--bg-hover); }
       .tr-ev time { color: var(--fg-3); font-family: var(--f-mono); font-size: 11px; padding-top: 1px; }
@@ -272,12 +276,21 @@
       return r;
     }));
     const core = snap?.core || [];
-    ui.coreList.replaceChildren(...core.map((c) => {
+    const rows = core.map((c) => {
       const st = !c.built ? 'not built' : c.running ? 'running' : 'ready';
       const r = row(!c.built ? 'is-unbuilt' : c.running ? 'is-running' : 'is-ready', c.name, st);
       r.title = c.does || '';
       return r;
-    }));
+    });
+    // the rulebook the rules engine and the gate run on, and how many of its values wait for the strategist
+    const f = snap?.run?.features;
+    if (f && f.rulebook) {
+      const n = (f.proposed || []).length;
+      const r = row('is-ready', `Rulebook ${String(f.rulebook).split('#')[0]}`, n ? `${n} proposed` : 'confirmed');
+      r.title = `${f.rulebook}${n ? `\nWaiting for the strategist: ${f.proposed.join(', ')}` : ''}`;
+      rows.push(r);
+    }
+    ui.coreList.replaceChildren(...rows);
   }
 
   function openPnl() {
@@ -379,15 +392,18 @@
     ui.instName = el('span', 'tr-inst-name', '');
     ui.instTag = el('span', 'tr-tag', '');
     const ctrl = el('div', 'tr-ctrl');
+    ui.mode = el('select', 'tr-select'); ui.mode.title = 'What sends the orders'; ui.mode.setAttribute('aria-label', 'Replay mode');
+    for (const [v, t] of [['rules', 'Rules'], ['demo', 'Test order']]) { const o = el('option', null, t); o.value = v; ui.mode.appendChild(o); }
+    ui.mode.value = load('mode', 'rules') === 'demo' ? 'demo' : 'rules';
     ui.date = el('input', 'tr-input is-date'); ui.date.value = load('date', '2026-12-01'); ui.date.title = 'Replay day'; ui.date.setAttribute('aria-label', 'Replay day');
-    ui.seed = el('input', 'tr-input'); ui.seed.type = 'number'; ui.seed.min = '1'; ui.seed.value = load('seed', '42'); ui.seed.title = 'Seed'; ui.seed.setAttribute('aria-label', 'Seed');
+    ui.seed = el('input', 'tr-input'); ui.seed.type = 'number'; ui.seed.min = '1'; ui.seed.value = load('seed', '67'); ui.seed.title = 'Seed'; ui.seed.setAttribute('aria-label', 'Seed');
     ui.speed = el('select', 'tr-select'); ui.speed.title = 'Speed'; ui.speed.setAttribute('aria-label', 'Speed');
     for (const sp of [1, 10, 60, 300, 1200]) { const o = el('option', null, `${sp}×`); o.value = String(sp); ui.speed.appendChild(o); }
     ui.speed.value = '60';
     ui.start = el('button', 'tr-go', '▶  Replay'); ui.start.type = 'button'; ui.start.title = 'Start a replay of this day';
     ui.pause = el('button', 'tr-ib', '❚❚'); ui.pause.type = 'button'; ui.pause.title = 'Pause';
     ui.stop = el('button', 'tr-ib', '■'); ui.stop.type = 'button'; ui.stop.title = 'Stop';
-    ctrl.append(ui.date, ui.seed, ui.speed, ui.start, ui.pause, ui.stop);
+    ctrl.append(ui.mode, ui.date, ui.seed, ui.speed, ui.start, ui.pause, ui.stop);
     inst.append(ui.mark, ui.instName, ui.instTag, el('span', 'tr-spacer'), ctrl);
 
     const quoteRow = el('div', 'tr-quote-row');
@@ -410,8 +426,8 @@
     const tabs = el('div', 'tr-tabs');
     ui.tabBtns = {};
     ui.lists = el('div', 'tr-lists');
-    ui.tradesList = el('div'); ui.orders = el('div'); ui.events = el('div');
-    for (const [id, label, box] of [['trades', 'Trades', ui.tradesList], ['orders', 'Orders', ui.orders], ['events', 'Events', ui.events]]) {
+    ui.tradesList = el('div'); ui.setups = el('div'); ui.orders = el('div'); ui.events = el('div');
+    for (const [id, label, box] of [['trades', 'Trades', ui.tradesList], ['setups', 'Setups', ui.setups], ['orders', 'Orders', ui.orders], ['events', 'Events', ui.events]]) {
       const b = el('button', id === tab ? 'is-on' : '', label);
       b.type = 'button';
       b.appendChild(el('span', null, ''));
@@ -439,9 +455,9 @@
     chart = window.ZTraderChart ? window.ZTraderChart.create(chartBox, { onQuote: renderQuote }) : null;
 
     ui.start.addEventListener('click', async () => {
-      save('date', ui.date.value.trim()); save('seed', ui.seed.value);
+      save('date', ui.date.value.trim()); save('seed', ui.seed.value); save('mode', ui.mode.value);
       ui.start.disabled = true;
-      const r = await desk('start', { date: ui.date.value.trim(), seed: Number(ui.seed.value) || 42, speed: Number(ui.speed.value) || 60 });
+      const r = await desk('start', { mode: ui.mode.value, date: ui.date.value.trim(), seed: Number(ui.seed.value) || 67, speed: Number(ui.speed.value) || 60 });
       ui.start.disabled = false;
       showError(r.ok ? '' : r.error);
     });
@@ -462,6 +478,7 @@
     tab = id; save('tab', id);
     for (const [k, b] of Object.entries(ui.tabBtns)) b.classList.toggle('is-on', k === id);
     ui.tradesList.hidden = id !== 'trades';
+    ui.setups.hidden = id !== 'setups';
     ui.orders.hidden = id !== 'orders';
     ui.events.hidden = id !== 'events';
   }
@@ -538,6 +555,7 @@
     ui.speed.value = String(run.speed || 60);
     if (run.date && document.activeElement !== ui.date) ui.date.value = run.date;
     if (run.seed && document.activeElement !== ui.seed) ui.seed.value = String(run.seed);
+    if (run.mode && document.activeElement !== ui.mode) ui.mode.value = run.mode;
     if (st === 'error') showError(run.error);
   }
 
@@ -573,6 +591,35 @@
         money(px(t.exit)), sub(pct((move / t.entry) * 100), toneOf(move)),
         money(usd(t.cents), toneOf(t.cents)), sub(`${hm(t.opened)} → ${hm(t.ts)}`));
       r.title = `${px(t.entry)} → ${px(t.exit)}, ${t.ticks > 0 ? '+' : ''}${t.ticks} ticks, before fees`;
+      return r;
+    }));
+  }
+
+  // The rules engine's setups, newest first, each with what became of it: skipped by the rules, or the gate's verdict.
+  function renderSetups() {
+    const run = snap?.run || {};
+    const f = run.features;
+    const list = ((f && f.candidates) || []).slice().reverse();
+    tabCount('setups', list.length);
+    if (!list.length) {
+      const text = run.mode === 'demo' && run.id ? 'This replay runs the test order; setups come from a rules replay.'
+        : run.id ? 'No setup yet. The rules engine checks every 5-minute close.' : 'Setups show here once a rules replay runs.';
+      ui.setups.replaceChildren(el('div', 'tr-empty', text));
+      return;
+    }
+    const verdicts = new Map((f.verdicts || []).map((v) => [v.candidate_id, v]));
+    ui.setups.replaceChildren(...list.map((c) => {
+      const long = c.side === 'buy';
+      const v = verdicts.get(c.id);
+      const pass = v && v.verdict === 'PASS';
+      const label = c.skip ? 'skipped' : v ? v.verdict : 'not ranked';
+      const why = c.skip ? c.skip : pass ? `${v.ticket.qty} lots · $${(v.ticket.money_at_risk_cents / 100).toFixed(2)} at risk` : v ? (v.reasons || []).map((r) => r.code).join(', ') : 'another setup this bar ranked higher';
+      const r = item(c.skip ? 'is-setup' : long ? 'is-long' : 'is-short', long ? '↑' : '↓', `${long ? 'Long' : 'Short'} at ${c.zone_id}`, `S${c.id} · ${hm(c.ts)}`,
+        money(px(c.entry_ref)), sub(`R:R ${Number(c.rr).toFixed(2)}`),
+        el('span', `tr-verdict ${pass ? 'is-pass' : c.skip ? 'is-skip' : 'is-block'}`, label), sub(why, 'is-reason'));
+      const reasons = v ? (v.reasons || []).map((x) => `${x.code}: ${x.detail}`) : [];
+      r.title = [`Zone ${c.zone_id} ${px(c.zone_low)}–${px(c.zone_high)}`, `Entry ${px(c.entry_ref)} · stop ${px(c.stop)} (${c.tick_range} ticks) · target ${px(c.target)} (${c.target_kind})`,
+        ...(c.cautions || []), ...(c.htf_agrees ? ['1h trend agrees'] : []), ...reasons, c.rulebook].filter(Boolean).join('\n');
       return r;
     }));
   }
@@ -619,6 +666,7 @@
     chart.setWindow(w ? { open: w.open_ns, close: w.close_ns } : null);
     chart.setFills(run.fills || []);
     chart.setOrders(workingLines(run.orders));
+    chart.setFeatures(run.features || null);
     if (!run.id) { chart.setBars([]); chart.setEmpty('Start a replay to see the chart.'); return; }
     const r = await desk('bars', tf);
     if (r.ok) {
@@ -641,6 +689,7 @@
     renderPnl();
     renderRunBar();
     renderTrades();
+    renderSetups();
     renderOrders();
     if (graph) graph.setState(snap);
     if (reset || !ui.events.childElementCount) renderEvents(snap.events || [], false);
@@ -658,6 +707,13 @@
     const fills = (t.events || []).filter((e) => e.fill).map((e) => e.fill);
     if (fills.length) { snap.run.fills = [...(snap.run.fills || []), ...fills]; if (chart) chart.setFills(snap.run.fills); }
     if (chart) chart.setOrders(workingLines(t.orders));
+    if (t.features) {
+      const had = Boolean(snap.run.features);
+      snap.run.features = t.features;
+      if (chart) chart.setFeatures(t.features);
+      renderSetups();
+      if (!had) renderAgents();
+    }
     renderEvents(t.events || [], true);
     renderOrders();
     if ((snap.run.trades || []).length !== closed) renderTrades();

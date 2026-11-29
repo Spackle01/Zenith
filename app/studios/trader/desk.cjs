@@ -1,8 +1,9 @@
 'use strict';
 // Trader desk: which agents are switched on, and the replay that plays through the engine step by step.
 // The Trader panes (IPC `trader:desk`) and the admin agent's tools (harness.cjs) both act through this module,
-// so what the screen shows and what the admin reports never disagree. Paper only: nothing here places orders
-// except the replay's own scripted test order inside the Rust engine.
+// so what the screen shows and what the admin reports never disagree. Paper only, and nothing here places orders:
+// inside the Rust engine they come from the rules engine after the risk gate (rules mode, the default) or from the
+// scripted test order (demo mode).
 const fs = require('node:fs');
 const path = require('node:path');
 const rust = require('../../rust-bridge.cjs');
@@ -22,14 +23,17 @@ const AGENTS = [
 const CORE = [
   { id: 'data', name: 'Market data', built: true, does: 'Trades in time order (replay files now, live feed later).' },
   { id: 'bars', name: 'Bars & profile', built: true, does: '1m / 5m / 15m / 1h bars, footprint, daily volume profile.' },
-  { id: 'rules', name: 'Rules engine', built: false, does: 'Finds setups on each 5-minute close (phase 2).' },
-  { id: 'risk', name: 'Risk gate', built: false, does: 'Sizes every order and passes or blocks it (phase 2–3).' },
+  { id: 'rules', name: 'Rules engine', built: true, does: 'Zones, FVGs and levels; on each 5-minute close: candle 1 in a zone, a strong candle 2, stop, target, R:R.' },
+  { id: 'risk', name: 'Risk gate', built: true, does: 'Rebuilds and sizes the ticket in code, checks every limit, PASS or BLOCK with the reasons.' },
   { id: 'oms', name: 'Order manager', built: true, does: 'Brackets, 2 s protection check, order state machine.' },
   { id: 'paper', name: 'Zenith Paper', built: true, does: 'Simulated broker: latency, queue, slippage, fees.' },
   { id: 'manager', name: 'Trade manager', built: true, does: 'Break-even, lock and time exit.' },
   { id: 'audit', name: 'Audit log', built: true, does: 'Hash-chained record of every step.' },
 ];
 const SPEEDS = [1, 10, 60, 300, 1200];
+const MODES = ['rules', 'demo'];
+// Seed 67 is a synthetic day on which the rules find a setup that passes the gate (most days' setups are skipped).
+const DEFAULT_SEED = { rules: 67, demo: 42 };
 const TICK_MS = 250;
 const LOG_MAX = 300;
 
@@ -39,11 +43,13 @@ let instruments = null;
 const log = [];
 const run = {
   status: 'idle', // idle | running | paused | done | error
+  mode: 'rules', // rules = rules engine + risk gate; demo = the phase 1 scripted test order
   id: 0, speed: 60, date: '', seed: 0, label: '', contract: '', root: '', name: '', exchange: '',
   tickSize: 0.25, decimals: 2, tickValueCents: 125,
   clock: 0, clockBerlin: '', firstTs: 0, lastTs: 0,
   summary: null, orders: [], tradingState: '', plan: null, error: '',
   fills: [], trades: [], open: null,
+  features: null, // rules mode: zones, levels, FVGs, setups and gate verdicts (trader.replay.features)
 };
 
 // ---------- persistence (only the on/off switches) ----------
@@ -85,9 +91,50 @@ function emit(payload) {
 
 // ---------- event texts ----------
 const px = (ticks) => (ticks == null ? '' : (Number(ticks) * run.tickSize).toFixed(run.decimals));
-const shortId = (id) => String(id || '').replace(/^.*-c\d+-a\d+-/, '');
+// bracket legs end in -E / -S / -T; the trade manager's flatten orders look like MESZ6-X1-paper
+const shortId = (id) => { const s = String(id || ''); return /-X\d+(-|$)/.test(s) ? 'X' : s.replace(/^.*-c\d+-a\d+-/, ''); };
 const legName = { E: 'entry', S: 'stop', T: 'target', X: 'exit' };
 const orderName = (id) => legName[shortId(id)] || shortId(id) || 'order';
+const dollars = (cents) => `$${(Math.abs(Number(cents) || 0) / 100).toFixed(2)}`;
+const dir = (side) => (side === 'buy' ? 'long' : 'short');
+function zoneText(id) {
+  const z = ((run.features && run.features.zones) || []).find((x) => x.id === id);
+  return z ? `${id} (${px(z.low)}–${px(z.high)})` : String(id || '');
+}
+
+// The rules engine and the risk gate (rules mode).
+function compactRules(ev, out) {
+  const kind = ev._kind;
+  if (kind === 'setup') {
+    switch (ev.state) {
+      case 'touch': return out(`Price touched zone ${zoneText(ev.zone)}`, { edge: 'bars>rules' });
+      case 'candle1': return out(`Candle 1 closed inside ${zoneText(ev.zone)}: watching for a ${dir(ev.side)}`, { edge: 'bars>rules' });
+      case 'reset': return out(`${ev.zone}: setup reset, ${ev.why}`, { node: 'rules' });
+      case 'fvg': {
+        const bits = [];
+        if ((ev.created || []).length) bits.push(`${ev.created.join(', ')} opened`);
+        if ((ev.filled || []).length) bits.push(`${ev.filled.join(', ')} filled`);
+        return out(`FVG ${bits.join(', ')}`, { node: 'rules' });
+      }
+      default: return out(`Setup: ${ev.state}`, { node: 'rules' });
+    }
+  }
+  if (kind === 'candidate') {
+    if (ev.skip) return out(`Setup #${ev.id} ${dir(ev.side)} at ${ev.zone_id} skipped: ${ev.skip}`, { node: 'rules' });
+    return out(`Setup #${ev.id}: ${dir(ev.side)} at ${ev.zone_id}, entry ${px(ev.entry_ref)}, stop ${px(ev.stop)}, target ${px(ev.target)}, R:R ${Number(ev.rr).toFixed(2)}`, { edge: 'rules>risk' });
+  }
+  if (kind === 'ranking') return out(`Ranking: ${ev.reason}`, { node: 'rules' });
+  if (kind === 'risk_verdict') {
+    const t = ev.ticket || {};
+    if (ev.verdict === 'PASS') {
+      return out(`Risk gate PASS #${ev.candidate_id}: ${t.side} ${t.qty} @ ${px(t.entry)}, stop ${px(t.stop)} (${t.stop_ticks} ticks), target ${px(t.target)}, ${dollars(t.money_at_risk_cents)} at risk`, { edge: 'risk>oms', tone: 'good' });
+    }
+    return out(`Risk gate BLOCK #${ev.candidate_id}: ${(ev.reasons || []).map((r) => r.code).join(', ')}`, { node: 'risk', tone: 'bad' });
+  }
+  if (kind === 'signal_expired') return out('Signal expired: the entry did not fill within a minute and is cancelled (no chasing)', { edge: 'oms>paper' });
+  return null;
+}
+const RULE_KINDS = new Set(['setup', 'candidate', 'ranking', 'risk_verdict', 'signal_expired']);
 
 function compact(ev) {
   const kind = ev && ev._kind;
@@ -124,6 +171,7 @@ function compact(ev) {
       default: return out(String(ev.kind || 'order event'), { node: 'oms' });
     }
   }
+  if (RULE_KINDS.has(kind)) return compactRules(ev, out);
   if (kind === 'manager') {
     const what = ev.new_stop != null ? `, stop to ${px(ev.new_stop)}` : '';
     return out(`Trade manager: ${String(ev.action || '').replace(/_/g, ' ')}${what}${ev.denied ? ` (denied: ${ev.denied})` : ''}`, { edge: 'manager>oms', tone: ev.denied ? 'bad' : '' });
@@ -177,8 +225,8 @@ function coreList() {
   return CORE.map((c) => ({ ...c, kind: 'core', running: live && c.built }));
 }
 function runView() {
-  const { status, id, speed, date, seed, label, contract, root, name, exchange, tickSize, decimals, tickValueCents, clock, clockBerlin, firstTs, lastTs, summary, orders, tradingState, plan, error, fills, trades, open } = run;
-  return { status, id, speed, date, seed, label, contract, root, name, exchange, tickSize, decimals, tickValueCents, clock, clockBerlin, firstTs, lastTs, summary, orders, tradingState, plan, error, fills, trades, open };
+  const { status, mode, id, speed, date, seed, label, contract, root, name, exchange, tickSize, decimals, tickValueCents, clock, clockBerlin, firstTs, lastTs, summary, orders, tradingState, plan, error, fills, trades, open, features } = run;
+  return { status, mode, id, speed, date, seed, label, contract, root, name, exchange, tickSize, decimals, tickValueCents, clock, clockBerlin, firstTs, lastTs, summary, orders, tradingState, plan, error, fills, trades, open, features };
 }
 function snapshot() {
   return { agents: agentList(), core: coreList(), run: runView(), events: log.slice(-120), speeds: SPEEDS };
@@ -224,17 +272,24 @@ function auditDir() {
   return base ? path.join(base, 'trader', 'replays') : '';
 }
 
+async function loadFeatures(id) {
+  if (run.mode !== 'rules' || !id) return null;
+  try { return await rust.call('trader.replay.features', { id }); } catch { return null; }
+}
+
 async function startReplay(opts) {
   const o = opts && typeof opts === 'object' ? opts : {};
   const date = /^\d{4}-\d{2}-\d{2}$/.test(String(o.date || '')) ? String(o.date) : '2026-12-01';
-  const seed = Math.max(1, Math.floor(Number(o.seed) || 42));
+  const mode = MODES.includes(String(o.mode)) ? String(o.mode) : 'rules';
+  const seed = Math.max(1, Math.floor(Number(o.seed) || DEFAULT_SEED[mode]));
   const speed = SPEEDS.includes(Number(o.speed)) ? Number(o.speed) : run.speed || 60;
   await closeSession();
   log.length = 0;
-  Object.assign(run, { status: 'idle', date, seed, speed, error: '', summary: null, orders: [], plan: null, tradingState: '', clock: 0, clockBerlin: '', fills: [], trades: [], open: null });
+  Object.assign(run, { status: 'idle', mode, date, seed, speed, error: '', summary: null, orders: [], plan: null, tradingState: '', clock: 0, clockBerlin: '', fills: [], trades: [], open: null, features: null });
   try {
-    const dir = auditDir();
-    const opened = await rust.call('trader.replay.open', { source: { kind: 'synthetic', date, seed }, demo: true, ...(dir ? { auditDir: dir } : {}) });
+    const where = auditDir();
+    const how = mode === 'rules' ? { strategy: 'rules' } : { demo: true };
+    const opened = await rust.call('trader.replay.open', { source: { kind: 'synthetic', date, seed }, ...how, ...(where ? { auditDir: where } : {}) });
     const sm = opened.summary || {};
     const inst = await instrumentFor(sm.contract);
     Object.assign(run, {
@@ -245,6 +300,7 @@ async function startReplay(opts) {
       firstTs: opened.firstTs || 0, lastTs: opened.lastTs || 0, clock: sm.clock || 0, clockBerlin: sm.clock_berlin || '',
       summary: sm, plan: opened.plan || null, status: 'running',
     });
+    run.features = await loadFeatures(opened.id);
   } catch (e) {
     Object.assign(run, { status: 'error', error: String((e && e.message) || e) });
     pushState({ reset: true });
@@ -267,6 +323,9 @@ async function stepOnce() {
     const events = (step.events || []).map(compact);
     remember(events);
     applyFills(events);
+    const fresh = run.mode === 'rules' && (step.done || events.some((e) => RULE_KINDS.has(e.kind))) ? await loadFeatures(id) : null;
+    if (run.id !== id) return;
+    if (fresh) run.features = fresh;
     Object.assign(run, {
       clock: step.clock || run.clock, summary: st.summary || r.summary || run.summary,
       clockBerlin: (st.summary || r.summary || {}).clock_berlin || run.clockBerlin,
@@ -274,7 +333,7 @@ async function stepOnce() {
     });
     const done = Boolean(step.done);
     if (done) run.status = 'done';
-    emit({ type: 'tick', clock: run.clock, clockBerlin: run.clockBerlin, bars: step.bars || [], events, summary: run.summary, orders: run.orders, tradingState: run.tradingState, status: run.status, trades: run.trades, open: run.open });
+    emit({ type: 'tick', clock: run.clock, clockBerlin: run.clockBerlin, bars: step.bars || [], events, summary: run.summary, orders: run.orders, tradingState: run.tradingState, status: run.status, trades: run.trades, open: run.open, ...(fresh ? { features: fresh } : {}) });
     if (done) pushState();
   } catch (e) {
     Object.assign(run, { status: 'error', error: String((e && e.message) || e) });
@@ -324,15 +383,33 @@ async function bars(tf) {
   }
 }
 
+// The rules engine's setups and the gate's verdicts, short, for the admin agent.
+function setupsBrief() {
+  const f = run.features;
+  if (!f) return null;
+  const verdicts = new Map((f.verdicts || []).map((v) => [v.candidate_id, v]));
+  return {
+    rulebook: f.rulebook, proposedValues: (f.proposed || []).length, zones: (f.zones || []).length,
+    openFvgs: (f.fvgs || []).filter((g) => g.status === 'open').length,
+    setups: (f.candidates || []).map((c) => {
+      const v = verdicts.get(c.id);
+      return {
+        id: c.id, at: c.ts_berlin, side: c.side, zone: c.zone_id, entry: px(c.entry_ref), stop: px(c.stop), target: px(c.target), rr: Number(Number(c.rr).toFixed(2)),
+        ...(c.skip ? { skipped: c.skip } : {}), ...(v ? { gate: v.verdict, reasons: (v.reasons || []).map((r) => r.code), ...(v.ticket && v.verdict === 'PASS' ? { qty: v.ticket.qty, atRisk: dollars(v.ticket.money_at_risk_cents) } : {}) } : {}),
+      };
+    }),
+  };
+}
+
 // A short view for the admin agent.
 function brief() {
   const sm = run.summary || {};
   return {
-    status: run.status, day: run.label, speed: `${run.speed}×`, clock: run.clockBerlin,
+    status: run.status, mode: run.mode, day: run.label, speed: `${run.speed}×`, clock: run.clockBerlin,
     tradingState: run.tradingState || sm.state || '', position: sm.position ?? 0,
     netCents: sm.net_cents ?? 0, realizedTicks: sm.realized_ticks ?? 0, feesCents: sm.fees_cents ?? 0,
     trades: run.trades.map((t) => ({ side: t.side, qty: t.qty, closedBy: t.by, ticks: t.ticks, cents: t.cents })),
-    alarms: sm.alarms || [], ...(run.error ? { error: run.error } : {}),
+    alarms: sm.alarms || [], ...(run.mode === 'rules' && run.features ? { rules: setupsBrief() } : {}), ...(run.error ? { error: run.error } : {}),
   };
 }
 function status() {
@@ -358,4 +435,4 @@ async function handle(action, arg) {
   }
 }
 
-module.exports = { AGENTS, CORE, SPEEDS, handle, snapshot, status, setAgent, startReplay, control, bars, compact };
+module.exports = { AGENTS, CORE, SPEEDS, MODES, handle, snapshot, status, setAgent, startReplay, control, bars, compact };

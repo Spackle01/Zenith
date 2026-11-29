@@ -5,6 +5,9 @@
   // price is above the day's first open and red below it; the working orders as price lines (entry, stop,
   // target), fills as arrows, and the New York window shaded. No grid, no volume: the header above the chart
   // carries the numbers, and onQuote tells it what to show (the last bar, or the bar under the pointer).
+  // In a rules replay an overlay behind the line draws the rules engine's view: volume zones as bands, FVGs as
+  // boxes from their first candle until filled, the prior day's POC / high / low and round levels as lines, and
+  // each setup as a marker on its candle 2. Only what lies in the visible price range shows; it never rescales.
   // Prices arrive in ticks and are turned into prices here. The library loads the first time a chart is made.
   const LIB = 'vendor/lightweight-charts.standalone.production.js';
   const berlin = (opts) => new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', ...opts });
@@ -58,6 +61,75 @@
 
   const div = (cls, parent) => { const n = document.createElement('div'); n.className = cls; parent.appendChild(n); return n; };
 
+  const LEVEL_NAMES = { prev_day_poc: 'PD POC', prev_day_high: 'PD high', prev_day_low: 'PD low' };
+
+  // A series primitive (Lightweight Charts v5) that paints the overlay below the area line.
+  function overlay(get) {
+    let chartApi = null, seriesApi = null, request = null;
+    const paint = (target) => target.useBitmapCoordinateSpace((scope) => {
+      if (!chartApi || !seriesApi) return;
+      const { context: g, bitmapSize, horizontalPixelRatio: hr, verticalPixelRatio: vr } = scope;
+      const d = get();
+      if (!d || !d.ready) return;
+      const W = bitmapSize.width;
+      const y = (ticks) => { const v = seriesApi.priceToCoordinate(Number(ticks) * d.tickSize); return v == null ? null : v * vr; };
+      const x = (ns) => { const l = d.logical(ns); if (l == null) return null; const v = chartApi.timeScale().logicalToCoordinate(l - 0.5); return v == null ? null : v * hr; };
+      const band = (lo, hi) => { const a = y(hi + 0.5), b = y(lo - 0.5); return a == null || b == null ? null : [Math.min(a, b), Math.max(1, Math.abs(b - a))]; };
+      const H = bitmapSize.height, lh = 12 * vr;
+      const labels = []; // [priority, text, top, color]; placed after the fills, without overlaps
+      g.save();
+      for (const z of d.zones) {
+        const r = band(z.low, z.high);
+        if (!r || r[0] > H || r[0] + r[1] < 0) continue;
+        const hot = d.hot.has(z.id);
+        g.fillStyle = alpha(hot ? d.c.accent : d.c.fg3, hot ? 0.2 : 0.08);
+        g.fillRect(0, r[0], W, r[1]);
+        labels.push([hot ? 0 : 2, z.id, r[0] + 1 * vr, alpha(hot ? d.c.accent : d.c.fg3, 0.95)]);
+      }
+      for (const f of d.fvgs) {
+        const r = band(f.low, f.high);
+        if (!r) continue;
+        const x1 = x(f.start), x2 = f.filled_at ? x(f.filled_at) : W;
+        if (x1 == null || x2 == null || x2 <= 0) continue;
+        const left = Math.max(0, x1), width = Math.max(1, x2 - left);
+        const col = String(f.dir).toLowerCase() === 'bear' ? d.c.down : d.c.up;
+        g.fillStyle = alpha(col, f.status === 'open' ? 0.12 : 0.06);
+        g.fillRect(left, r[0], width, r[1]);
+      }
+      g.lineWidth = Math.max(1, Math.round(hr));
+      for (const lv of d.levels) {
+        const v = y(lv.price);
+        if (v == null || v < 0 || v > H) continue;
+        const named = LEVEL_NAMES[lv.kind];
+        g.strokeStyle = alpha(d.c.fg3, named ? 0.75 : lv.kind === 'round_major' ? 0.5 : 0.3);
+        g.setLineDash(named ? [6 * hr, 4 * hr] : [2 * hr, 4 * hr]);
+        g.beginPath(); g.moveTo(0, Math.round(v) + 0.5); g.lineTo(W, Math.round(v) + 0.5); g.stroke();
+        if (named) labels.push([1, named, v - lh - 1 * vr, alpha(d.c.fg3, 0.95)]);
+      }
+      // Labels sit in the empty strip left of the day; the TradingView mark owns its bottom corner.
+      g.font = `${Math.round(10.5 * vr)}px ${d.c.sans}`;
+      g.textBaseline = 'top';
+      const taken = [];
+      labels.sort((a, b) => a[0] - b[0]);
+      for (const [, text, top, col] of labels) {
+        if (top < 0 || top + lh > H || taken.some((t) => Math.abs(t - top) < lh)) continue;
+        taken.push(top);
+        g.fillStyle = col;
+        g.fillText(text, (top + lh > H - 30 * vr ? 46 : 6) * hr, top);
+      }
+      g.restore();
+    });
+    const renderer = { draw: () => {}, drawBackground: paint };
+    const view = { zOrder: () => 'bottom', renderer: () => renderer };
+    return {
+      attached(p) { chartApi = p.chart; seriesApi = p.series; request = p.requestUpdate; },
+      detached() { chartApi = null; seriesApi = null; request = null; },
+      updateAllViews() {},
+      paneViews() { return [view]; },
+      refresh() { if (request) request(); },
+    };
+  }
+
   function create(container, opts = {}) {
     const onQuote = typeof opts.onQuote === 'function' ? opts.onQuote : () => {};
     const band = div('trc-band', container);
@@ -68,6 +140,7 @@
     bandLabel.textContent = 'New York';
 
     let bars = [], orders = [], fills = [], win = null, meta = { tickSize: 0.25, decimals: 2 };
+    let feat = null, over = null;
     let empty = 'Start a replay to see the chart.';
     let L = null, chart = null, area = null, markers = null, c = colors(container);
     let lines = [], linesKey = '', marked = -1, hover = null, tone = '';
@@ -123,6 +196,8 @@
       chart = L.createChart(host, { autoSize: true, ...chartOptions() });
       area = chart.addSeries(L.AreaSeries, areaOptions());
       markers = L.createSeriesMarkers(area, []);
+      over = overlay(overlayData);
+      area.attachPrimitive(over);
       chart.subscribeCrosshairMove((p) => {
         hover = p && p.time != null ? bars.find((x) => sec(x.start) === p.time) || null : null;
         quote();
@@ -190,6 +265,33 @@
       }));
     }
 
+    // Fractional bar index of a time: bar i spans [i - 0.5, i + 0.5) in the chart's logical units shifted by 0.5,
+    // so a box drawn from logical(start) - 0.5 starts at the left edge of its bar. Outside the bars it extrapolates.
+    function logicalOf(ns) {
+      const n = bars.length;
+      if (!n) return null;
+      const t = Number(ns), s0 = Number(bars[0].start), dur = Math.max(1, Number(bars[0].end) - s0);
+      if (t <= s0) return (t - s0) / dur;
+      const last = bars[n - 1];
+      if (t >= Number(last.start)) return n - 1 + (t - Number(last.start)) / Math.max(1, Number(last.end) - Number(last.start));
+      let lo = 0, hi = n - 1;
+      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (Number(bars[mid].start) <= t) lo = mid; else hi = mid - 1; }
+      return lo + (t - Number(bars[lo].start)) / Math.max(1, Number(bars[lo].end) - Number(bars[lo].start));
+    }
+
+    // What the overlay paints: all zones, the FVGs that formed during the day shown, the prior day and round levels.
+    function overlayData() {
+      if (!feat || !bars.length) return null;
+      const from = Number(bars[0].start);
+      return {
+        ready: true, tickSize: meta.tickSize, c, logical: logicalOf,
+        zones: feat.zones || [],
+        fvgs: (feat.fvgs || []).filter((f) => Number(f.start) >= from),
+        levels: [...(feat.levels || []), ...(feat.round || [])],
+        hot: new Set((feat.candidates || []).map((x) => x.zone_id)),
+      };
+    }
+
     function barTimeOf(ts) {
       const t = Number(ts);
       for (let i = bars.length - 1; i >= 0; i--) {
@@ -208,6 +310,15 @@
         if (time == null || !barTimes.has(time)) continue;
         const buy = f.side === 'buy';
         list.push({ time, price: price(f.price), position: buy ? 'atPriceTop' : 'atPriceBottom', shape: buy ? 'arrowUp' : 'arrowDown', color: buy ? c.up : c.down, size: 0.7 });
+      }
+      // setups on their candle 2: accent when the gate passed it, red when blocked, grey when skipped
+      const verdict = new Map(((feat && feat.verdicts) || []).map((v) => [v.candidate_id, v.verdict]));
+      for (const s of (feat && feat.candidates) || []) {
+        const time = barTimeOf(s.candle2_start);
+        if (time == null || !barTimes.has(time)) continue;
+        const v = verdict.get(s.id);
+        const col = v === 'PASS' ? c.accent : v === 'BLOCK' ? c.down : c.fg3;
+        list.push({ time, position: s.side === 'buy' ? 'belowBar' : 'aboveBar', shape: 'circle', color: col, size: 0.6, text: `S${s.id}` });
       }
       list.sort((a, b) => a.time - b.time);
       markers.setMarkers(list);
@@ -271,8 +382,9 @@
         if (!hover) quote();
         if (!chart) return;
         if (added) fit();
-        if (fills.length !== marked) renderMarkers();
+        if (fills.length + (((feat && feat.candidates) || []).length) !== marked) renderMarkers();
         placeBand();
+        if (over) over.refresh();
       },
       setOrders(list) {
         orders = (Array.isArray(list) ? list : []).filter((o) => o && o.price != null);
@@ -281,6 +393,7 @@
         if (chart && linesKey !== before) chart.priceScale('right').applyOptions({ autoScale: true });
       },
       setFills(list) { fills = Array.isArray(list) ? list.slice() : []; renderMarkers(); },
+      setFeatures(f) { feat = f && typeof f === 'object' ? f : null; renderMarkers(); if (over) over.refresh(); },
       setWindow(w) { win = w || null; placeBand(); },
       setEmpty(text) { empty = text; showEmpty(); },
       redraw() { retheme(); },

@@ -8,20 +8,27 @@
 //! Faults (feed loss, broker disconnect, rejected legs, rejected modifications, duplicate fills) can be
 //! scheduled to run the chaos tests of plan file 04 §8 in replay.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use chrono::{Datelike, Weekday};
 use serde::{Deserialize, Serialize};
 
 use crate::audit::AuditLog;
 use crate::bars::{Bar, BarSet, ClosedBar, Footprint, Timeframe};
 use crate::broker::{BrokerAdapter, BrokerError, BrokerEvent};
-use crate::calendar::berlin_string;
+use crate::calendar::{HolidayCalendar, berlin_date, berlin_string, cme_trade_date};
+use crate::features::fvg::Fvg;
+use crate::features::levels::Level;
+use crate::features::zones::Zone;
 use crate::instruments::Instrument;
 use crate::manager::{ManagerConfig, TradeManager};
 use crate::oms::{BracketRequest, BrokerCommand, EntryType, Leg, Oms, OmsConfig, OmsEvent, Tif, TradingState};
 use crate::paper::{PaperConfig, ZenithPaper};
 use crate::profile::DailyProfiles;
+use crate::risk::{self, DeskCounters, GateContext, Mode, MonthState, ReviewRef, RiskVerdict, Verdict};
+use crate::rulebook::Rulebook;
+use crate::rules::{self, RulesEngine, SetupCandidate, SetupEvent};
 use crate::types::{Env, NS_PER_MS, Ns, Quote, Side, Trade};
 
 /// The market data of one run.
@@ -84,7 +91,22 @@ impl ScheduledAction {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The rules engine and risk gate for a run (roadmap phase 2: rules-only, no agents yet).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RulesSetup {
+    pub rulebook: Rulebook,
+    pub zones: Vec<Zone>,
+    pub mode: Mode,
+    /// Fixed levels for the day (the prior day's POC, high and low).
+    #[serde(default)]
+    pub levels: Vec<Level>,
+    /// Closed bars from before the run (the prior day and today's earlier session), oldest first, that
+    /// warm up ATR, EMA, FVGs and the zones' sides. Derived from the same source, so not logged.
+    #[serde(default, skip_serializing)]
+    pub warm_up: Vec<Bar>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReplayOptions {
     pub timeframes: Vec<Timeframe>,
@@ -101,6 +123,8 @@ pub struct ReplayOptions {
     pub strategy: String,
     /// Berlin trade day used in client order ids (`YYYYMMDD`).
     pub day: String,
+    /// Run the rules engine and the risk gate on closed bars.
+    pub rules: Option<RulesSetup>,
 }
 
 impl Default for ReplayOptions {
@@ -117,6 +141,7 @@ impl Default for ReplayOptions {
             keep_bars: true,
             strategy: "manual".into(),
             day: "00000000".into(),
+            rules: None,
         }
     }
 }
@@ -150,6 +175,10 @@ pub struct ReplaySummary {
     pub audit_lines: u64,
     pub audit_last_hash: String,
     pub undelivered_broker_events: u64,
+    /// Rules mode: setups found, and the gate's PASS / BLOCK counts.
+    pub setups: u64,
+    pub gate_pass: u64,
+    pub gate_block: u64,
 }
 
 /// What one step produced, for the UI.
@@ -200,6 +229,36 @@ pub struct Replay {
     step_events: Vec<serde_json::Value>,
     stats: Stats,
     io_error: Option<String>,
+    rules: Option<RulesRuntime>,
+    last_trade_ts: Ns,
+}
+
+#[derive(Debug)]
+struct RulesRuntime {
+    engine: RulesEngine,
+    mode: Mode,
+    levels: Vec<Level>,
+    used: BTreeSet<u32>,
+    attempts: u32,
+    pending_entry: Option<(String, Ns)>,
+    candidates: Vec<SetupCandidate>,
+    verdicts: Vec<RiskVerdict>,
+}
+
+/// What the rules engine knows, for the UI and later the Chart Brief.
+#[derive(Debug, Clone, Serialize)]
+pub struct RulesView<'a> {
+    pub rulebook: String,
+    pub proposed: Vec<&'a str>,
+    pub mode: Mode,
+    pub zones: &'a [Zone],
+    pub levels: &'a [Level],
+    pub fvgs: &'a [Fvg],
+    pub candidates: &'a [SetupCandidate],
+    pub verdicts: &'a [RiskVerdict],
+    pub atr5: Option<f64>,
+    pub atr15: Option<f64>,
+    pub sideways: bool,
 }
 
 #[derive(Debug, Default)]
@@ -224,6 +283,12 @@ impl Replay {
         paper_cfg.tick_value_cents = instrument.tick_value_cents;
         let manager = TradeManager::new(opts.manager.clone().unwrap_or_default());
         let clock = input.trades.first().map_or(0, |t| t.ts.saturating_sub(1));
+        let rules = opts.rules.as_ref().map(|rs| {
+            let mut engine = RulesEngine::new(rs.rulebook.clone(), instrument.clone(), rs.zones.clone());
+            engine.warm_up(&rs.warm_up);
+            RulesRuntime { engine, mode: rs.mode, levels: rs.levels.clone(), used: BTreeSet::new(), attempts: 0, pending_entry: None, candidates: Vec::new(), verdicts: Vec::new() }
+        });
+        let warm_up_bars = opts.rules.as_ref().map_or(0, |rs| rs.warm_up.len());
         let mut r = Self {
             bars: BarSet::new(&opts.timeframes, &opts.footprint),
             profiles: DailyProfiles::default(),
@@ -241,6 +306,8 @@ impl Replay {
             step_events: Vec::new(),
             stats: Stats::default(),
             io_error: None,
+            rules,
+            last_trade_ts: 0,
             idx: 0,
             qidx: 0,
             clock,
@@ -267,6 +334,15 @@ impl Replay {
         };
         let header = serde_json::to_value(&header).unwrap_or_default();
         r.log(clock, "run", &header);
+        if let Some(rt) = &r.rules {
+            let rb = rt.engine.rulebook();
+            let info = serde_json::json!({
+                "rulebook": rb.stamp(), "proposed": rb.proposed().len(), "mode": rt.mode,
+                "zones": rt.engine.memory.zones.len(), "warm_up_bars": warm_up_bars,
+                "atr5": rt.engine.atr5(), "atr15": rt.engine.atr15(),
+            });
+            r.log(clock, "rules", &info);
+        }
         Ok(r)
     }
 
@@ -298,6 +374,15 @@ impl Replay {
 
     pub fn oms(&self) -> &Oms {
         &self.oms
+    }
+
+    pub fn instrument(&self) -> &Instrument {
+        &self.instrument
+    }
+
+    /// The last trade price the replay has seen.
+    pub fn last_price(&self) -> Option<i64> {
+        self.last_price
     }
 
     pub fn paper(&self) -> &ZenithPaper {
@@ -357,6 +442,7 @@ impl Replay {
             self.actions.first().map(ScheduledAction::at),
             self.feed_down_until,
             self.reconnect_at,
+            self.rules.as_ref().and_then(|r| r.pending_entry.as_ref().map(|p| p.1)),
         ]
         .into_iter()
         .flatten()
@@ -425,7 +511,8 @@ impl Replay {
             let fixes = self.oms.reconcile(&snap, t);
             self.record(t, "reconcile", &serde_json::json!({ "fixes": fixes }));
         }
-        // 3. Timers.
+        // 3. Timers (the entry of a rules signal expires 60 s after the bar close).
+        self.expire_entry(t);
         self.oms.on_timer(t);
         let mev = self.manager.on_time(&mut self.oms, t);
         for e in &mev {
@@ -455,6 +542,7 @@ impl Replay {
                 self.on_closed(closed);
                 self.profiles.add(&tr);
                 self.last_price = Some(tr.price);
+                self.last_trade_ts = tr.ts;
                 let contract = self.input.contract.clone();
                 self.oms.on_price(&contract, tr.price);
                 let mev = self.manager.on_trade(&mut self.oms, &contract, tr.price, tr.ts);
@@ -472,6 +560,11 @@ impl Replay {
             if self.opts.audit_bars.contains(&c.bar.tf) {
                 self.log(c.bar.end, "bar", &c.bar);
             }
+            if let Some(mut rt) = self.rules.take() {
+                let t = self.clock.max(c.bar.end);
+                self.rules_on_bar(&mut rt, &c.bar, t);
+                self.rules = Some(rt);
+            }
             self.step_bars.push(c.bar.clone());
             if self.opts.keep_bars {
                 if let Some(fp) = c.footprint {
@@ -482,6 +575,132 @@ impl Replay {
                 self.kept.entry(c.bar.tf).or_default().push(c.bar);
             }
         }
+    }
+
+    /// One closed bar through the rules engine; the clear best candidate of a 5-minute close goes to the
+    /// risk gate, and in Auto-Paper a PASS becomes a bracket with the gate's ticket.
+    fn rules_on_bar(&mut self, rt: &mut RulesRuntime, bar: &Bar, t: Ns) {
+        let mut cands = Vec::new();
+        for ev in rt.engine.on_bar(bar) {
+            match ev {
+                SetupEvent::Candidate(c) => {
+                    self.record(t, "candidate", &c);
+                    cands.push(c);
+                }
+                other => self.record(t, "setup", &other),
+            }
+        }
+        if cands.is_empty() {
+            return;
+        }
+        rt.candidates.extend(cands.iter().cloned());
+        let ranking = rules::rank(&cands, rt.engine.rulebook().ranking.tie_frac);
+        if cands.len() > 1 {
+            self.record(t, "ranking", &ranking);
+        }
+        let Some(cand) = ranking.winner.and_then(|id| cands.into_iter().find(|c| c.id == id)) else { return };
+        let ctx = self.gate_context(rt, &cand, t);
+        let desk = self.desk_counters(rt);
+        let v = risk::evaluate(rt.engine.rulebook(), &ctx, &desk, &cand, &ReviewRef::RulesOnly);
+        self.record(t, "risk_verdict", &v);
+        rt.verdicts.push(v.clone());
+        if v.verdict != Verdict::Pass || rt.mode != Mode::AutoPaper {
+            return;
+        }
+        let Some(tk) = v.ticket else { return };
+        rt.attempts += 1;
+        rt.used.insert(cand.id);
+        let req = BracketRequest {
+            strategy: self.opts.strategy.clone(),
+            day: self.opts.day.clone(),
+            candidate: cand.id,
+            attempt: rt.attempts,
+            contract: self.input.contract.clone(),
+            side: tk.side,
+            qty: tk.qty,
+            entry: EntryType::Limit(tk.entry),
+            stop: tk.stop,
+            target: tk.target,
+            entry_tif: Tif::Day,
+        };
+        match self.oms.place_bracket(&req, t) {
+            Ok(ids) => rt.pending_entry = Some((ids.entry, tk.expires.max(t))),
+            Err(d) => self.stats.denials.push(format!("{}: {}", d.code, d.detail)),
+        }
+        self.pump(t);
+    }
+
+    fn gate_context(&self, rt: &RulesRuntime, cand: &SetupCandidate, t: Ns) -> GateContext {
+        let sessions = &rt.engine.rulebook().sessions;
+        let weekend = !sessions.weekends && matches!(berlin_date(t).weekday(), Weekday::Sat | Weekday::Sun);
+        let holiday = HolidayCalendar::default().closed.contains(&cme_trade_date(t));
+        let window = sessions.active_window(t);
+        GateContext {
+            now: t,
+            mode: rt.mode,
+            state: self.oms.state(),
+            root: self.instrument.root.clone(),
+            contract: self.input.contract.clone(),
+            tick_value_cents: self.instrument.tick_value_cents,
+            fee_per_side_cents: self.instrument.fee_per_side_cents,
+            prep_done: window.is_some(),
+            window,
+            night_lock: sessions.in_night_lock(t),
+            weekend_or_holiday: weekend || holiday,
+            blackouts: Vec::new(),
+            month: MonthState::Ok,
+            last_price: self.last_price.unwrap_or(cand.close),
+            last_trade_ts: self.last_trade_ts,
+            data_ok: self.feed_down_until.is_none(),
+            used: rt.used.contains(&cand.id),
+        }
+    }
+
+    fn desk_counters(&self, rt: &RulesRuntime) -> DeskCounters {
+        let filled = self.oms.orders().filter(|o| o.spec.leg == Leg::Entry && o.filled > 0).count();
+        let open = self.oms.positions().filter(|p| p.qty != 0).count();
+        DeskCounters {
+            trades_today: u32::try_from(filled).unwrap_or(u32::MAX),
+            attempts_today: rt.attempts,
+            open_positions: u32::try_from(open).unwrap_or(u32::MAX),
+            result_today: filled > 0 && open == 0,
+            ..DeskCounters::default()
+        }
+    }
+
+    /// No chasing: an entry still unfilled when its signal expires is cancelled (plan file 03 section 7).
+    fn expire_entry(&mut self, t: Ns) {
+        let Some(rt) = self.rules.as_mut() else { return };
+        let Some((id, at)) = rt.pending_entry.clone() else { return };
+        if t < at {
+            return;
+        }
+        rt.pending_entry = None;
+        let unfilled = self.oms.order(&id).is_some_and(|o| o.filled == 0 && o.status.is_working());
+        if unfilled {
+            self.record(t, "signal_expired", &serde_json::json!({ "entry": id }));
+            let _ = self.oms.cancel(&id, t);
+            self.pump(t);
+        }
+    }
+
+    /// The rules engine's state (rules mode only).
+    pub fn rules_view(&self) -> Option<RulesView<'_>> {
+        let rt = self.rules.as_ref()?;
+        let rb = rt.engine.rulebook();
+        Some(RulesView {
+            rulebook: rb.stamp(),
+            proposed: rb.proposed(),
+            mode: rt.mode,
+            zones: &rt.engine.memory.zones,
+            levels: &rt.levels,
+            fvgs: &rt.engine.fvgs.gaps,
+            candidates: &rt.candidates,
+            verdicts: &rt.verdicts,
+            atr5: rt.engine.atr5(),
+            atr15: rt.engine.atr15(),
+            sideways: rt.engine.sideways(),
+        })
     }
 
     fn run_action(&mut self, a: &ScheduledAction, t: Ns) {
@@ -646,6 +865,9 @@ impl Replay {
             audit_lines: self.audit.lines_written(),
             audit_last_hash: self.audit.last_hash().to_string(),
             undelivered_broker_events: self.paper.undelivered(),
+            setups: self.rules.as_ref().map_or(0, |r| r.candidates.len() as u64),
+            gate_pass: self.rules.as_ref().map_or(0, |r| r.verdicts.iter().filter(|v| v.verdict == Verdict::Pass).count() as u64),
+            gate_block: self.rules.as_ref().map_or(0, |r| r.verdicts.iter().filter(|v| v.verdict == Verdict::Block).count() as u64),
         }
     }
 }
@@ -811,5 +1033,63 @@ mod tests {
         assert_eq!(s.position, 0);
         assert!(s.alarms.iter().any(|a| a.contains("ENTRY_REMAINDER")), "{:?}", s.alarms);
         assert!(!s.alarms.iter().any(|a| a.contains("PROTECTION")), "{:?}", s.alarms);
+    }
+
+    /// A hand-made tape: price comes down into zone Z1 (1100–1119), candle 1 closes inside, candle 2
+    /// leaves strongly upward. The limit (close + 2 = 1137) rests because price holds 2–4 ticks above it.
+    fn rules_tape() -> (ReplayInput, RulesSetup) {
+        use crate::types::Aggressor;
+        let n5 = Timeframe::M5.nanos();
+        let warm_up: Vec<Bar> = (0..16u64)
+            .map(|i| {
+                let start = at(14, 15) + i * n5;
+                Bar { tf: Timeframe::M5, start, end: start + n5, open: 1200, high: 1210, low: 1190, close: 1200, volume: 10, buy_volume: 5, sell_volume: 5, trades: 10 }
+            })
+            .collect();
+        let s = NS_PER_SEC;
+        let mut tape = vec![(at(15, 35) + s, 1180), (at(15, 36), 1185), (at(15, 37), 1105), (at(15, 40) - s / 2, 1110)];
+        tape.extend([(at(15, 40) + s, 1110), (at(15, 41), 1106), (at(15, 43), 1136), (at(15, 45) - s / 2, 1135)]);
+        tape.extend((0..90).map(|k| (at(15, 45) + s / 2 + k * s, 1139 + i64::try_from(k % 3).unwrap())));
+        tape.extend((0..20).map(|k| (at(15, 47) + k * 10 * s, 1140)));
+        let trades = tape.into_iter().map(|(ts, price)| Trade { ts, price, size: 1, aggressor: Aggressor::Buy }).collect();
+        let zone = |id: &str, low, high| Zone { id: id.into(), low, high, origin: date(), peak: (low + high) / 2, height_ticks: high - low + 1, volume: 1, density_x_median: 2.0, contrast: 0.5, quality_rank: 1, merged: 0, touches: 0 };
+        let input = ReplayInput { label: "rules tape".into(), contract: "MESZ6".into(), source: "test".into(), synthetic: true, trades, quotes: vec![] };
+        let setup = RulesSetup { rulebook: Rulebook::builtin(), zones: vec![zone("Z1", 1100, 1119), zone("Z2", 1300, 1310)], mode: Mode::AutoPaper, levels: vec![], warm_up };
+        (input, setup)
+    }
+
+    #[test]
+    fn a_rules_entry_that_does_not_fill_expires_after_a_minute() {
+        let (input, setup) = rules_tape();
+        let mut o = opts(vec![]);
+        o.rules = Some(setup);
+        let mut r = Replay::new(input, mes(), o).unwrap();
+        r.run_to_end();
+        let view = r.rules_view().unwrap();
+        assert_eq!(view.candidates.len(), 1);
+        let c = &view.candidates[0];
+        assert_eq!((c.side, c.entry_ref, c.stop, c.target, c.skip.as_deref()), (Side::Buy, 1137, 1098, 1300, None));
+        assert_eq!(view.verdicts[0].verdict, Verdict::Pass, "{:?}", view.verdicts[0].reasons);
+        let s = r.summary();
+        assert_eq!((s.fills, s.orders, s.gate_pass, s.position), (0, 3, 1, 0), "{s:?}");
+        assert!(r.oms().orders().all(|o| o.status == OrderStatus::Canceled), "no chasing: the whole bracket is gone");
+        let expired = r.audit().memory_lines().iter().find(|l| l.contains("\"signal_expired\"")).expect("a signal_expired line");
+        assert!(expired.contains("test-20261201-c1-a1-E"), "{expired}");
+    }
+
+    #[test]
+    fn the_same_rules_tape_with_a_marketable_price_fills() {
+        // Price trades back down to the limit within the minute: the entry fills, stop and target go live.
+        let (mut input, setup) = rules_tape();
+        let t = at(15, 45) + 30 * NS_PER_SEC + NS_PER_SEC / 4;
+        let pos = input.trades.partition_point(|x| x.ts < t);
+        input.trades.insert(pos, Trade { ts: t, price: 1136, size: 1, aggressor: crate::types::Aggressor::Sell });
+        let mut o = opts(vec![]);
+        o.rules = Some(setup);
+        let mut r = Replay::new(input, mes(), o).unwrap();
+        r.run_to_end();
+        let s = r.summary();
+        assert_eq!((s.fills, s.position), (1, 4), "{s:?}");
+        assert!(!r.audit().memory_lines().iter().any(|l| l.contains("\"signal_expired\"")));
     }
 }

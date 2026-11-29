@@ -29,10 +29,11 @@ const DEFS = [
   },
   {
     name: 'replay_start',
-    description: 'Start a replay of a synthetic MES day through the engine with the scripted test order (paper only). Replaces a running replay.',
+    description: 'Start a replay of a synthetic MES day through the engine (paper only). Mode "rules" (default): the rules engine finds setups and the risk gate passes or blocks them; a PASS becomes a paper bracket. Mode "demo": the phase 1 scripted test order. Replaces a running replay.',
     parameters: S.obj({
+      mode: S.str('rules (default) or demo.', { enum: desk.MODES }),
       date: S.str('Trade date YYYY-MM-DD (a weekday). Default 2026-12-01.'),
-      seed: S.num('Seed of the synthetic day. Default 42.'),
+      seed: S.num('Seed of the synthetic day. Default 67 for rules (a day with a setup that passes the gate), 42 for demo.'),
       speed: S.num('Replay speed (virtual seconds per real second).', { enum: desk.SPEEDS }),
     }),
   },
@@ -58,8 +59,9 @@ const PROMPT = [
   '- Paper only. Live trading is not built.',
   '- The desk has six agents: you (the admin) and five desk agents, some with two jobs. Desk Lead: session plan, and exits in a trade. Chart Analyst: zones and scenarios before a window, a re-read when a scenario breaks. News Analyst: calendar and headlines before a window, flagged headlines during it. Signal Reviewer: reviews the best setup of a bar and makes the call (its take is the proposal). Journal Reviewer: journal after each window, replays and digests overnight.',
   '- The five desk agents are roadmap phase 3. Switched on they are armed but do no work yet. Say so when it matters.',
-  '- The rules engine and the risk gate are not built yet either. The replay\'s order is a scripted test order, not a signal.',
-  '- Built and running in a replay: market data, bars and profile, order manager, Zenith Paper, trade manager, audit log.',
+  '- Built and running in a replay: market data, bars and profile, the rules engine (zones, FVGs, levels, the candle 1 / candle 2 setup), the risk gate, order manager, Zenith Paper, trade manager, audit log.',
+  '- In a rules replay the orders come from setups that the risk gate passed; in a demo replay from a scripted test order, not a signal. desk_status lists the setups, why each was skipped, and the gate\'s verdict with its reason codes. Explain those; never judge them.',
+  '- The days are synthetic and the rulebook (derneff-v1.0) still has values marked proposed, waiting for the strategist. Results say nothing about the strategy.',
   '- Prices and P&L come from tool results only. Fees are estimates.',
   '',
   'Answer briefly, in the user\'s language.',
@@ -86,7 +88,7 @@ async function call(_agent, name, args) {
       return r.ok ? r : { error: r.error };
     }
     case 'replay_start': {
-      const r = await desk.startReplay({ date: a.date, seed: a.seed, speed: a.speed });
+      const r = await desk.startReplay({ mode: a.mode, date: a.date, seed: a.seed, speed: a.speed });
       return r.ok ? r : { error: r.error };
     }
     case 'replay_control': {
@@ -102,7 +104,7 @@ function describe(name, args) {
   switch (name) {
     case 'desk_status': return 'Reading the desk';
     case 'agent_switch': return `${a.on ? 'Switching on' : 'Switching off'} ${a.agent === 'all' ? 'all five desk agents' : String(a.agent || 'an agent')}`;
-    case 'replay_start': return `Starting a replay${a.date ? ` of ${a.date}` : ''}`;
+    case 'replay_start': return `Starting a ${a.mode === 'demo' ? 'demo' : 'rules'} replay${a.date ? ` of ${a.date}` : ''}`;
     case 'replay_control': return a.action === 'speed' ? `Replay speed ${a.speed}×` : `Replay: ${String(a.action || '')}`;
     default: return null;
   }

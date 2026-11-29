@@ -13,6 +13,9 @@
 //! - [`paper`]: Zenith Paper, the fill simulator (latency, queue position, stop slippage, fees).
 //! - [`audit`]: the hash-chained JSONL audit log.
 //! - [`manager`]: break-even at 1/3, lock at 2/3 and the time exit (the trade manager's core).
+//! - [`features`] (phase 2): indicators, the zone detector and market memory, FVGs and price levels.
+//! - [`rulebook`], [`rules`] and [`risk`] (phase 2): the strategy as data, the setup state machine and the
+//!   risk gate that rebuilds and sizes every ticket.
 //! - [`replay`]: one time-ordered event loop that runs a stored day through all of the above.
 //! - [`rpc`]: the `trader.*` JSON operations that `zenith-backend` exposes to the app.
 //!
@@ -24,13 +27,17 @@ pub mod bars;
 pub mod broker;
 pub mod calendar;
 pub mod data;
+pub mod features;
 pub mod instruments;
 pub mod manager;
 pub mod oms;
 pub mod paper;
 pub mod profile;
 pub mod replay;
+pub mod risk;
 pub mod rpc;
+pub mod rulebook;
+pub mod rules;
 pub mod synthetic;
 pub mod types;
 

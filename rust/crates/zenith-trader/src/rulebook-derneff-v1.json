@@ -1,0 +1,67 @@
+{
+  "id": "derneff",
+  "version": "1.0",
+  "instruments": ["MES", "MGC", "MBT"],
+  "limits": { "trades_per_day": 1, "entry_attempts_per_day": 2, "open_positions": 1, "stop_after_any_result_today": true },
+  "lot_table": [
+    { "max_ticks": 125, "inclusive": false, "lots": 4 },
+    { "max_ticks": 165, "inclusive": false, "lots": 2 },
+    { "max_ticks": 215, "inclusive": true, "lots": 1 }
+  ],
+  "sizing": { "account_equity_cents": 2500000, "money_at_risk_pct": 1.0, "max_contracts": 4, "tick_range": "entry_to_stop" },
+  "entry": { "offset_ticks": 2, "collar_ticks": 4, "expiry_secs": 60, "expiry_move_frac": 0.25 },
+  "stops": { "buffer_ticks": { "MES": 2, "MGC": 2, "MBT": 2 }, "min_ticks": 4, "max_ticks": 215 },
+  "candle2": { "beyond_zone_frac": 0.25, "min_body_frac": 0.6, "min_range_atr": 1.0, "close_outer_frac": 0.25 },
+  "filters": { "sideways_bars": 6, "sideways_atr_frac": 0.5 },
+  "target": { "min_rr": 1.0, "fvg_if_zone_farther_atr15": 2.5, "round_caution_frac": 0.3333 },
+  "ranking": { "tie_frac": 0.1 },
+  "zones": {
+    "sigma_ticks": 2.0, "min_prominence": 0.3, "edge_fraction": 0.5, "max_height_pct": 40.0,
+    "min_density_x_median": 1.5, "volume_pct": [20.0, 85.0], "merge_overlap": 0.5, "lookback_days": 120
+  },
+  "fvg": { "timeframes": ["5m", "15m", "1h"], "min_atr_frac": 0.15 },
+  "trade_management": { "breakeven_at": [1, 3], "lock_at": [2, 3], "lock_keep": [1, 3], "time_exit_minutes_before_window_end": 20 },
+  "sessions": {
+    "windows": [
+      { "name": "europe", "prep": "08:00", "open": "08:30", "close": "11:30", "enabled": false, "dst_gap_shift_min": 0 },
+      { "name": "newyork", "prep": "15:00", "open": "15:30", "close": "17:30", "hard_close": "18:00", "enabled": true, "dst_gap_shift_min": -60 },
+      { "name": "evening", "prep": "18:30", "open": "19:00", "close": "22:00", "enabled": false, "dst_gap_shift_min": 0 }
+    ],
+    "no_new_trades": [ { "from": "23:00", "to": "05:00" } ],
+    "weekends": false
+  },
+  "drawdown": { "pause_pct": 10.0, "lock_pct": 15.0 },
+  "order_rate": { "per_minute": 6, "per_day": 30 },
+  "data": { "max_trade_age_ms": 2000 },
+  "sources": {
+    "instruments": "proposed (00 §6 Q4)",
+    "limits.trades_per_day": "strategy §4",
+    "limits.entry_attempts_per_day": "proposed (03 §7)",
+    "limits.open_positions": "strategy §4",
+    "limits.stop_after_any_result_today": "strategy §4",
+    "lot_table": "strategy §8",
+    "sizing.account_equity_cents": "proposed (P0: decide the paper account size)",
+    "sizing.money_at_risk_pct": "proposed (03 §7)",
+    "sizing.max_contracts": "strategy §8",
+    "sizing.tick_range": "proposed (03 §7, must be confirmed: it changes position size)",
+    "entry": "proposed (03 §7 order type and signal expiry)",
+    "stops.buffer_ticks": "proposed (03 §7)",
+    "stops.min_ticks": "proposed (04 §3 L13)",
+    "stops.max_ticks": "strategy §8",
+    "candle2": "proposed (03 §7 \"kräftig\")",
+    "filters": "proposed (journal doc §12)",
+    "target.min_rr": "proposed (03 §7)",
+    "target.fvg_if_zone_farther_atr15": "proposed (03 §7)",
+    "target.round_caution_frac": "proposed (03 §7)",
+    "ranking": "proposed (03 §7)",
+    "zones": "proposed (03 §7 compact volume zone)",
+    "fvg": "proposed (03 §7)",
+    "trade_management": "strategy §9–§10",
+    "sessions.windows": "strategy §6 (exact times proposed)",
+    "sessions.no_new_trades": "journal doc §18",
+    "sessions.weekends": "strategy §6",
+    "drawdown": "proposed (03 §7)",
+    "order_rate": "proposed (04 §3 L20)",
+    "data": "proposed (04 §3 L17)"
+  }
+}
