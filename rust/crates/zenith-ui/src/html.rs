@@ -132,6 +132,40 @@ pub const INDEX_BODY: &str = r#"
         </section>
         <section class="trader-left-pane" id="traderLeftPane" aria-label="Trader Sidebar" aria-hidden="true" inert></section>
         <section class="sc-left-pane" id="skillcreatorLeftPane" aria-label="Skillcreator Library" aria-hidden="true" inert></section>
+        <section class="content-left-pane" id="contentLeftPane" aria-label="Content Sidebar" aria-hidden="true" inert>
+          <div class="content-left-head">
+            <button type="button" class="content-new-proj" id="contentNewProjectBtn">
+              <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+              <span>New Project</span>
+            </button>
+          </div>
+          <div class="content-proj-sec" id="contentProjSec">
+            <div class="content-proj-search-wrap">
+              <svg class="content-proj-search-ico" width="12" height="12" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="7" cy="7" r="4.6"/><path d="M10.5 10.5 13.8 13.8"/></svg>
+              <input type="search" class="content-proj-search" id="contentProjSearch" placeholder="Search projects…" aria-label="Search projects" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="content-proj-scroll-wrap" id="contentProjScrollWrap">
+              <div class="content-proj-list" id="contentProjList" role="listbox" aria-label="Projects"></div>
+              <div class="content-proj-fade" aria-hidden="true"></div>
+            </div>
+          </div>
+          <div class="content-att-sec" id="contentAttSec">
+            <div class="content-att-box" id="contentAttBox" aria-label="Project attachments">
+              <div class="content-att-head">
+                <span class="content-att-label">Attachments</span>
+                <button type="button" class="content-att-add" id="contentAttAddBtn" aria-label="Add attachment" title="Add file">
+                  <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+                </button>
+              </div>
+              <input type="file" id="contentAttInput" hidden multiple accept="image/*,video/*,.txt,.md,text/plain,text/markdown">
+              <div class="content-att-scroll-wrap" id="contentAttScrollWrap">
+                <div class="content-att-fade-top" aria-hidden="true"></div>
+                <div class="content-att-grid" id="contentAttGrid"></div>
+                <div class="content-att-fade" aria-hidden="true"></div>
+              </div>
+            </div>
+          </div>
+        </section>
       </div>
       <div class="files-foot">
         <button type="button" class="disp-btn" id="btnAgents" aria-pressed="false"><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="3.1" r="1.7"/><circle cx="3.2" cy="12.2" r="1.7"/><circle cx="12.8" cy="12.2" r="1.7"/><path d="M7.1 4.5 4 10.5M8.9 4.5 12 10.5M4.9 12.2h6.2"/></svg><span>Display Agents</span></button>
@@ -199,6 +233,7 @@ pub const INDEX_BODY: &str = r#"
 
     <section class="trader-mid-pane" id="traderMidPane" aria-label="Trader Workspace" aria-hidden="true" inert></section>
     <section class="sc-mid-pane" id="skillcreatorMidPane" aria-label="Skillcreator Workspace" aria-hidden="true" inert></section>
+    <section class="content-mid-pane" id="contentMidPane" aria-label="Content Workspace" aria-hidden="true" inert></section>
 
     <section class="ytm-pane" id="ytmPane" aria-label="YouTube Music" aria-hidden="true" inert>
       <div class="ytm-phone">
@@ -355,6 +390,31 @@ pub const SETTINGS_BODY: &str = r#"
             </div>
             <div class="cli" data-id="agy" data-state="off">
               <div class="prov-row"><i class="prov-dot" aria-hidden="true"></i><span class="prov-name">Antigravity CLI</span><span class="cli-ver"></span><button type="button" class="cli-act" aria-label="Connect Antigravity CLI"><span class="pa ca-connect">Connect</span><span class="pa ca-update">Update</span><i class="go-spin" aria-hidden="true"></i></button></div>
+            </div>
+          </div></div>
+        </div>
+        <div class="grp">
+          <button type="button" class="grp-head" aria-expanded="false" aria-controls="tradeList"><span>Trading accounts</span><svg class="chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg></button>
+          <div class="grp-body" id="tradeList"><div class="grp-inner">
+            <div class="prov tacct" data-trading="" data-id="alpaca-paper" data-state="off">
+              <div class="prov-row"><i class="prov-dot" aria-hidden="true"></i><span class="prov-name">Alpaca</span><span class="prov-tag">Paper</span><button type="button" class="prov-act" aria-expanded="false" aria-label="Connect Alpaca"><span class="pa pa-connect">Connect</span><span class="pa pa-on">Connected</span><span class="pa pa-off">Disconnect</span></button></div>
+              <div class="prov-form"><div class="prov-form-in">
+                <div class="prov-field"><input type="text" class="prov-key tacct-id" placeholder="Key ID" aria-label="Alpaca paper key ID" autocomplete="off" spellcheck="false" maxlength="128"></div>
+                <div class="prov-field"><input type="password" class="prov-key tacct-secret" placeholder="Secret key" aria-label="Alpaca paper secret key" autocomplete="off" spellcheck="false" maxlength="256"><button type="button" class="prov-go" aria-label="Connect Alpaca"><svg class="go-arrow" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6h7M6.5 3l3 3-3 3"/></svg><i class="go-spin" aria-hidden="true"></i></button></div>
+                <div class="tacct-err" role="status" aria-live="polite"></div>
+              </div></div>
+            </div>
+          </div></div>
+        </div>
+        <div class="grp">
+          <button type="button" class="grp-head" aria-expanded="false" aria-controls="contentProvList"><span>Content providers</span><svg class="chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5L8 6l-3.5 3.5"/></svg></button>
+          <div class="grp-body" id="contentProvList"><div class="grp-inner">
+            <div class="prov cprov" data-content-prov="" data-id="fal" data-state="off">
+              <div class="prov-row"><i class="prov-dot" aria-hidden="true"></i><span class="prov-name">fal.ai</span><span class="prov-tag">Image &amp; Video</span><button type="button" class="prov-act" aria-expanded="false" aria-label="Connect fal.ai"><span class="pa pa-connect">Connect</span><span class="pa pa-on">Connected</span><span class="pa pa-off">Disconnect</span></button></div>
+              <div class="prov-form"><div class="prov-form-in">
+                <div class="prov-field"><input type="password" class="prov-key" placeholder="API key" aria-label="fal.ai API key" autocomplete="off" spellcheck="false" maxlength="512"><button type="button" class="prov-go" aria-label="Connect fal.ai"><svg class="go-arrow" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6h7M6.5 3l3 3-3 3"/></svg><i class="go-spin" aria-hidden="true"></i></button></div>
+                <div class="cprov-err" role="status" aria-live="polite"></div>
+              </div></div>
             </div>
           </div></div>
         </div>

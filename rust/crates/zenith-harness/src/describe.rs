@@ -46,6 +46,9 @@ pub fn is_looking(studio: &str, name: &str, args: &Value) -> bool {
     if studio == "skillcreator" {
         return zenith_studios::skillcreator::is_looking(name, args);
     }
+    if studio == "content" {
+        return zenith_studios::content::is_looking(name, args);
+    }
     false
 }
 
@@ -70,6 +73,9 @@ pub fn describe(studio: &str, name: &str, args: &Value) -> Option<String> {
         if let Some(d) = zenith_studios::skillcreator::describe(name, args) {
             return Some(d);
         }
+    }
+    if studio == "content" {
+        return zenith_studios::content::describe(name, args);
     }
     base_describe(name, args)
 }

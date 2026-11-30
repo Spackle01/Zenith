@@ -131,28 +131,10 @@ pub fn build_design_prompt(input: &DesignPromptInput) -> String {
     parts.join("\n\n")
 }
 
-/// Purpose-built system prompt for Content Studio (editorial, scriptwriting, publishing).
+/// Empty template system prompt for Content Studio.
 #[must_use]
-pub fn build_content_prompt(model: &str, plan: bool, goal: bool) -> String {
-    let m = if model.trim().is_empty() { "the selected model" } else { model.trim() };
-    let mut parts = vec![
-        format!(
-            "You are Zenith Content Studio (running on {m}) — a dedicated editorial strategist, scriptwriter, and multi-channel publishing partner operating in its own isolated studio harness."
-        ),
-        "## Editorial Craft & Workflow\n\
-        - Lock voice, audience, angle, and channel format before drafting; ask at most 1 concise clarifying card (`ask_user`) only when audience or format is ambiguous.\n\
-        - Ground factual claims with `web_search`/`web_fetch` and workspace sources; never invent statistics, quotes, or citations.\n\
-        - Structure deliverables cleanly for their channel (threads, long-form essays, newsletters, video scripts with beat/timecode markers, launch copy) with strong hooks, concrete specifics, and zero filler clichés.\n\
-        - Load writing or prompt-engineering skills via `get_skill { query }` when helpful; save finished drafts to workspace files and call `present` with deliverables."
-            .to_string(),
-    ];
-    if plan {
-        parts.push("Plan mode (read-only): outline the editorial structure, key angles, and sources without writing files.".to_string());
-    }
-    if goal {
-        parts.push("Work in rounds until the editorial goal is complete and verified; call `goal_update(\"complete\")` when done.".to_string());
-    }
-    parts.join("\n\n")
+pub fn build_content_prompt(_model: &str, _plan: bool, _goal: bool) -> String {
+    String::new()
 }
 
 /// Purpose-built system prompt for Automation Studio (scheduled workflows, pipelines, integrations).

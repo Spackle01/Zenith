@@ -311,14 +311,55 @@ fn str_field<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or("")
 }
 
+/// Whether a slash command is allowed in the given studio & capability mask.
+#[must_use]
+pub fn is_command_allowed(key: &str, studio: &str, caps: &Value) -> bool {
+    let k = key.trim().to_ascii_lowercase();
+    let s = studio.trim().to_ascii_lowercase();
+    let studio_id = if s.is_empty() { "base" } else { s.as_str() };
+
+    // Universal chat & agent controls available in every studio
+    if matches!(
+        k.as_str(),
+        "goal" | "plan" | "stats" | "compact" | "copy" | "export" | "new" | "clear" | "stop" | "help"
+    ) {
+        return true;
+    }
+
+    let managers = bool_field(caps, "managers", studio_id == "base");
+    let design = bool_field(caps, "design", matches!(studio_id, "base" | "design"));
+
+    match studio_id {
+        "content" => false,
+        "trader" => matches!(k.as_str(), "loop" | "schedule"),
+        "skillcreator" => k == "skill-creator",
+        "design" => match k.as_str() {
+            "mode" => true,
+            "design" | "design-system" | "component" | "brand" | "preview" | "remotion" | "design-creator" => design,
+            _ => false,
+        },
+        "automation" => matches!(
+            k.as_str(),
+            "loop" | "schedule" | "review" | "debug" | "test" | "explain" | "commit" | "mode" | "plugin"
+        ),
+        _ => match k.as_str() {
+            "loop" | "schedule" | "review" | "debug" | "test" | "explain" | "commit" | "mode" | "plugin"
+            | "skill-creator" => true,
+            "design" | "design-creator" => design,
+            "managers" | "manager" => managers,
+            _ => false,
+        },
+    }
+}
+
 pub fn available_commands(caps: &Value) -> Vec<Value> {
+    let studio = str_field(caps, "studio");
     let subagents = bool_field(caps, "subagents", true);
     let brain = bool_field(caps, "brain", true);
-    let managers = bool_field(caps, "managers", true);
 
     CHAT_COMMANDS
         .iter()
-        .filter(|c| c.key != "managers" || managers)
+        .filter(|c| is_command_allowed(c.key, studio, caps))
         .map(|c| {
             if c.key == "mode" && (!subagents || !brain) {
                 let mut parts: Vec<&str> = Vec::new();
@@ -599,6 +640,8 @@ fn match_static_arg<'a>(cmd: &str, rest: &'a str) -> &'a str {
 pub fn mark_cmds<S: ::std::hash::BuildHasher>(
     html: &str,
     picked: &HashMap<String, Vec<String>, S>,
+    studio: &str,
+    caps: &Value,
 ) -> String {
     let mut out = String::with_capacity(html.len());
     let mut i = 0usize;
@@ -620,7 +663,8 @@ pub fn mark_cmds<S: ::std::hash::BuildHasher>(
         }
         let after_slash = &html[slash + 1..];
         let matched = CHAT_CMD_NAMES.iter().copied().find(|&kw| {
-            after_slash.len() >= kw.len()
+            is_command_allowed(kw, studio, caps)
+                && after_slash.len() >= kw.len()
                 && after_slash.is_char_boundary(kw.len())
                 && after_slash[..kw.len()].eq_ignore_ascii_case(kw)
                 && after_slash[kw.len()..]
@@ -857,6 +901,13 @@ pub fn arg_suggestions(p: &Value) -> Vec<Value> {
     let cmd = str_field(p, "cmd");
     let raw = str_field(p, "rest");
     let caps = p.get("caps").unwrap_or(&Value::Null);
+    let studio = {
+        let s = str_field(p, "studio");
+        if s.is_empty() { str_field(caps, "studio") } else { s }
+    };
+    if !is_command_allowed(cmd, studio, caps) {
+        return Vec::new();
+    }
     let work = str_field(p, "work");
     let acc = str_field(p, "access");
     let br = bool_field(p, "brain", false);
@@ -1090,17 +1141,32 @@ pub fn arg_suggestions(p: &Value) -> Vec<Value> {
             false,
             true,
         ),
-        "plan" => filter_arg_rows(
-            vec![
-                json!({ "name": "Architecture & module plan for", "desc": "Design modules & interfaces", "insert": "/plan Architecture & module plan for " }),
-                json!({ "name": "Refactor plan for", "desc": "Safe cleanup & migration plan", "insert": "/plan Refactor plan for " }),
-                json!({ "name": "Safe bug fix plan for", "desc": "Reproduce, isolate & patch plan", "insert": "/plan Safe bug fix plan for " }),
-            ],
-            raw,
-            cmd,
-            false,
-            true,
-        ),
+        "plan" => {
+            let rows = match studio.trim().to_ascii_lowercase().as_str() {
+                "content" => vec![
+                    json!({ "name": "Short-form video & shot list for", "desc": "Hook, scenes, prompts & pacing", "insert": "/plan Short-form video & shot list for " }),
+                    json!({ "name": "Image series & visual style for", "desc": "Consistent prompts, framing & look", "insert": "/plan Image series & visual style for " }),
+                    json!({ "name": "Multi-post campaign plan for", "desc": "Angles, formats & publishing cadence", "insert": "/plan Multi-post campaign plan for " }),
+                ],
+                "trader" => vec![
+                    json!({ "name": "Trade thesis & risk plan for", "desc": "Entry, invalidation, sizing & targets", "insert": "/plan Trade thesis & risk plan for " }),
+                    json!({ "name": "Market regime & watchlist for", "desc": "Key levels, catalysts & bias", "insert": "/plan Market regime & watchlist for " }),
+                ],
+                "design" => vec![
+                    json!({ "name": "Visual direction & layout plan for", "desc": "Typography, palette, motion & sections", "insert": "/plan Visual direction & layout plan for " }),
+                    json!({ "name": "Design system architecture for", "desc": "3-tier tokens, components & states", "insert": "/plan Design system architecture for " }),
+                ],
+                "skillcreator" => vec![
+                    json!({ "name": "Skill structure & trigger plan for", "desc": "Frontmatter, workflow & references", "insert": "/plan Skill structure & trigger plan for " }),
+                ],
+                _ => vec![
+                    json!({ "name": "Architecture & module plan for", "desc": "Design modules & interfaces", "insert": "/plan Architecture & module plan for " }),
+                    json!({ "name": "Refactor plan for", "desc": "Safe cleanup & migration plan", "insert": "/plan Refactor plan for " }),
+                    json!({ "name": "Safe bug fix plan for", "desc": "Reproduce, isolate & patch plan", "insert": "/plan Safe bug fix plan for " }),
+                ],
+            };
+            filter_arg_rows(rows, raw, cmd, false, true)
+        }
         "design-system" => filter_arg_rows(
             vec![
                 json!({ "name": "create", "desc": "Architect a 3-tier DESIGN.md + tokens + kit.html", "insert": "/design-system create ", "keepOpen": true }),
@@ -1488,6 +1554,14 @@ pub fn route_command(p: &Value) -> Value {
     .into_iter()
     .collect();
     if !valid.contains(name.as_str()) {
+        return json!({ "kind": "ask", "prompt": text });
+    }
+    let caps = p.get("caps").unwrap_or(&Value::Null);
+    let studio = {
+        let s = str_field(p, "studio");
+        if s.is_empty() { str_field(caps, "studio") } else { s }
+    };
+    if !is_command_allowed(&name, studio, caps) {
         return json!({ "kind": "ask", "prompt": text });
     }
     let rest = &after[cmd_len..];
@@ -1914,4 +1988,72 @@ pub fn mode_action_plan(p: &Value) -> Value {
         i += 1;
     }
     json!({ "kind": "apply", "actions": actions })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys_for(studio: &str) -> Vec<String> {
+        available_commands(&json!({ "studio": studio }))
+            .into_iter()
+            .filter_map(|v| v.get("key").and_then(Value::as_str).map(ToString::to_string))
+            .collect()
+    }
+
+    #[test]
+    fn studio_command_scoping_blocks_irrelevant_commands() {
+        let content = keys_for("content");
+        assert!(content.contains(&"goal".to_string()));
+        assert!(content.contains(&"plan".to_string()));
+        assert!(content.contains(&"help".to_string()));
+        for forbidden in [
+            "remotion", "design", "design-system", "component", "brand", "preview",
+            "review", "debug", "test", "explain", "commit", "managers", "plugin",
+            "skill-creator", "loop", "schedule", "mode",
+        ] {
+            assert!(!content.contains(&forbidden.to_string()), "content should not expose /{forbidden}");
+        }
+
+        let trader = keys_for("trader");
+        assert!(trader.contains(&"loop".to_string()));
+        assert!(trader.contains(&"schedule".to_string()));
+        for forbidden in [
+            "remotion", "design", "design-system", "component", "brand", "preview",
+            "review", "debug", "test", "explain", "commit", "managers", "plugin",
+            "skill-creator", "mode",
+        ] {
+            assert!(!trader.contains(&forbidden.to_string()), "trader should not expose /{forbidden}");
+        }
+
+        let design = keys_for("design");
+        assert!(design.contains(&"remotion".to_string()));
+        assert!(design.contains(&"design-system".to_string()));
+        assert!(design.contains(&"component".to_string()));
+        assert!(!design.contains(&"commit".to_string()));
+        assert!(!design.contains(&"review".to_string()));
+        assert!(!design.contains(&"managers".to_string()));
+
+        let sc = keys_for("skillcreator");
+        assert!(sc.contains(&"skill-creator".to_string()));
+        assert!(!sc.contains(&"remotion".to_string()));
+        assert!(!sc.contains(&"commit".to_string()));
+
+        let base = keys_for("base");
+        assert!(base.contains(&"commit".to_string()));
+        assert!(base.contains(&"managers".to_string()));
+        assert!(base.contains(&"design".to_string()));
+        assert!(!base.contains(&"remotion".to_string()));
+        assert!(!base.contains(&"component".to_string()));
+        assert!(!base.contains(&"preview".to_string()));
+
+        // Routing a forbidden command in trader/content falls back to plain ask
+        let r_trader = route_command(&json!({ "text": "/remotion init test", "studio": "trader" }));
+        assert_eq!(r_trader["kind"], "ask");
+        assert_eq!(r_trader["prompt"], "/remotion init test");
+
+        let r_content = route_command(&json!({ "text": "/commit fix", "studio": "content" }));
+        assert_eq!(r_content["kind"], "ask");
+        assert_eq!(r_content["prompt"], "/commit fix");
+    }
 }

@@ -112,13 +112,32 @@ The note windows and the reading view (`app/renderer/note-window.js`, `note-wind
 
 The graph in `app/renderer/brain.js` is Zenith's own code. Its force model follows d3-force (ISC License, Mike Bostock), https://github.com/d3/d3-force, and its sizes, easing and colours were modelled on how Obsidian's graph view behaves, by observing the installed app. No Obsidian code is included.
 
-## TradingView Lightweight Charts
+## Trader desk skills
 
-The Trader studio's price chart is drawn by TradingView Lightweight Charts™ v5.3.0, vendored unchanged as `app/renderer/vendor/lightweight-charts.standalone.production.js` and fed by `app/renderer/studios/trader/trader-chart.js`. The chart shows TradingView's attribution logo, which links to https://www.tradingview.com/.
+The skill files in `app/studios/trader/skills/` are written for the Zenith Trader desk. Most are based on the trading strategy and notes the user supplied (`Beta.Derneff.Strategie`, `Derneff.Trading.Tagebuch`, `Trading-Grundlagen, Workflows und Marktverhalten`). The others are adaptations of skills from the open-source repositories below: their methods and structure were rewritten for this desk's strategy, instruments and tools. Each skill names its sources and license in its header (`sources:`, `license:`).
 
-TradingView Lightweight Charts™
-Copyright (c) 2026 TradingView, Inc. https://www.tradingview.com/
+- tradermonty/claude-trading-skills, https://github.com/tradermonty/claude-trading-skills: `technical-analyst`, `agents/scenario-analyst`, `agents/strategy-reviewer`, `market-news-analyst`, `economic-calendar-fetcher`, `fxmacrodata-calendar`, `drawdown-circuit-breaker`, `exposure-coach`, `pre-trade-discipline-gate`, `trader-memory-core`, `signal-postmortem`, `trade-performance-coach`, `weekly-performance-digest`, `backtest-expert`, `strategy-pivot-designer`. MIT License, Copyright (c) 2026 TraderMonty.
+- jakeschincariol/day-trader-skill, https://github.com/jakeschincariol/day-trader-skill: `trader-news`, `trader-exit`, `trader-risk`, `trader-entry`, `trader-timemachine`. MIT License, Copyright (c) 2026 Jake Schincariol.
+- agiprolabs/claude-trading-skills, https://github.com/agiprolabs/claude-trading-skills: `regime-detection`, `exit-strategies`, `trade-journal`. MIT License, Copyright (c) 2026 AGIPro.
+- joshyattridge/smart-money-concepts, https://github.com/joshyattridge/smart-money-concepts: the definitions of swing highs and lows, BOS, CHoCH and FVG in its README. MIT License, Copyright (c) 2020 NeuralNine.
+- The bull/bear debate idea of TauricResearch/TradingAgents (Apache License 2.0), https://github.com/TauricResearch/TradingAgents, shaped the `bear-case` skill. No text or code was taken from it.
 
-Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance with the License. You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0. Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.
+The four MIT licenses above share this text:
 
-It includes parts of tslib (c) Microsoft Corporation, BSD Zero Clause License, and fancy-canvas (MIT License).
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

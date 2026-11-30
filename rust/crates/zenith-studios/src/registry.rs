@@ -2,6 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
+fn default_true() -> bool {
+    true
+}
+
 /// Studio UI & harness capability flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -12,6 +16,8 @@ pub struct StudioCapabilities {
     pub incognito: bool,
     pub stage_orb: bool,
     pub managers: bool,
+    #[serde(default = "default_true")]
+    pub docs: bool,
     pub browser: bool,
     pub files: bool,
     pub components_board: bool,
@@ -36,6 +42,7 @@ const BASE_CAPABILITIES: StudioCapabilities = StudioCapabilities {
     incognito: true,
     stage_orb: true,
     managers: true,
+    docs: true,
     browser: true,
     files: true,
     components_board: false,
@@ -49,6 +56,7 @@ const DESIGN_CAPABILITIES: StudioCapabilities = StudioCapabilities {
     incognito: false,
     stage_orb: false,
     managers: false,
+    docs: true,
     browser: false,
     files: false,
     components_board: true,
@@ -62,6 +70,7 @@ const TRADER_CAPABILITIES: StudioCapabilities = StudioCapabilities {
     incognito: false,
     stage_orb: false,
     managers: false,
+    docs: true,
     browser: false,
     files: false,
     components_board: false,
@@ -75,6 +84,7 @@ const SKILLCREATOR_CAPABILITIES: StudioCapabilities = StudioCapabilities {
     incognito: false,
     stage_orb: false,
     managers: false,
+    docs: true,
     browser: false,
     files: false,
     components_board: false,
@@ -84,12 +94,13 @@ const SKILLCREATOR_CAPABILITIES: StudioCapabilities = StudioCapabilities {
 
 const CONTENT_CAPABILITIES: StudioCapabilities = StudioCapabilities {
     subagents: false,
-    brain: true,
-    incognito: true,
+    brain: false,
+    incognito: false,
     stage_orb: false,
     managers: false,
-    browser: true,
-    files: true,
+    docs: false,
+    browser: false,
+    files: false,
     components_board: false,
     preview_board: false,
     design: false,
@@ -101,6 +112,7 @@ const AUTOMATION_CAPABILITIES: StudioCapabilities = StudioCapabilities {
     incognito: false,
     stage_orb: false,
     managers: false,
+    docs: true,
     browser: true,
     files: true,
     components_board: false,
@@ -140,8 +152,8 @@ const STUDIOS: [StudioInfo; 6] = [
     StudioInfo {
         id: "content",
         name: "Content Studio",
-        placeholder: true,
-        tagline: "Editorial, scriptwriting & multi-channel publishing studio (coming soon)",
+        placeholder: false,
+        tagline: "Empty Content studio template",
         capabilities: CONTENT_CAPABILITIES,
     },
     StudioInfo {

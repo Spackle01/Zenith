@@ -7,7 +7,7 @@ require('./crash-guard.cjs').install(); if (process.platform === 'win32') app.se
 require('./proxy.cjs').apply(app); protocol.registerSchemesAsPrivileged([{ scheme: 'zenith', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }]);
 const BG = { dark: '#000000', light: '#ffffff' }, SETTINGS = { width: 692, height: 600 };
 const APP_ICON = path.join(__dirname, 'icon.png'), WEB_PREFS = { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, spellcheck: false };
-const SETTINGS_CHANNELS = new Set(['plugins:changed', 'providers:changed', 'clis:changed', 'subagents:changed', 'decision:changed', 'instructions:changed', 'automations:changed']);
+const SETTINGS_CHANNELS = new Set(['plugins:changed', 'providers:changed', 'clis:changed', 'subagents:changed', 'decision:changed', 'instructions:changed', 'automations:changed', 'trading:changed']);
 const denied = { ok: false, error: 'Not allowed.' }, emptyBrain = { root: null, brain: '', exists: false, notes: [], folders: [], tags: [], truncated: false, count: 0 };
 const str = (v, n = 200) => (typeof v === 'string' ? v.slice(0, n) : '');
 const sameDir = (a, b) => { if (!a || !b) return false; try { return path.resolve(String(a)).toLowerCase() === path.resolve(String(b)).toLowerCase(); } catch { return false; } };
@@ -28,6 +28,7 @@ const allowedPath = (p) => (typeof p === 'string' && p.trim() ? rust.callSync('c
 const safeStudioPath = (root, relPath) => rust.callSync('core.meta.safe_studio_path', { root: root || '', path: typeof relPath === 'string' ? relPath : '' });
 const pickOpenPath = (root, preferDir) => (root ? rust.callSync('studios.designs.pick_open_path', { workspaceRoot: String(root), preferDir: String(preferDir || '') }) : '');
 const getPluginUi = () => (_pluginUi ||= require('./plugin-ui.cjs')), getProviders = () => (_providers ||= require('./providers.cjs'));
+let _trading = null; const getTrading = () => (_trading ||= require('./trading-accounts.cjs'));
 const getClis = () => (_clis ||= require('./clis.cjs')), getCatalog = () => (_catalog ||= require('./catalog.cjs'));
 const getGit = () => (_git ||= require('./git.cjs')), getAttachments = () => (_attachments ||= require('./attachments.cjs'));
 const getHistory = () => (_history ||= require('./history.cjs')), getStudios = () => (_studios ||= require('./studios/registry.cjs'));
@@ -524,8 +525,6 @@ bindRaw([
   ['designStudio:components:use', (_e, req) => getDesignStudio().components.use(req && req.id, wsPath(), req && req.targetPath)],
   ['designStudio:components:remove', (_e, id) => getDesignStudio().components.remove(String(id || ''), wsPath())],
   ['library:list', () => { const l = getLibrary(); l.reload(); const sk = (id) => { const k = l.skill(id); return k ? { id: k.id, title: k.title, own: k.source === 'extension' } : null; }; return l.presets().map((p) => ({ id: p.id, title: p.title, own: p.source === 'extension', phase: p.phase, skills: p.skills.map(sk).filter(Boolean) })); }],
-  ['trader:call', (_e, op, params) => getStudios().get('trader').engine.call(op, params)],
-  ['trader:desk', (_e, action, arg) => getStudios().get('trader').desk.handle(action, arg)],
   ['skills:list', () => getStudios().get('skillcreator').backend.listSkills()],
   ['skills:tree', () => getStudios().get('skillcreator').backend.tree()],
   ['skills:get', (_e, id) => getStudios().get('skillcreator').backend.getSkill(id)],
@@ -543,6 +542,21 @@ bindRaw([
   ['skills:proposeUpdate', (_e, obsId) => getLibrary().governance.proposeUpdate(obsId)],
   ['skills:approveProposal', (_e, obsId) => getLibrary().governance.approveProposal(obsId)],
   ['skills:dismissProposal', (_e, obsId, reason) => getLibrary().governance.dismissProposal(obsId, reason)],
+  ['content:projects:list', () => getStudios().get('content').backend.listProjects()],
+  ['content:projects:create', (_e, name) => getStudios().get('content').backend.createProject(name)],
+  ['content:projects:rename', (_e, id, name) => getStudios().get('content').backend.renameProject(id, name)],
+  ['content:projects:select', (_e, id) => getStudios().get('content').backend.selectProject(id)],
+  ['content:projects:delete', (_e, id) => getStudios().get('content').backend.deleteProject(id)],
+  ['content:projects:files', (_e, id) => getStudios().get('content').backend.listProjectFiles(id)],
+  ['content:projects:addFile', (_e, id, req) => getStudios().get('content').backend.addProjectFile(id, req)],
+  ['content:projects:removeFile', (_e, id, name) => getStudios().get('content').backend.removeProjectFile(id, name)],
+  ['content:chats:list', (_e, projectId) => getStudios().get('content').backend.listChats(projectId)],
+  ['content:chats:get', (_e, projectId, chatId) => getStudios().get('content').backend.getChat(projectId, chatId)],
+  ['content:chats:save', (_e, projectId, chat) => getStudios().get('content').backend.saveChat(projectId, chat)],
+  ['content:chats:delete', (_e, projectId, chatId) => getStudios().get('content').backend.deleteChat(projectId, chatId)],
+  ['content:providers:list', () => require('./studios/content/providers.cjs').list()],
+  ['content:providers:connect', async (_e, id, key) => { const p = require('./studios/content/providers.cjs'); const r = await p.connect(id, key); if (r.ok) broadcast('content:providers:changed', p.list()); return r; }],
+  ['content:providers:disconnect', (_e, id) => { const p = require('./studios/content/providers.cjs'); const r = p.disconnect(id); if (r.ok) broadcast('content:providers:changed', p.list()); return r; }],
   ['maskot:state', () => getMaskot().state()],
   ['maskot:setEnabled', (_e, on) => getMaskot().setEnabled(Boolean(on))],
   ['maskot:reset', () => getMaskot().resetPosition()],
@@ -554,6 +568,16 @@ bindRaw([
   ['subagents:set', (_e, p) => { const s = getCatalog().setPrefs(p); broadcast('subagents:changed', s); return s; }],
   ['providers:connect', async (_e, id, key) => { const r = await getProviders().connect(id, key); if (r.ok) { broadcastProviders(); if (id === 'typesafe' && !getDecision().prefs().enabled) { getDecision().setPrefs({ enabled: true }); broadcastDecision(); } } return r; }],
   ['providers:disconnect', (_e, id) => { const r = getProviders().disconnect(id); if (r.ok) broadcastProviders(); return r; }],
+  ['trading:list', () => getTrading().list()],
+  ['trader:agent', (_e, id) => require('./studios/trader/harness.cjs').agentCard(str(id, 40))],
+  ['trader:desk:start', () => { const d = require('./studios/trader/desk-service.cjs'); d.setSender((s) => broadcast('trader:desk:changed', s)); return d.start(); }],
+  ['trader:desk:stop', () => require('./studios/trader/desk-service.cjs').stop()],
+  ['trader:desk:status', () => require('./studios/trader/desk-service.cjs').status()],
+  ['trading:fills', async (_e, id) => { const r = await getTrading().fills(str(id, 40)); if (r.error === 'invalid') broadcast('trading:changed', getTrading().list()); return r; }],
+  ['trading:account', async (_e, id) => { const r = await getTrading().account(str(id, 40)); if (r.error === 'invalid') broadcast('trading:changed', getTrading().list()); return r; }],
+  ['trading:verify', async (_e, id) => { const l = await getTrading().verify(str(id, 40)); broadcast('trading:changed', l); return l; }],
+  ['trading:connect', async (_e, id, input) => { const r = await getTrading().connect(str(id, 40), input && typeof input === 'object' ? { keyId: input.keyId, secret: input.secret } : {}); if (r.ok) broadcast('trading:changed', getTrading().list()); return r; }],
+  ['trading:disconnect', (_e, id) => { const r = getTrading().disconnect(str(id, 40)); if (r.ok) broadcast('trading:changed', getTrading().list()); return r; }],
   ['decision:get', () => getDecision().status()],
   ['decision:set', (_e, p) => { getDecision().setPrefs(p); return broadcastDecision(); }],
   ['decision:test', () => getDecision().test()],
@@ -602,6 +626,7 @@ ipcMain.on('theme:set', (_e, theme) => {
 });
 app.on('before-quit', (event) => {
   quitting = true; automations.stop();
+  try { require('./studios/trader/desk-service.cjs').stop(); } catch {}
   if (_maskot) _maskot.destroy();
   if (tray && !tray.isDestroyed()) { tray.destroy(); tray = null; }
   if (_chat) _chat.cancelAll(); if (_updater) _updater.stop(); if (pluginsDisposed) return; event.preventDefault(); if (pluginsDisposing) return; pluginsDisposing = true;

@@ -166,6 +166,10 @@ function send(contents, req) {
     if (usesSwarm && !planning && !req.automation && swarm.runningChildren('main').length) swarm.stopAll('Agent mode was selected');
     const latest = messages[messages.length - 1].content;
     let root = rootOf();
+    if (studioMod.id === 'content' && req && req.projectId && studioMod.backend && typeof studioMod.backend.projectDir === 'function') {
+      const contentDir = studioMod.backend.projectDir(req.projectId);
+      if (contentDir) root = contentDir;
+    }
     if (prep.projectHint && !root) {
       try { const ensured = projects.ensure(prep.projectHint); if (ensured && ensured.ok && ensured.project) { root = rootOf(); if (ensured.created) job.emit('step', 'Created folder ' + ensured.project.name); } } catch (e) {}
     }

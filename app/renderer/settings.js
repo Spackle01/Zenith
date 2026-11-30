@@ -60,7 +60,7 @@
     for (const p of provs) if (provList?.contains(p.el)) { const hit = !qr || p.name.toLowerCase().includes(qr); p.el.hidden = !hit; if (hit) shown++; }
     if (provNone) provNone.hidden = !(qr && shown === 0); if (provList) provList.toggleAttribute('data-fade', provList.scrollHeight > provList.clientHeight + 2);
   }
-  document.querySelectorAll('.prov').forEach(adoptProv); provSearch?.addEventListener('input', filterProvs);
+  document.querySelectorAll('.prov:not([data-trading]):not([data-content-prov])').forEach(adoptProv); provSearch?.addEventListener('input', filterProvs);
   let fQ = false; if (provList && 'ResizeObserver' in window) new ResizeObserver(() => { if (!fQ) { fQ = true; requestAnimationFrame(() => { fQ = false; filterProvs(); }); } }).observe(provList);
   if (shell?.providers) {
     shell.providers.list().then((list) => {
@@ -69,6 +69,65 @@
       if (provSearchWrap) provSearchWrap.hidden = provs.length <= 6; filterProvs(); provPaint(items);
     }).catch(() => {}); shell.providers.onChange((l) => { provPaint(l); refreshDecision(); });
   }
+  // Trading accounts: two fields (key ID + secret). Keys go straight to the main process, which checks them
+  // against the broker's paper endpoint and stores them encrypted; they are never read back into this window.
+  const TACCT_ERR = { invalid: 'Alpaca refused these keys. Use the paper key ID and secret from the same generation.', network: 'Could not reach Alpaca. Check the connection and try again.', storage: 'This computer cannot store keys securely right now.', unknown: 'Unknown account.' };
+  const taccts = [...document.querySelectorAll('.prov[data-trading]')].map((el) => ({ el, id: el.dataset.id, name: el.querySelector('.prov-name').textContent, act: el.querySelector('.prov-act'), keyId: el.querySelector('.tacct-id'), secret: el.querySelector('.tacct-secret'), go: el.querySelector('.prov-go'), fields: [...el.querySelectorAll('.prov-field')], err: el.querySelector('.tacct-err'), tag: el.querySelector('.prov-tag') }));
+  const money = (v, cur) => { const n = Number(v); if (!Number.isFinite(n)) return ''; try { return new Intl.NumberFormat('en-US', { style: 'currency', currency: cur || 'USD', maximumFractionDigits: 0 }).format(n); } catch (e) { return String(Math.round(n)); } };
+  function taState(t, s) { t.el.dataset.state = s; t.act.setAttribute('aria-expanded', s === 'form' || s === 'busy'); t.act.setAttribute('aria-label', (s === 'on' ? 'Disconnect ' : 'Connect ') + t.name); [t.keyId, t.secret, t.go].forEach((n) => { n.tabIndex = (s === 'form' || s === 'busy') ? 0 : -1; }); if (s !== 'form' && s !== 'busy') t.err.textContent = ''; }
+  const taClear = (t) => { t.keyId.value = ''; t.secret.value = ''; };
+  const taTag = (t, item) => { const eq = item?.connected && item.account ? money(item.account.equity || item.account.cash, item.account.currency) : ''; t.tag.textContent = eq ? `Paper · ${eq}` : 'Paper'; };
+  function taPaint(list) { (list || []).forEach((item) => { const t = taccts.find((x) => x.id === item.id); if (!t) return; taTag(t, item); if (t.el.dataset.state === 'busy' || t.el.dataset.state === 'form') return; taState(t, item.connected ? 'on' : 'off'); }); }
+  async function taSubmit(t) {
+    if (t.el.dataset.state !== 'form') return;
+    const keyId = t.keyId.value.trim(), secret = t.secret.value.trim();
+    if (!keyId || !secret || !shell?.trading) { const f = !keyId ? t.fields[0] : t.fields[1]; pulseAttr(f, 'data-err', 900); return (!keyId ? t.keyId : t.secret).focus(); }
+    t.err.textContent = ''; taState(t, 'busy');
+    const r = await shell.trading.connect(t.id, { keyId, secret }).catch(() => ({ ok: false, error: 'network' }));
+    if (r?.ok) { taClear(t); taState(t, 'on'); taTag(t, { connected: true, account: r.account }); pulseAttr(t.el, 'data-pop'); t.act.focus({ preventScroll: true }); }
+    else { taState(t, 'form'); t.fields.forEach((f) => pulseAttr(f, 'data-err', 900)); t.err.textContent = TACCT_ERR[r?.error] || TACCT_ERR.network; t.secret.focus(); }
+  }
+  taccts.forEach((t) => {
+    taState(t, 'off');
+    t.act.addEventListener('click', async () => {
+      const s = t.el.dataset.state;
+      if (s === 'off') { taState(t, 'form'); requestAnimationFrame(() => t.keyId.focus({ preventScroll: true })); }
+      else if (s === 'form') { taClear(t); taState(t, 'off'); }
+      else if (s === 'on' && shell?.trading) { const r = await shell.trading.disconnect(t.id).catch(() => null); if (r?.ok) { taState(t, 'off'); taTag(t, null); } }
+    });
+    t.go.addEventListener('click', () => taSubmit(t));
+    t.keyId.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); t.secret.focus(); } });
+    t.secret.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); taSubmit(t); } });
+    [t.keyId, t.secret].forEach((n) => n.addEventListener('keydown', (e) => { if (e.key === 'Escape' && t.el.dataset.state === 'form') { e.stopPropagation(); taClear(t); taState(t, 'off'); t.act.focus(); } }));
+  });
+  if (shell?.trading && taccts.length) { shell.trading.list().then(taPaint).catch(() => {}); shell.trading.onChange(taPaint); }
+  // Content providers (e.g. fal.ai). API keys go straight to the main process, verified and stored encrypted.
+  const CPROV_ERR = { invalid: 'Invalid API key. Check your key and try again.', network: 'Could not reach provider. Check your connection and try again.', storage: 'This computer cannot store keys securely right now.', unknown: 'Unknown provider.' };
+  const cprovs = [...document.querySelectorAll('.prov[data-content-prov]')].map((el) => ({ el, id: el.dataset.id, name: el.querySelector('.prov-name').textContent, act: el.querySelector('.prov-act'), key: el.querySelector('.prov-key'), go: el.querySelector('.prov-go'), field: el.querySelector('.prov-field'), err: el.querySelector('.cprov-err') }));
+  function cpState(c, s) { c.el.dataset.state = s; c.act.setAttribute('aria-expanded', s === 'form' || s === 'busy'); c.act.setAttribute('aria-label', (s === 'on' ? 'Disconnect ' : 'Connect ') + c.name); c.key.tabIndex = c.go.tabIndex = (s === 'form' || s === 'busy') ? 0 : -1; if (s !== 'form' && s !== 'busy' && c.err) c.err.textContent = ''; }
+  function cpPaint(list) { (list || []).forEach((item) => { const c = cprovs.find((x) => x.id === item.id); if (!c || c.el.dataset.state === 'busy' || c.el.dataset.state === 'form') return; cpState(c, item.connected ? 'on' : 'off'); }); }
+  async function cpSubmit(c) {
+    if (c.el.dataset.state !== 'form') return;
+    const key = c.key.value.trim();
+    if (!key || !shell?.content?.providers) { pulseAttr(c.field, 'data-err', 900); return c.key.focus(); }
+    if (c.err) c.err.textContent = '';
+    cpState(c, 'busy');
+    const r = await shell.content.providers.connect(c.id, key).catch(() => ({ ok: false, error: 'network' }));
+    if (r?.ok) { c.key.value = ''; cpState(c, 'on'); pulseAttr(c.el, 'data-pop'); c.act.focus({ preventScroll: true }); }
+    else { cpState(c, 'form'); pulseAttr(c.field, 'data-err', 900); if (c.err) c.err.textContent = CPROV_ERR[r?.error] || CPROV_ERR.network; c.key.focus(); }
+  }
+  cprovs.forEach((c) => {
+    cpState(c, 'off');
+    c.act.addEventListener('click', async () => {
+      const s = c.el.dataset.state;
+      if (s === 'off') { cpState(c, 'form'); requestAnimationFrame(() => c.key.focus({ preventScroll: true })); }
+      else if (s === 'form') { c.key.value = ''; cpState(c, 'off'); }
+      else if (s === 'on' && shell?.content?.providers) { const r = await shell.content.providers.disconnect(c.id).catch(() => null); if (r?.ok) cpState(c, 'off'); }
+    });
+    c.go.addEventListener('click', () => cpSubmit(c));
+    c.key.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); cpSubmit(c); } else if (e.key === 'Escape' && c.el.dataset.state === 'form') { e.stopPropagation(); c.key.value = ''; cpState(c, 'off'); c.act.focus(); } });
+  });
+  if (shell?.content?.providers && cprovs.length) { shell.content.providers.list().then(cpPaint).catch(() => {}); shell.content.providers.onChange(cpPaint); }
   const useSw = q('decisionUse'), paintDecision = (s) => { if (useSw) { useSw.setAttribute('aria-checked', String(Boolean(s?.enabled))); useSw.disabled = !(s?.connected); } };
   const refreshDecision = () => shell?.decision?.get().then(paintDecision).catch(() => {});
   useSw?.addEventListener('click', async () => { if (!shell?.decision || useSw.disabled) return; const on = useSw.getAttribute('aria-checked') !== 'true'; useSw.setAttribute('aria-checked', String(on)); try { paintDecision(await shell.decision.set({ enabled: on })); } catch (e) { useSw.setAttribute('aria-checked', String(!on)); } });

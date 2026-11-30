@@ -49,7 +49,7 @@ if (updApi) {
 } else updBtn.hidden = true;
 const pickedCmdArgs = new Map();
 function rememberCmdArg(cmd, arg) { const k = String(cmd || '').toLowerCase(), v = String(arg || '').trim(); if (k && v) (pickedCmdArgs.get(k) || pickedCmdArgs.set(k, new Set()).get(k)).add(v); }
-const pickedJson = () => Object.fromEntries([...pickedCmdArgs].map(([k, s]) => [k, [...s]])), markCmds = (html) => W.call('ui.app.cmd.mark', { html, picked: pickedJson() });
+const pickedJson = () => Object.fromEntries([...pickedCmdArgs].map(([k, s]) => [k, [...s]])), markCmds = (html) => { const studio = document.querySelector('.app')?.dataset?.studio || 'base', caps = window.ZSTUDIOS?.capabilitiesOf?.(studio) || {}; return W.call('ui.app.cmd.mark', { html, picked: pickedJson(), studio, caps }); };
 const bezier = (x1, y1, x2, y2) => (t) => W.call('ui.app.state.bezier', { x1, y1, x2, y2, t });
 let swarmList = [];
 const reheat = (v) => { W.call('ui.app.swarm.reheat', { v }); wake(); };
@@ -257,7 +257,7 @@ async function designList() {
 window.zenith?.designs?.onChange?.(() => { designCache = null; });
 const PB = (() => {
   const host = byId('pb'), picker = byId('filePick'), EASE = bezier(0.77, 0, 0.175, 1), SOURCES = SH.sources, EFFORTS = ['Low', 'Medium', 'High', 'Extra', 'Max'], MODEL_KEY = 'zenith-model';
-  const studioCaps = () => (typeof Studios !== 'undefined' && Studios.capabilities ? Studios.capabilities() : { subagents: true, brain: true, incognito: true, managers: true });
+  const studioCaps = () => { const studio = appEl?.dataset?.studio || 'base'; return { ...(window.ZSTUDIOS?.capabilitiesOf?.(studio) || { subagents: true, brain: true, incognito: true, managers: true, docs: true }), studio }; };
   const storedModel = () => { try { const m = JSON.parse(localStorage.getItem(MODEL_KEY) || 'null'); return m?.key && m.name ? m : null; } catch (e) { return null; } };
   let catalog = { api: [], subs: [] }, pluginRows = null, pluginLoading = false, menu = null, menuKind = null, menuSig = '', glow = null, rowsEl = null, curList = [], mScroll = null;
   const openProv = new Set(), st = { attachments: [], model: storedModel(), plusOpen: false, modelOpen: false, effortOpen: false, effortIndex: 2, dismissed: false, active: 0, listening: false, busy: false, onSend: null, onStop: null, onModel: null }, typing = { energy: 0, strokes: 0 };
@@ -284,9 +284,9 @@ const PB = (() => {
     return W.call('ui.app.cmd.args', { cmd, rest, caps: studioCaps(), work: WorkMode.get(), access: accessMode(), brain: BrainMode.get(), incognito: incognitoOn, gitAuto: snap?.isRepo && snap.total > 0 ? GitUI.suggest() : '', gitTotal: snap?.total || 0, gitFiles: snap?.files || [] });
   }
   function openKind() {
-    if (st.plusOpen) return 'at'; const tok = parsedTokens();
-    if (tok.plugin) { if (!pluginRows && !pluginLoading) { pluginLoading = true; Promise.resolve(window.zenith?.plugins?.list?.() || []).then((l) => { pluginRows = Array.isArray(l) ? l : []; pluginLoading = false; if (openKind() === 'plugin') renderMenu(); }).catch(() => { pluginRows = []; pluginLoading = false; }); } return 'plugin'; }
-    if (tok.design) { if (!designCache) designList().then(() => { if (openKind() === 'design') renderMenu(); }); return 'design'; }
+    if (st.plusOpen) return 'at'; const tok = parsedTokens(), caps = studioCaps();
+    if (tok.plugin && W.call('ui.app.cmd.available', caps).some((c) => c.key === 'plugin')) { if (!pluginRows && !pluginLoading) { pluginLoading = true; Promise.resolve(window.zenith?.plugins?.list?.() || []).then((l) => { pluginRows = Array.isArray(l) ? l : []; pluginLoading = false; if (openKind() === 'plugin') renderMenu(); }).catch(() => { pluginRows = []; pluginLoading = false; }); } return 'plugin'; }
+    if (tok.design && caps.design !== false) { if (!designCache) designList().then(() => { if (openKind() === 'design') renderMenu(); }); return 'design'; }
     if (tok.arg && argSuggestions(tok.arg.cmd, tok.arg.rest).length) return 'arg'; return tok.token ? tok.token.kind : (st.modelOpen ? 'model' : st.effortOpen ? 'effort' : null);
   }
   function listFor(kind) {
@@ -294,7 +294,7 @@ const PB = (() => {
     if (kind === 'design') { designCache?.forEach((d) => rememberCmdArg('design', d.name)); return W.call('ui.app.pb.menu_list', { kind, query: tok.design?.query || '', designs: designCache }); }
     if (kind === 'plugin') { pluginRows?.forEach((p) => rememberCmdArg('plugin', p.id)); return W.call('ui.app.pb.menu_list', { kind, query: tok.plugin?.query || '', plugins: pluginRows }); }
     const qStr = st.plusOpen ? '' : (tok.token?.query || '');
-    if (kind === 'at') { const c = studioCaps(); return SOURCES.filter((s) => !(s.key === 'swarm' && !c.subagents) && !(s.key === 'memory' && !c.brain) && s.name.toLowerCase().includes(qStr)); }
+    if (kind === 'at') { const c = studioCaps(); return SOURCES.filter((s) => !(s.key === 'swarm' && !c.subagents) && !(s.key === 'memory' && !c.brain) && !((s.key === 'workspace' || s.key === 'terminal') && c.files === false) && s.name.toLowerCase().includes(qStr)); }
     if (kind === 'slash') return W.call('ui.app.cmd.available', studioCaps()).filter((c) => c.name.slice(1).startsWith(qStr));
     return kind === 'arg' && tok.arg ? argSuggestions(tok.arg.cmd, tok.arg.rest) : [];
   }
@@ -417,7 +417,7 @@ const PB = (() => {
     }
     input.focus();
   }
-  const hasF = (e) => Boolean(e.dataTransfer) && [...(e.dataTransfer.types || [])].includes('Files'), ownDrop = (e) => Boolean(e?.target?.closest?.('#managersPane, #dsPreviewPane'));
+  const hasF = (e) => Boolean(e.dataTransfer) && [...(e.dataTransfer.types || [])].includes('Files'), ownDrop = (e) => Boolean(e?.target?.closest?.('#managersPane, #dsPreviewPane, #contentAttBox'));
   let dropDepth = 0, picking = false, dictSeq = 0;
   window.addEventListener('dragenter', (e) => { if (hasF(e) && !ownDrop(e)) { dropDepth++; host.toggleAttribute('data-drop', true); } });
   window.addEventListener('dragover', (e) => { if (hasF(e) && !ownDrop(e)) e.preventDefault(); });
@@ -553,6 +553,10 @@ const newId = () => window.crypto?.randomUUID?.() || ('r' + Date.now().toString(
 let mdScratch = null;
 const studioChats = new Map();
 let activeStudioId = 'base';
+let activeContentProjectId = '';
+const activeChatKey = (studioId = activeStudioId) => (studioId === 'content' && activeContentProjectId ? `content:${activeContentProjectId}` : studioId);
+const getBusyContentProjectIds = () => [...studioChats.values()].filter((s) => s.id.startsWith('content:') && s.current && !s.current.finished).map((s) => s.id.slice(8));
+const notifyContentBusy = () => document.dispatchEvent(new CustomEvent('zenith-content-busy', { detail: { projectIds: getBusyContentProjectIds() } }));
 function makeStudioState(id) {
   const sid = newId();
   return {
@@ -562,22 +566,20 @@ function makeStudioState(id) {
   };
 }
 function studioState(id) {
-  const k = String(id || activeStudioId || 'base');
+  const k = String(id || activeChatKey() || 'base');
   let st = studioChats.get(k);
   if (!st) { st = makeStudioState(k); studioChats.set(k, st); }
   return st;
 }
-function activeChat() { return studioState(activeStudioId); }
-const logContainerFor = (st) => (st && st.id !== activeStudioId ? st.store : logEl);
+function activeChat() { return studioState(activeChatKey()); }
+const isVisibleState = (st) => Boolean(st && st.id === activeChatKey());
+const logContainerFor = (st) => (st && !isVisibleState(st) ? st.store : logEl);
 const anyStudioBusy = () => [...studioChats.values()].some((s) => Boolean(s.current && !s.current.finished));
-function switchStudioChat(nextId) {
-  const prev = activeChat();
-  const next = studioState(nextId);
+function swapChatState(prev, next) {
   if (prev === next) return;
   prev.scrollTop = logEl.scrollTop;
   prev.stickBottom = stickBottom;
   prev.store.replaceChildren(...logEl.childNodes);
-  activeStudioId = next.id;
   logEl.replaceChildren(...next.store.childNodes);
   stickBottom = next.stickBottom;
   requestAnimationFrame(() => {
@@ -591,6 +593,34 @@ function switchStudioChat(nextId) {
   BM.refresh();
   HM.refresh();
   Studios?.paintBusy?.();
+  notifyContentBusy();
+}
+function switchStudioChat(nextId) {
+  const prev = activeChat();
+  activeStudioId = nextId;
+  const next = studioState(activeChatKey(nextId));
+  swapChatState(prev, next);
+}
+function switchContentProject(projectId, latestDoc) {
+  const nextPid = String(projectId || '');
+  if (nextPid === activeContentProjectId && !latestDoc) return;
+  const prev = activeStudioId === 'content' ? activeChat() : null;
+  activeContentProjectId = nextPid;
+  if (activeStudioId !== 'content') return;
+  const next = studioState(activeChatKey('content'));
+  swapChatState(prev, next);
+  if (latestDoc && next.history.length === 0 && !next.current) {
+    openChat(latestDoc);
+  }
+}
+function removeContentProjectState(projectId) {
+  const key = `content:${String(projectId || '')}`;
+  const st = studioChats.get(key);
+  if (st) {
+    endCurrent(st);
+    studioChats.delete(key);
+  }
+  notifyContentBusy();
 }
 const fmtMsg = (s) => W.call('ui.app.fmt_msg', { text: s, picked: pickedJson() }).html;
 const renderMDMarkup = (el, text) => { el.innerHTML = window.ZMD ? ZMD.render(text) : fmtMsg(text); };
@@ -619,10 +649,11 @@ function chatFinish(c) {
     else { st.history.push({ role: 'assistant', content: '[The user stopped this turn before an answer came back.]' }); if (!c.incognito) saveChat(st); }
   }
   st.current = null;
-  const visible = st.id === activeStudioId;
+  const visible = isVisibleState(st);
   if (visible) { syncMainAgentToWasm(); wake(); PB.setBusy(false); scroll(); Loop.idle(); }
   settleNotes(c);
   Studios?.paintBusy?.();
+  notifyContentBusy();
 }
 function chatReveal(c) {
   if (c.raf) return; let skip = 0;
@@ -632,17 +663,15 @@ function chatReveal(c) {
     if (skip > 0) { skip--; return (c.raf = requestAnimationFrame(step)); }
     const rv = W.call('ui.app.state.chat_reveal', { gap, spentMs: 0 });
     s.shown += rv.step;
-    const t0 = performance.now(); renderMD(s.el, s.text.slice(0, s.shown)); if (st.id === activeStudioId) scroll();
+    const t0 = performance.now(); renderMD(s.el, s.text.slice(0, s.shown)); if (isVisibleState(st)) scroll();
     skip = W.call('ui.app.state.chat_reveal', { gap: 0, spentMs: performance.now() - t0 }).skip; c.raf = requestAnimationFrame(step);
   }; c.raf = requestAnimationFrame(step);
 }
 function onChatEvent(ev) {
-  let st = ev?.studio ? studioState(ev.studio) : null;
-  if (!st || !st.current || st.current.id !== ev?.id) {
-    st = [...studioChats.values()].find((s) => s.current && s.current.id === ev?.id) || null;
-  }
+  let st = [...studioChats.values()].find((s) => s.current && s.current.id === ev?.id) || null;
+  if (!st && ev?.studio) st = studioState(ev.studio);
   const c = st?.current; if (!c || ev?.id !== c.id) return;
-  const targetLog = logContainerFor(st), visible = st.id === activeStudioId;
+  const targetLog = logContainerFor(st), visible = isVisibleState(st);
   if (visible && ['delta', 'step', 'todo', 'present', 'changes'].includes(ev.type)) agentOrb.poke(ev.type);
   if (ev.type === 'delta' && ev.text) {
     c.text += ev.text; let t = ev.text;
@@ -906,7 +935,7 @@ async function exportChat() {
   await copyChat();
 }
 function showHelp(topic) {
-  const res = W.call('ui.app.cmd.help', { topic: topic || '', caps: Studios?.capabilities?.() || { subagents: true, brain: true, managers: true } });
+  const res = W.call('ui.app.cmd.help', { topic: topic || '', caps: { ...(Studios?.capabilities?.() || { subagents: true, brain: true, managers: true }), studio: Studios?.get?.() || 'base' } });
   cmdCard(res.title, (card) => {
     const w = Object.assign(document.createElement('div'), { innerHTML: res.html }); while (w.firstChild) card.appendChild(w.firstChild);
     card.querySelectorAll('.cmd-pill[data-ex]').forEach((b) => b.addEventListener('click', () => { card.remove(); const ex = b.dataset.ex; ex.endsWith(' ') ? PB.setDraft(ex) : handleSend(ex, { attachments: [], model: PB.model(), effort: PB.effort(), autoText: false }); }));
@@ -993,10 +1022,12 @@ function skillCreatorPrompt(idea) {
 }
 async function handleSend(text, meta) {
   if (!text) return;
-  const cmd = /^(?:goal|loop|plan|review|debug|test|explain|commit|mode|compact|copy|export|stats|schedule|help|new|clear|stop|plugin|design-creator|design-system|component|brand|preview|skill-creator|design|manager|managers)\b/.exec(text.trim().slice(1)), name = cmd ? cmd[0] : '';
+  const studioId = Studios?.get ? Studios.get() : 'base';
+  const caps = { ...(Studios?.capabilities?.() || {}), studio: studioId };
+  const cmd = /^(?:goal|loop|plan|review|debug|test|explain|commit|mode|compact|copy|export|stats|schedule|help|new|clear|stop|plugin|design-creator|design-system|component|brand|preview|remotion|skill-creator|design|manager|managers)\b/.exec(text.trim().slice(1)), name = cmd ? cmd[0] : '';
   const arg = name ? text.trim().slice(1 + name.length).trim() : '';
-  if (text.trim().startsWith('/') && name === 'skill-creator') return ask(skillCreatorPrompt(arg), meta, { work: 'agent' }, text);
-  const designs = /^\/design(?:\s+|$)/i.test(text.trim()) ? await designList() : [], res = W.call('ui.app.cmd.route', { text, work: WorkMode.get(), designs });
+  if (text.trim().startsWith('/') && name === 'skill-creator' && (studioId === 'base' || studioId === 'skillcreator')) return ask(skillCreatorPrompt(arg), meta, { work: 'agent' }, text);
+  const designs = caps.design !== false && /^\/design(?:\s+|$)/i.test(text.trim()) ? await designList() : [], res = W.call('ui.app.cmd.route', { text, work: WorkMode.get(), designs, studio: studioId, caps });
   switch (res.kind) {
     case 'stop': Loop.stop(true); return stopChat(); case 'stop_only': return stopChat(); case 'new': Loop.stop(true); return newChat(); case 'help': return showHelp(res.arg);
     case 'commit': return GitUI.commit(res.arg); case 'mode': return switchMode(res.arg); case 'compact': return compactChat(meta); case 'copy': return copyChat();
@@ -1010,20 +1041,24 @@ async function handleSend(text, meta) {
 }
 async function ask(text, meta, extra, shown) {
   const studioId = Studios?.get ? Studios.get() : 'base';
-  const st = studioState(studioId);
+  if (studioId === 'content' && !activeContentProjectId && window.ZCONTENT_STUDIO?.ensureActiveProject) {
+    await window.ZCONTENT_STUDIO.ensureActiveProject();
+  }
+  const st = studioState(activeChatKey(studioId));
   if (st.current || (!meta.model && studioId !== 'trader') || !shell?.chat) { if (!st.current) { PB.setDraft(shown || text); shell?.settings?.open(); } return; }
   HM.show(false); if (meta.model) st.lastModel = meta.model;
   const files = (meta.attachments || []).filter((f) => f?.path).map((f) => ({ name: f.name, path: f.path, image: f.image === true }));
   const targetLog = logContainerFor(st);
   targetLog.appendChild(userMessage(meta.autoText ? '' : (shown || text), files));
-  if (st.id === activeStudioId) { stickBottom = true; scroll(true); PB.setBusy(true); }
+  if (isVisibleState(st)) { stickBottom = true; scroll(true); PB.setBusy(true); }
   st.history.push(files.length ? { role: 'user', content: text, attachments: files } : { role: 'user', content: text }); reheat(0.15);
   const caps = Studios?.capabilities ? Studios.capabilities() : { subagents: true, brain: true, incognito: true };
   const useIncog = Boolean(caps.incognito && incognitoOn), work = !caps.subagents || useIncog ? 'agent' : (extra.work || WorkMode.get());
-  const c = { id: newId(), st, work, studio: studioId, incognito: useIncog, el: null, seg: null, text: '', raf: 0, finished: false, thought: thoughtLine(targetLog), todo: null, delivered: new Set() };
+  const contentProjId = studioId === 'content' ? activeContentProjectId : '';
+  const c = { id: newId(), st, work, studio: studioId, projectId: contentProjId, incognito: useIncog, el: null, seg: null, text: '', raf: 0, finished: false, thought: thoughtLine(targetLog), todo: null, delivered: new Set() };
   st.current = c; st.mainRun = { model: meta.model ? (meta.model.name || meta.model.id || '') : '', effort: meta.effort || PB.effort() || '' };
-  syncMainAgentToWasm(); BM.refresh(); Studios?.paintBusy?.(); wake(1000);
-  try { await shell.chat.send({ id: c.id, studio: studioId, designFormat: studioId === 'design' && window.ZCHAT_FORMAT ? window.ZCHAT_FORMAT.get() : '', model: meta.model ? modelOf(meta.model) : null, messages: st.history.slice(), session: st.session, access: accessMode(), retries: retryChoice('zenith-retries', '3'), retryWait: retryChoice('zenith-retry-wait', 'normal'), effort: meta.effort || PB.effort(), brain: Boolean(caps.brain && BrainMode.get()), incognito: useIncog, ...extra, work }); }
+  syncMainAgentToWasm(); BM.refresh(); Studios?.paintBusy?.(); notifyContentBusy(); wake(1000);
+  try { await shell.chat.send({ id: c.id, studio: studioId, projectId: contentProjId || null, designFormat: studioId === 'design' && window.ZCHAT_FORMAT ? window.ZCHAT_FORMAT.get() : '', model: meta.model ? modelOf(meta.model) : null, messages: st.history.slice(), session: st.session, access: accessMode(), retries: retryChoice('zenith-retries', '3'), retryWait: retryChoice('zenith-retry-wait', 'normal'), effort: meta.effort || PB.effort(), brain: Boolean(caps.brain && BrainMode.get()), incognito: useIncog, ...extra, work }); }
   catch (e) { c.unsent = true; onChatEvent({ id: c.id, studio: studioId, type: 'error', text: 'Could not send the message.' }); }
 }
 function sendNote(text) {
@@ -1060,10 +1095,34 @@ const Drafts = (() => {
   return { set, enter, restore };
 })();
 let activeProjectId = '';
-function newChat() { const st = activeChat(); endCurrent(st); st.history.length = 0; st.delivered = []; st.changedCards = []; st.questionCards = []; st.session = st.chatId = newId(); logEl.textContent = ''; window.ZCHAT_FORMAT?.clear(); Drafts.enter(st.chatId); HM.refresh(); PB.focus(); }
+function newChat() {
+  const st = activeChat();
+  endCurrent(st); st.history.length = 0; st.delivered = []; st.changedCards = []; st.questionCards = []; st.session = st.chatId = newId();
+  logEl.textContent = ''; window.ZCHAT_FORMAT?.clear(); Drafts.enter(st.chatId); HM.refresh(); PB.focus();
+  if (activeStudioId === 'content') document.dispatchEvent(new CustomEvent('zenith-content-chats-changed', { detail: { projectId: activeContentProjectId, chatId: st.chatId } }));
+}
 byId('btnNewChat')?.addEventListener('click', newChat);
 byId('btnFastNewChat')?.addEventListener('click', newChat);
-function saveChat(st = activeChat()) { if (!incognitoOn && shell?.history && st.history.some((m) => m.role === 'assistant')) shell.history.save({ id: st.chatId, session: st.session, studio: st.id, projectId: activeProjectId || null, model: st.lastModel ? modelOf(st.lastModel) : null, messages: st.history.slice(), presented: st.delivered.slice(), changed: st.changedCards.slice(), questions: st.questionCards.slice() }).catch(() => {}); }
+function saveChat(st = activeChat()) {
+  if (incognitoOn || !st.history.some((m) => m.role === 'assistant')) return;
+  if (st.id === 'content' || st.id.startsWith('content:')) {
+    const pid = st.id.startsWith('content:') ? st.id.slice(8) : activeContentProjectId;
+    if (!pid || !shell?.content?.chats?.save) return;
+    shell.content.chats.save(pid, { id: st.chatId, session: st.session, studio: 'content', projectId: pid, model: st.lastModel ? modelOf(st.lastModel) : null, messages: st.history.slice(), presented: st.delivered.slice(), changed: st.changedCards.slice(), questions: st.questionCards.slice() })
+      .then(() => document.dispatchEvent(new CustomEvent('zenith-content-chats-changed', { detail: { projectId: pid, chatId: st.chatId } })))
+      .catch(() => {});
+    return;
+  }
+  if (shell?.history) shell.history.save({ id: st.chatId, session: st.session, studio: st.id, projectId: activeProjectId || null, model: st.lastModel ? modelOf(st.lastModel) : null, messages: st.history.slice(), presented: st.delivered.slice(), changed: st.changedCards.slice(), questions: st.questionCards.slice() }).catch(() => {});
+}
+window.ZCONTENT_CHAT = {
+  switchProject: switchContentProject,
+  removeProjectState: removeContentProjectState,
+  openChat: (doc) => openChat(doc),
+  newChat,
+  currentChatId: () => activeChat().chatId,
+  busyProjects: getBusyContentProjectIds,
+};
 function openChat(doc) {
   if (doc?.studio && doc.studio !== activeStudioId && Studios?.select) Studios.select(doc.studio);
   const st = activeChat();
@@ -1242,12 +1301,14 @@ const Studios = (() => {
     const a = STUDIOS.find((s) => s.id === activeId) || STUDIOS[0], caps = a.capabilities || {};
     if (curLbl) curLbl.textContent = a.name; btn.setAttribute('aria-label', open ? 'Close Studios' : `Studios: ${a.name}`);
     if (appEl) appEl.dataset.studio = a.id; opts.forEach((o) => o.setAttribute('aria-selected', String(o.dataset.studioOpt === a.id)));
-    const bDesign = byId('btnDesign'), bBrain = byId('btnBrain'), bIncog = byId('btnIncognito'), bBrowser = byId('btnBrowser');
-    const noDesign = caps.design === false, noBrain = caps.brain === false, noIncog = caps.incognito === false, noBrowser = caps.browser === false;
+    const bDesign = byId('btnDesign'), bBrain = byId('btnBrain'), bIncog = byId('btnIncognito'), bBrowser = byId('btnBrowser'), bManager = byId('btnManager'), bDocs = byId('btnDocs');
+    const noDesign = caps.design === false, noBrain = caps.brain === false, noIncog = caps.incognito === false, noBrowser = caps.browser === false, noManager = caps.managers === false, noDocs = caps.docs === false;
     if (bDesign) { bDesign.disabled = noDesign; bDesign.setAttribute('aria-disabled', String(noDesign)); bDesign.title = noDesign ? 'Unavailable in ' + a.name : ''; }
     if (bBrain) { bBrain.disabled = noBrain; bBrain.setAttribute('aria-disabled', String(noBrain)); bBrain.title = noBrain ? 'Unavailable in ' + a.name : 'Brain'; }
     if (bIncog) { bIncog.disabled = noIncog; bIncog.setAttribute('aria-disabled', String(noIncog)); bIncog.title = noIncog ? 'Unavailable in ' + a.name : (incognitoOn ? 'Exit Incognito mode' : 'Incognito mode'); }
     if (bBrowser) { bBrowser.disabled = noBrowser; bBrowser.setAttribute('aria-disabled', String(noBrowser)); bBrowser.title = noBrowser ? 'Unavailable in ' + a.name : ''; }
+    if (bManager) { bManager.disabled = noManager; bManager.setAttribute('aria-disabled', String(noManager)); bManager.title = noManager ? 'Unavailable in ' + a.name : ''; }
+    if (bDocs) { bDocs.disabled = noDocs; bDocs.setAttribute('aria-disabled', String(noDocs)); bDocs.title = noDocs ? 'Unavailable in ' + a.name : ''; }
   };
   function paintEdges() {
     const f = W.call('ui.app.studios_edges', { open, w: scroll.clientWidth, sw: scroll.scrollWidth, sl: scroll.scrollLeft, reduce: reduce.matches });
@@ -1261,7 +1322,9 @@ const Studios = (() => {
     let otherBusy = false;
     opts.forEach((o) => {
       const sid = o.dataset.studioOpt;
-      const busy = Boolean(studioChats.get(sid)?.current);
+      const busy = sid === 'content'
+        ? [...studioChats.values()].some((s) => (s.id === 'content' || s.id.startsWith('content:')) && Boolean(s.current))
+        : Boolean(studioChats.get(sid)?.current);
       o.toggleAttribute('data-busy', busy);
       if (busy && sid !== activeId) otherBusy = true;
     });

@@ -3,6 +3,7 @@
 pub mod brand_engine;
 pub mod bridge;
 pub mod components;
+pub mod content;
 pub mod design_docs;
 pub mod designs;
 pub mod font_foundry;

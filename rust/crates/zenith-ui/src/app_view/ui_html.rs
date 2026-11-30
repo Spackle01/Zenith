@@ -273,7 +273,7 @@ pub fn pb_chips_html(p: &Value) -> Value {
 
 fn plain_text_html(s: &str, picked: &HashMap<String, Vec<String>>) -> String {
     let escaped = esc_html(s).replace('\n', "<br>");
-    mark_cmds(&escaped, picked)
+    mark_cmds(&escaped, picked, "", &Value::Null)
 }
 
 fn with_secrets_hidden_html(text: &str, picked: &HashMap<String, Vec<String>>) -> String {
@@ -402,7 +402,9 @@ pub fn fmt_fallback_msg(p: &Value) -> Value {
     let with_code = replace_inline_delim(&esc, "`", "<code>", "</code>");
     let with_bold = replace_inline_delim(&with_code, "**", "<b>", "</b>");
     let br = with_bold.replace('\n', "<br>");
-    json!({ "html": mark_cmds(&br, &picked) })
+    let studio = str_field(p, "studio");
+    let caps = p.get("caps").unwrap_or(&Value::Null);
+    json!({ "html": mark_cmds(&br, &picked, studio, caps) })
 }
 
 fn replace_inline_delim(s: &str, delim: &str, open_tag: &str, close_tag: &str) -> String {

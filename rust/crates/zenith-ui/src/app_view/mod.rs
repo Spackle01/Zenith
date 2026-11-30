@@ -69,6 +69,8 @@ pub fn dispatch(op: &str, p: &Value) -> Result<Value, String> {
         "ui.app.cmd.mark" => Ok(json!(commands::mark_cmds(
             p.get("html").and_then(Value::as_str).unwrap_or(""),
             &commands::picked_map(p),
+            p.get("studio").and_then(Value::as_str).unwrap_or(""),
+            p.get("caps").unwrap_or(&Value::Null),
         ))),
         "ui.app.cmd.help" => Ok(commands::help_card_html(
             p.get("topic").and_then(Value::as_str).unwrap_or(""),

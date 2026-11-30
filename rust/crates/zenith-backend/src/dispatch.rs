@@ -152,7 +152,6 @@ pub struct BackendState {
     cli_probes: codex_clis::probe::Probes,
     browser_sessions: Mutex<BTreeMap<u64, tools_browser::BrowserSession>>,
     vision_state: Mutex<core_vision::VisionState>,
-    trader: Mutex<zenith_trader::rpc::TraderState>,
 }
 
 impl BackendState {
@@ -201,18 +200,8 @@ impl BackendState {
             _ if op.starts_with("knowledge.") => self.dispatch_knowledge(op, &p),
             _ if op.starts_with("tools.mcp.stdio.") => self.dispatch_mcp_stdio(op, p).await,
             _ if op.starts_with("tools.") => self.dispatch_tools(op, &p).await,
-            _ if op.starts_with("trader.") => self.dispatch_trader(op, &p),
             _ => bail!("Unknown RPC operation: {op}"),
         }
-    }
-
-    /// Trader Studio engine (`zenith-trader`): data, bars, Zenith Paper and replay. Paper only.
-    fn dispatch_trader(&self, op: &str, p: &Value) -> Result<Value> {
-        let mut st = self
-            .trader
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Trader state mutex poisoned"))?;
-        zenith_trader::rpc::dispatch(&mut st, op, p).map_err(|e| anyhow::anyhow!(e))
     }
 
     fn dispatch_vision_state(&self, op: &str, p: &Value) -> Result<Value> {

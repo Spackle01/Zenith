@@ -1,14 +1,12 @@
 'use strict';
 const harness = require('./harness.cjs');
 const backend = require('./backend.cjs');
-const engine = require('./engine.cjs');
-const desk = require('./desk.cjs');
 
 module.exports = {
   id: 'trader',
   name: 'Trader',
   placeholder: false,
-  tagline: 'Paper trading desk: rules engine, risk gate and five desk agents in replays',
+  tagline: 'A desk of five trading agents (paper only)',
   capabilities: {
     subagents: false,
     brain: false,
@@ -23,8 +21,6 @@ module.exports = {
   },
   harness,
   backend,
-  engine,
-  desk,
   systemPrompt: harness.systemPrompt,
   defsFor: harness.defsFor,
   call: harness.call,
