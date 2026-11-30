@@ -1,10 +1,13 @@
 (() => {
   'use strict';
   // Trader Studio panes.
-  //   left:   P&L in green/red, which agents are on (the admin agent switches them), the core parts, today's windows
+  //   left:   P&L in green/red, the agents (each with its model picker and an on/off switch), the core parts,
+  //           today's windows
   //   middle: top = the desk graph (agents and engine parts with the messages between them),
   //           bottom = the instrument the desk is trading (name, price, day change, position), its chart with the
-  //           rules engine's zones, FVGs and levels, and one list with tabs for trades, setups, orders and events
+  //           rules engine's zones, FVGs and levels, the desk card (prep, a review in progress, a proposal waiting for
+  //           your approval, the kill switch), and one list with tabs for trades, setups, the desk's artifacts,
+  //           orders and events
   //   right:  the normal chat column; there the admin agent (studios/trader/harness.cjs) runs the desk
   // All state lives in the main process (studios/trader/desk.cjs); this file only shows it and sends requests.
   const q = (id) => document.getElementById(id);
@@ -18,6 +21,8 @@
   let snap = null;
   let tf = load('tf', '5m');
   let tab = load('tab', 'trades');
+  let countTimer = 0;
+  let agentsDirty = false;
   let graph = null, chart = null;
   let catalog = [];
   const ui = {};
@@ -150,6 +155,10 @@
       .trg-name { font: 600 15px var(--f-sans); fill: var(--ink); }
       .trg-sub { font: 12.5px var(--f-sans); fill: var(--fg-3); }
       .trg-node.is-running .trg-sub { fill: var(--tr-up); } .trg-node.is-armed .trg-sub { fill: var(--tr-warn); }
+      .trg-node.is-thinking .trg-box { fill: color-mix(in srgb, var(--cmd) 16%, var(--surface)); animation: trg-think 1.2s ease-in-out infinite; }
+      .trg-node.is-thinking .trg-dot { fill: var(--cmd); filter: drop-shadow(0 0 4px var(--cmd)); }
+      .trg-node.is-thinking .trg-sub { fill: var(--cmd); }
+      @keyframes trg-think { 50% { fill: color-mix(in srgb, var(--cmd) 30%, var(--surface)); } }
 
       /* the instrument the desk trades */
       .tr-info-sec { flex: 1; min-height: 200px; display: flex; flex-direction: column; padding: 8px 18px 12px; gap: 6px; }
@@ -181,8 +190,8 @@
       .tr-seg button.is-on { background: var(--surface); color: var(--ink); }
       .tr-chart-box { flex: 1 1 auto; min-height: 150px; position: relative; margin: 2px -6px 0; }
       .trc-host { position: absolute; inset: 0; z-index: 1; }
-      .trc-band { position: absolute; top: 0; z-index: 0; background: color-mix(in srgb, var(--fg-3) 7%, transparent); pointer-events: none; }
-      .trc-band-label { position: absolute; top: 8px; z-index: 2; font-size: 10.5px; color: var(--fg-3); pointer-events: none; }
+      .trc-band { position: absolute; top: 0; z-index: 0; background: color-mix(in srgb, var(--fg-3) 5%, transparent); border-radius: 6px; pointer-events: none; }
+      .trc-band-label { position: absolute; top: 8px; z-index: 2; font-size: 10px; font-weight: 500; letter-spacing: .04em; color: var(--fg-3); opacity: .75; pointer-events: none; }
       .trc-empty { position: absolute; inset: 0; z-index: 3; display: grid; place-items: center; color: var(--fg-3); font-size: 12px; pointer-events: none; }
       .trc-empty[hidden], .trc-band[hidden], .trc-band-label[hidden] { display: none; }
 
@@ -214,6 +223,59 @@
       .tr-ev.is-fill span { color: var(--ink); } .tr-ev.is-bad span { color: var(--tr-down); } .tr-ev.is-good span { color: var(--tr-up); }
       .tr-empty { color: var(--fg-3); font-size: 12.5px; padding: 14px 8px; }
       .tr-error { color: var(--tr-down); font-size: 12px; }
+
+      /* the whole middle pane is black, like the left one */
+      .app[data-studio="trader"] #traderMidPane { background: var(--bg); }
+
+      /* agents: name with its model under it, and an on/off switch */
+      .tr-agent { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: center; gap: 9px; padding: 4px 6px; border-radius: 8px; }
+      .tr-agent:hover { background: var(--bg-hover); }
+      .tr-agent-main { min-width: 0; display: flex; flex-direction: column; }
+      .tr-agent .tr-nm { font-size: 12.5px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .tr-agent.is-dim .tr-nm { color: var(--fg-2); }
+      .tr-model-wrap { position: relative; display: inline-flex; align-items: center; max-width: 100%; align-self: flex-start; font-size: 11px; line-height: 16px; color: var(--fg-3); cursor: pointer; border-radius: 4px; }
+      .tr-model-wrap.is-chosen { color: var(--fg-2); }
+      .tr-model-wrap:hover, .tr-model-wrap:focus-within { color: var(--ink); }
+      .tr-model-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 12px;
+        background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%23808080'/%3E%3C/svg%3E") no-repeat right 1px center; }
+      .tr-model { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font: inherit; font-size: 12px; }
+      .tr-model option, .tr-model optgroup { background: var(--bg); color: var(--ink); }
+      .tr-model-fixed { font-size: 11px; line-height: 16px; color: var(--fg-3); }
+      .tr-toggle { font: inherit; font-size: 11px; padding: 2px 7px; border-radius: 6px; background: none; color: var(--fg-3); cursor: pointer; }
+      .tr-toggle:hover { background: var(--surface); color: var(--ink); }
+      .tr-toggle.is-on { color: var(--tr-warn); }
+      .tr-toggle.is-fixed { color: var(--tr-up); cursor: default; background: none; }
+      .tr-led.is-thinking { background: var(--cmd); box-shadow: 0 0 0 3px color-mix(in srgb, var(--cmd) 22%, transparent); animation: tr-think 1s ease-in-out infinite; }
+      @keyframes tr-think { 50% { opacity: .35; } }
+
+      /* the desk card: prep, a review in progress, a proposal waiting for you, the kill switch */
+      .tr-desk-card { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 9px 12px; border-radius: 12px; background: var(--surface); font-size: 12.5px; }
+      .tr-desk-card.is-ask { background: color-mix(in srgb, var(--cmd) 11%, var(--surface)); }
+      .tr-desk-card.is-killed { background: color-mix(in srgb, var(--tr-down) 10%, var(--surface)); }
+      .tr-dc-title { font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .tr-dc-sub { color: var(--fg-3); font-size: 12px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .tr-dc-sub b { color: var(--fg-2); font-weight: 600; }
+      .tr-dc-btns { display: flex; gap: 6px; align-items: center; }
+      .tr-dc-btns .tr-count { font: 11px var(--f-mono); color: var(--fg-3); margin-right: 4px; }
+      .tr-no { font: inherit; font-size: 12.5px; font-weight: 600; padding: 7px 14px; border-radius: 999px; cursor: pointer; background: color-mix(in srgb, var(--tr-down) 14%, transparent); color: var(--tr-down); }
+      .tr-no:hover { background: color-mix(in srgb, var(--tr-down) 24%, transparent); }
+      .tr-spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--cmd) 22%, transparent); border-top-color: var(--cmd); animation: tr-spin .8s linear infinite; }
+      .tr-dc-mark { width: 10px; height: 10px; border-radius: 50%; margin-left: 2px; background: var(--cmd); }
+      .tr-desk-card.is-killed .tr-dc-mark { background: var(--tr-down); }
+      @keyframes tr-spin { to { transform: rotate(360deg); } }
+      .tr-kill { color: var(--tr-down); font-size: 12px; }
+      .tr-kill:hover:not(:disabled) { background: color-mix(in srgb, var(--tr-down) 18%, transparent) !important; }
+
+      /* the desk's artifacts */
+      .tr-art { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: start; gap: 14px; padding: 8px 8px; border-radius: 10px; }
+      .tr-art:hover { background: var(--bg-hover); }
+      .tr-art .tr-ico { margin-top: 1px; }
+      .tr-ico.is-agent { background: color-mix(in srgb, var(--cmd) 14%, transparent); color: var(--cmd); font-size: 12px; }
+      .tr-ico.is-agent.is-bad { background: color-mix(in srgb, var(--tr-down) 14%, transparent); color: var(--tr-down); }
+      .tr-art-name { font-size: 13.5px; color: var(--ink); }
+      .tr-art-meta { font-size: 11.5px; color: var(--fg-3); margin-top: 1px; }
+      .tr-art-body { font-size: 12.5px; color: var(--fg-2); margin-top: 4px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+      .tr-art-body.is-bad { color: var(--tr-down); }
     `;
     document.head.appendChild(s);
   }
@@ -267,14 +329,75 @@
     return r;
   }
 
+  const modelKey = (m) => (m ? `${m.group}/${m.provider}/${m.id}` : '');
+
+  // The model picker of one desk agent: its default first, then every connected model by provider.
+  function modelSelect(a) {
+    const sel = el('select', `tr-model${a.model && a.model.chosen ? ' is-chosen' : ''}`);
+    sel.setAttribute('aria-label', `Model for the ${a.name}`);
+    const def = el('option', null, a.model && a.model.defaultName ? `Default · ${a.model.defaultName}` : 'Default · no model connected');
+    def.value = '';
+    sel.appendChild(def);
+    const groups = new Map();
+    for (const m of snap?.models || []) {
+      if (!groups.has(m.via)) groups.set(m.via, el('optgroup'));
+      const g = groups.get(m.via);
+      g.label = m.via;
+      const o = el('option', null, m.name);
+      o.value = modelKey(m);
+      g.appendChild(o);
+    }
+    for (const g of groups.values()) sel.appendChild(g);
+    const want = a.model && a.model.chosen ? modelKey(a.model.ref) : '';
+    if (want && ![...sel.options].some((o) => o.value === want)) {
+      const o = el('option', null, `${a.model.ref.name} (not connected)`);
+      o.value = want;
+      sel.appendChild(o);
+    }
+    sel.value = want;
+    sel.title = `${a.name} runs on ${a.model && a.model.name ? a.model.name : 'no model'}${a.model && a.model.backup ? `; backup ${a.model.backup}` : ''}`;
+    sel.addEventListener('change', async () => {
+      const m = (snap?.models || []).find((x) => modelKey(x) === sel.value) || null;
+      const r = await desk('model', { id: a.id, model: m });
+      if (!r.ok) showError(r.error);
+    });
+    sel.addEventListener('blur', () => { if (agentsDirty) renderAgents(); });
+    // The visible label is the chosen name with its chevron right after it; the real select lies over it unseen
+    // (a native select is as wide as its longest option).
+    const wrap = el('span', `tr-model-wrap${a.model && a.model.chosen ? ' is-chosen' : ''}`);
+    wrap.append(el('span', 'tr-model-label', sel.selectedOptions[0] ? sel.selectedOptions[0].textContent : ''), sel);
+    wrap.title = sel.title;
+    return wrap;
+  }
+
+  function agentRow(a) {
+    const r = el('div', `tr-agent${!a.fixed && !a.on ? ' is-dim' : ''}`);
+    const led = a.thinking ? 'is-thinking' : a.fixed ? 'is-running' : a.on ? 'is-armed' : 'is-unbuilt';
+    const main = el('div', 'tr-agent-main');
+    main.append(el('span', 'tr-nm', a.name), a.fixed ? el('span', 'tr-model-fixed', 'the chat model') : modelSelect(a));
+    const sw = el('button', `tr-toggle${a.fixed ? ' is-fixed' : a.on ? ' is-on' : ''}`, a.fixed ? 'always on' : a.thinking ? 'working' : a.on ? 'on' : 'off');
+    sw.type = 'button';
+    if (a.fixed) sw.disabled = true;
+    else {
+      sw.title = a.on ? `Switch the ${a.name} off` : `Switch the ${a.name} on`;
+      sw.setAttribute('aria-pressed', String(Boolean(a.on)));
+      sw.addEventListener('click', async () => { const res = await desk('agent', { id: a.id, on: !a.on }); if (!res.ok) showError(res.error); });
+    }
+    r.append(el('span', `tr-led ${led}`), main, sw);
+    r.title = (a.jobs || []).join('\n') || a.does || '';
+    return r;
+  }
+
   function renderAgents() {
     const list = snap?.agents || [];
     ui.agentCount.textContent = `${list.filter((a) => a.on).length} of ${list.length} on`;
-    ui.agentList.replaceChildren(...list.map((a) => {
-      const r = a.fixed ? row('is-running', a.name, 'always on') : row(a.on ? 'is-armed' : 'is-unbuilt', a.name, a.on ? 'on' : 'off');
-      r.title = a.does || '';
-      return r;
-    }));
+    // an open model menu would close if its row were rebuilt; redraw after it closes
+    const focused = document.activeElement;
+    if (focused && focused.tagName === 'SELECT' && ui.agentList.contains(focused)) agentsDirty = true;
+    else {
+      agentsDirty = false;
+      ui.agentList.replaceChildren(...list.map(agentRow));
+    }
     const core = snap?.core || [];
     const rows = core.map((c) => {
       const st = !c.built ? 'not built' : c.running ? 'running' : 'ready';
@@ -360,7 +483,7 @@
     gh.append(el('h3', null, 'Desk graph'));
     const legend = el('div', 'tr-legend');
     const leg = (cls, text) => { const s = el('span'); s.append(el('span', `tr-led ${cls}`), document.createTextNode(text)); return s; };
-    legend.append(leg('is-running', 'running'), leg('is-armed', 'on'), leg('is-unbuilt', 'off / not built'));
+    legend.append(leg('is-running', 'running'), leg('is-thinking', 'working'), leg('is-armed', 'on'), leg('is-unbuilt', 'off'));
     ui.runChip = el('span', 'tr-chip', 'idle');
     ui.clockChip = el('span', 'tr-chip', '--:--:--');
     gh.append(legend, el('span', 'tr-spacer'), ui.runChip, ui.clockChip);
@@ -392,9 +515,9 @@
     ui.instName = el('span', 'tr-inst-name', '');
     ui.instTag = el('span', 'tr-tag', '');
     const ctrl = el('div', 'tr-ctrl');
-    ui.mode = el('select', 'tr-select'); ui.mode.title = 'What sends the orders'; ui.mode.setAttribute('aria-label', 'Replay mode');
-    for (const [v, t] of [['rules', 'Rules'], ['demo', 'Test order']]) { const o = el('option', null, t); o.value = v; ui.mode.appendChild(o); }
-    ui.mode.value = load('mode', 'rules') === 'demo' ? 'demo' : 'rules';
+    ui.mode = el('select', 'tr-select'); ui.mode.title = 'What sends the orders: the rules engine with the desk (Auto-Paper sends a take by itself, Propose asks you, Observe only logs), or the scripted test order'; ui.mode.setAttribute('aria-label', 'Replay mode');
+    for (const [v, t] of [['rules:auto', 'Auto-Paper'], ['rules:propose', 'Propose'], ['rules:observe', 'Observe'], ['demo', 'Test order']]) { const o = el('option', null, t); o.value = v; ui.mode.appendChild(o); }
+    ui.mode.value = ['rules:auto', 'rules:propose', 'rules:observe', 'demo'].includes(load('mode2', '')) ? load('mode2', '') : 'rules:auto';
     ui.date = el('input', 'tr-input is-date'); ui.date.value = load('date', '2026-12-01'); ui.date.title = 'Replay day'; ui.date.setAttribute('aria-label', 'Replay day');
     ui.seed = el('input', 'tr-input'); ui.seed.type = 'number'; ui.seed.min = '1'; ui.seed.value = load('seed', '67'); ui.seed.title = 'Seed'; ui.seed.setAttribute('aria-label', 'Seed');
     ui.speed = el('select', 'tr-select'); ui.speed.title = 'Speed'; ui.speed.setAttribute('aria-label', 'Speed');
@@ -403,7 +526,9 @@
     ui.start = el('button', 'tr-go', '▶  Replay'); ui.start.type = 'button'; ui.start.title = 'Start a replay of this day';
     ui.pause = el('button', 'tr-ib', '❚❚'); ui.pause.type = 'button'; ui.pause.title = 'Pause';
     ui.stop = el('button', 'tr-ib', '■'); ui.stop.type = 'button'; ui.stop.title = 'Stop';
-    ctrl.append(ui.mode, ui.date, ui.seed, ui.speed, ui.start, ui.pause, ui.stop);
+    ui.kill = el('button', 'tr-ib tr-kill', '⏻'); ui.kill.type = 'button'; ui.kill.title = 'Kill switch: cancel every order, flatten the position, no new entries in this replay';
+    ui.kill.setAttribute('aria-label', 'Kill switch');
+    ctrl.append(ui.mode, ui.date, ui.seed, ui.speed, ui.start, ui.pause, ui.stop, ui.kill);
     inst.append(ui.mark, ui.instName, ui.instTag, el('span', 'tr-spacer'), ctrl);
 
     const quoteRow = el('div', 'tr-quote-row');
@@ -423,11 +548,26 @@
 
     const chartBox = el('div', 'tr-chart-box');
 
+    ui.card = el('div', 'tr-desk-card');
+    ui.card.hidden = true;
+    ui.cardMark = el('span');
+    const cardText = el('div');
+    cardText.style.minWidth = '0';
+    ui.cardTitle = el('div', 'tr-dc-title');
+    ui.cardSub = el('div', 'tr-dc-sub');
+    cardText.append(ui.cardTitle, ui.cardSub);
+    ui.cardBtns = el('div', 'tr-dc-btns');
+    ui.cardCount = el('span', 'tr-count');
+    ui.approve = el('button', 'tr-go', 'Approve'); ui.approve.type = 'button';
+    ui.reject = el('button', 'tr-no', 'Reject'); ui.reject.type = 'button';
+    ui.cardBtns.append(ui.cardCount, ui.reject, ui.approve);
+    ui.card.append(ui.cardMark, cardText, ui.cardBtns);
+
     const tabs = el('div', 'tr-tabs');
     ui.tabBtns = {};
     ui.lists = el('div', 'tr-lists');
-    ui.tradesList = el('div'); ui.setups = el('div'); ui.orders = el('div'); ui.events = el('div');
-    for (const [id, label, box] of [['trades', 'Trades', ui.tradesList], ['setups', 'Setups', ui.setups], ['orders', 'Orders', ui.orders], ['events', 'Events', ui.events]]) {
+    ui.tradesList = el('div'); ui.setups = el('div'); ui.deskList = el('div'); ui.orders = el('div'); ui.events = el('div');
+    for (const [id, label, box] of [['trades', 'Trades', ui.tradesList], ['setups', 'Setups', ui.setups], ['desk', 'Desk', ui.deskList], ['orders', 'Orders', ui.orders], ['events', 'Events', ui.events]]) {
       const b = el('button', id === tab ? 'is-on' : '', label);
       b.type = 'button';
       b.appendChild(el('span', null, ''));
@@ -437,7 +577,7 @@
       box.hidden = id !== tab;
       ui.lists.appendChild(box);
     }
-    info.append(inst, quoteRow, ui.err, chartBox, tabs, ui.lists);
+    info.append(inst, quoteRow, ui.err, chartBox, ui.card, tabs, ui.lists);
 
     root.append(gs, split, info);
     midPane.replaceChildren(root);
@@ -455,9 +595,10 @@
     chart = window.ZTraderChart ? window.ZTraderChart.create(chartBox, { onQuote: renderQuote }) : null;
 
     ui.start.addEventListener('click', async () => {
-      save('date', ui.date.value.trim()); save('seed', ui.seed.value); save('mode', ui.mode.value);
+      save('date', ui.date.value.trim()); save('seed', ui.seed.value); save('mode2', ui.mode.value);
       ui.start.disabled = true;
-      const r = await desk('start', { mode: ui.mode.value, date: ui.date.value.trim(), seed: Number(ui.seed.value) || 67, speed: Number(ui.speed.value) || 60 });
+      const [mode, deskMode] = ui.mode.value.split(':');
+      const r = await desk('start', { mode, ...(deskMode ? { deskMode } : {}), date: ui.date.value.trim(), seed: Number(ui.seed.value) || 67, speed: Number(ui.speed.value) || 60 });
       ui.start.disabled = false;
       showError(r.ok ? '' : r.error);
     });
@@ -466,6 +607,14 @@
       showError(r.ok ? '' : r.error);
     });
     ui.stop.addEventListener('click', async () => { const r = await desk('stop'); showError(r.ok ? '' : r.error); });
+    ui.kill.addEventListener('click', async () => { const r = await desk('kill'); showError(r.ok ? '' : r.error); });
+    ui.approve.addEventListener('click', async () => { ui.approve.disabled = true; const r = await desk('approve'); ui.approve.disabled = false; showError(r.ok ? '' : r.error); });
+    ui.reject.addEventListener('click', async () => { ui.reject.disabled = true; const r = await desk('reject'); ui.reject.disabled = false; showError(r.ok ? '' : r.error); });
+    ui.mode.addEventListener('change', () => {
+      save('mode2', ui.mode.value);
+      const deskMode = ui.mode.value.split(':')[1];
+      if (deskMode) desk('deskMode', deskMode);
+    });
     ui.speed.addEventListener('change', () => desk('speed', Number(ui.speed.value)));
   }
 
@@ -479,6 +628,7 @@
     for (const [k, b] of Object.entries(ui.tabBtns)) b.classList.toggle('is-on', k === id);
     ui.tradesList.hidden = id !== 'trades';
     ui.setups.hidden = id !== 'setups';
+    ui.deskList.hidden = id !== 'desk';
     ui.orders.hidden = id !== 'orders';
     ui.events.hidden = id !== 'events';
   }
@@ -552,10 +702,11 @@
     ui.pause.title = st === 'paused' ? 'Resume' : 'Pause';
     ui.pause.disabled = !(st === 'running' || st === 'paused');
     ui.stop.disabled = !(st === 'running' || st === 'paused' || st === 'done');
+    ui.kill.disabled = !(run.mode === 'rules' && (st === 'running' || st === 'paused') && !(run.desk && run.desk.killed));
     ui.speed.value = String(run.speed || 60);
     if (run.date && document.activeElement !== ui.date) ui.date.value = run.date;
     if (run.seed && document.activeElement !== ui.seed) ui.seed.value = String(run.seed);
-    if (run.mode && document.activeElement !== ui.mode) ui.mode.value = run.mode;
+    if (run.mode && document.activeElement !== ui.mode) ui.mode.value = run.mode === 'demo' ? 'demo' : `rules:${run.deskMode || 'auto'}`;
     if (st === 'error') showError(run.error);
   }
 
@@ -622,6 +773,130 @@
         ...(c.cautions || []), ...(c.htf_agrees ? ['1h trend agrees'] : []), ...reasons, c.rulebook].filter(Boolean).join('\n');
       return r;
     }));
+  }
+
+  const secs = (ms) => `${(Number(ms || 0) / 1000).toFixed(1)} s`;
+  const agentOf = (role) => (snap?.agents || []).find((a) => a.id === role) || null;
+
+  // The desk card under the chart: what the desk is doing right now, and the proposal that waits for you.
+  function renderDeskCard() {
+    const run = snap?.run || {};
+    const d = run.desk || {};
+    const w = d.waiting;
+    clearInterval(countTimer);
+    countTimer = 0;
+    let mode = '', title = '', subText = null, ask = false;
+    if (w) {
+      const c = w.candidate || {}, t = w.ticket || {};
+      const long = c.side === 'buy';
+      title = `S${c.id} · ${long ? 'Long' : 'Short'} ${t.qty || ''} ${run.root || ''} at ${c.zone_id} · entry ${px(t.entry)} · stop ${px(t.stop)} · target ${px(t.target)}`;
+      const risk = t.money_at_risk_cents != null ? ` · $${(t.money_at_risk_cents / 100).toFixed(2)} at risk` : '';
+      if (w.stage === 'approval') {
+        ask = true;
+        const rv = w.review;
+        subText = rv ? [el('b', null, `Reviewer: ${rv.decision} · ${Math.round(rv.confidence * 100)} %`), document.createTextNode(` ${rv.reason}`)] : [document.createTextNode(`R:R ${Number(t.rr || c.rr || 0).toFixed(2)}${risk} · the rules passed it; the Signal Reviewer is off`)];
+        ui.card.title = rv ? `Bear case: ${rv.bear_case}\n(${rv.model})` : '';
+      } else if (w.stage === 'review') {
+        const a = agentOf('reviewer');
+        mode = 'spin';
+        subText = [document.createTextNode(`Signal Reviewer is reviewing it${a && a.model && a.model.name ? ` on ${a.model.name}` : ''} · 40 s deadline · R:R ${Number(t.rr || c.rr || 0).toFixed(2)}${risk}`)];
+      } else {
+        mode = 'spin';
+        subText = [document.createTextNode('Checking it against the session plan')];
+      }
+    } else if (d.busy === 'prep') {
+      mode = 'spin';
+      title = 'Desk prep before the window';
+      const busy = Object.entries(d.thinking || {}).filter(([, v]) => v).map(([k]) => (agentOf(k) || {}).name || k);
+      subText = [document.createTextNode(busy.length ? `${busy.join(' and ')} working` : 'Reading the chart and the news, then the session plan')];
+    } else if (d.busy === 'journal') {
+      mode = 'spin';
+      title = 'Window closed';
+      subText = [document.createTextNode('Journal Reviewer is writing the journal')];
+    } else if (d.killed && run.id) {
+      title = 'Kill switch on';
+      subText = [document.createTextNode('Every order cancelled, the position flattened, no new entries in this replay.')];
+    }
+    ui.card.hidden = !title;
+    if (!title) return;
+    ui.card.className = `tr-desk-card${ask ? ' is-ask' : ''}${d.killed && !w && !d.busy ? ' is-killed' : ''}`;
+    ui.cardMark.className = mode === 'spin' ? 'tr-spin' : 'tr-dc-mark';
+    ui.cardTitle.textContent = title;
+    ui.cardSub.replaceChildren(...(subText || []));
+    if (!ask) ui.card.title = '';
+    ui.cardBtns.hidden = !ask;
+    if (ask) {
+      const tick = () => { ui.cardCount.textContent = `${Math.max(0, Math.ceil(((w.expiresAt || 0) - Date.now()) / 1000))} s`; };
+      tick();
+      countTimer = setInterval(tick, 500);
+    }
+  }
+
+  function artifactText(role, x) {
+    switch (role) {
+      case 'chart': return x.summary || x.scenarios.map((s) => `${s.direction} ${Math.round(s.probability * 100)} %`).join(' · ');
+      case 'news': return `News risk ${x.risk}. ${x.summary}`;
+      case 'lead': return `${x.trade ? (x.allowed.length ? `Trade ${x.allowed.map((a) => `${a.zone} ${a.side}`).join(', ')}.` : 'Trade any zone not dropped.') : 'No trades today.'} ${x.summary}`;
+      case 'reviewer': return `${x.reason}${x.bear_case ? ` Bear case: ${x.bear_case}` : ''}`;
+      case 'journal': return x.summary;
+      default: return '';
+    }
+  }
+
+  function artifactDetail(role, x) {
+    switch (role) {
+      case 'chart': return [...x.scenarios.map((s) => `${s.name}: ${s.direction} ${Math.round(s.probability * 100)} %, trigger ${s.trigger_zone}, invalid at ${s.invalidation ?? '?'}. ${s.why}`), ...x.zones.map((z) => `${z.id} ${z.quality}/5 ${z.keep ? 'keep' : 'drop'}${z.why ? `: ${z.why}` : ''}`)];
+      case 'news': return [...x.events.map((e) => `${e.time} ${e.what}`), ...x.blackouts.map((b) => `Blackout ${b.from}–${b.to}: ${b.why}`)];
+      case 'lead': return [`Scenarios: ${x.scenarios.join(', ') || 'none'}`, `Dropped: ${x.dropped_zones.join(', ') || 'none'}`, ...x.blackouts.map((b) => `Blackout ${b.from}–${b.to}: ${b.why}`)];
+      case 'reviewer': return [...x.checklist.map((c) => `${c.ok ? '✓' : '✗'} ${c.item}`), `Bear case: ${x.bear_case}`];
+      case 'journal': return [`Compliance: ${x.compliance.ok ? 'ok' : 'issues'}`, ...x.compliance.issues, ...x.lessons.map((l) => `Lesson: ${l}`), ...x.questions_for_strategist.map((q2) => `Question: ${q2}`)];
+      default: return [];
+    }
+  }
+
+  // The desk agents' artifacts, newest first: journal, reviews, session plan, chart and news reads.
+  function renderDeskTab() {
+    const run = snap?.run || {};
+    const d = run.desk || {};
+    const arts = [];
+    if (d.journal) arts.push(['journal', 'J', 'Journal', d.journal]);
+    for (const r of (d.reviews || []).slice().reverse()) arts.push(['reviewer', 'R', `Review of S${r.setup}`, r]);
+    if (d.plan) arts.push(['lead', 'P', 'Session plan', d.plan]);
+    if (d.chart) arts.push(['chart', 'C', 'Chart analysis', d.chart]);
+    if (d.news) arts.push(['news', 'N', 'News brief', d.news]);
+    tabCount('desk', arts.length);
+    if (!arts.length) {
+      const on = (snap?.agents || []).filter((a) => !a.fixed && a.on).length;
+      ui.deskList.replaceChildren(el('div', 'tr-empty', on
+        ? 'The desk agents post here in a rules replay: the plan before the window, a review of each gate PASS, the journal at the end.'
+        : 'Switch desk agents on in the left pane and pick their models; they work in rules replays.'));
+      return;
+    }
+    ui.deskList.replaceChildren(...arts.map(([role, letter, name, a]) => {
+      const r = el('div', 'tr-art');
+      const main = el('div');
+      main.style.minWidth = '0';
+      main.append(el('div', 'tr-art-name', name));
+      const when = (/\d\d:\d\d/.exec(String(a.atBerlin || '').replace(/^\d{4}-\d\d-\d\d\s*/, '')) || [''])[0];
+      main.append(el('div', 'tr-art-meta', [a.name, a.ok ? `${a.model}${a.backupUsed ? ' (backup)' : ''}` : '', secs(a.ms), when].filter(Boolean).join(' · ')));
+      main.append(el('div', `tr-art-body${a.ok ? '' : ' is-bad'}`, a.ok ? artifactText(role, a.data) : `Unavailable: ${(a.errors || []).join('; ')}`));
+      let end = el('span');
+      if (role === 'reviewer' && a.ok) end = el('span', `tr-verdict ${a.data.decision === 'take' ? 'is-pass' : 'is-skip'}`, `${a.data.decision.toUpperCase()} ${Math.round(a.data.confidence * 100)} %`);
+      else if (role === 'lead' && a.ok) end = el('span', `tr-verdict ${a.data.trade ? 'is-pass' : 'is-skip'}`, a.data.trade ? 'TRADE' : 'NO TRADE');
+      else if (role === 'journal' && a.ok) end = el('span', `tr-verdict ${a.data.compliance.ok ? 'is-pass' : 'is-block'}`, a.data.compliance.ok ? 'COMPLIANT' : 'ISSUES');
+      if (role === 'reviewer' && a.outcome) end.title = `Outcome: ${a.outcome}`;
+      r.append(el('span', `tr-ico is-agent${a.ok ? '' : ' is-bad'}`, letter), main, end);
+      r.title = a.ok ? [artifactText(role, a.data), ...artifactDetail(role, a.data), ...(a.errors || []).map((e) => `First try: ${e}`), `Prompt ${a.version}`].join('\n') : (a.errors || []).join('\n');
+      return r;
+    }));
+  }
+
+  function renderDesk() {
+    renderAgents();
+    renderDeskCard();
+    renderDeskTab();
+    renderRunBar();
+    if (graph) graph.setState(snap);
   }
 
   function renderOrders() {
@@ -691,6 +966,8 @@
     renderTrades();
     renderSetups();
     renderOrders();
+    renderDeskCard();
+    renderDeskTab();
     if (graph) graph.setState(snap);
     if (reset || !ui.events.childElementCount) renderEvents(snap.events || [], false);
     if (reset) { lastClose = null; lastQuote = null; showError(snap.run?.status === 'error' ? snap.run.error : ''); }
@@ -748,6 +1025,13 @@
         if (!msg || typeof msg !== 'object') return;
         if (msg.type === 'state' && msg.state) applyState(msg.state, Boolean(msg.reset));
         else if (msg.type === 'tick') applyTick(msg);
+        else if (msg.type === 'desk' && snap) {
+          snap.agents = msg.agents || snap.agents;
+          snap.models = msg.models || snap.models;
+          snap.run.desk = msg.desk || snap.run.desk;
+          if (msg.deskMode) snap.run.deskMode = msg.deskMode;
+          renderDesk();
+        }
       });
     }
     engine('trader.instruments').then((r) => { catalog = (r.ok && r.result && r.result.instruments) || []; renderInstrument(); });

@@ -1,13 +1,13 @@
 (() => {
   'use strict';
   // Trader price chart. TradingView Lightweight Charts draws it (vendored in renderer/vendor, Apache-2.0,
-  // see THIRD_PARTY_NOTICES.md); this file only feeds it. One area line with a fading fill, green when the
-  // price is above the day's first open and red below it; the working orders as price lines (entry, stop,
-  // target), fills as arrows, and the New York window shaded. No grid, no volume: the header above the chart
-  // carries the numbers, and onQuote tells it what to show (the last bar, or the bar under the pointer).
-  // In a rules replay an overlay behind the line draws the rules engine's view: volume zones as bands, FVGs as
-  // boxes from their first candle until filled, the prior day's POC / high / low and round levels as lines, and
-  // each setup as a marker on its candle 2. Only what lies in the visible price range shows; it never rescales.
+  // see THIRD_PARTY_NOTICES.md); this file only feeds it. Kept quiet on purpose: one smooth (curved) line with a
+  // soft fading fill, green when the price is above the day's first open and red below it, a pulse on the last
+  // price; the working orders as faint dotted price lines, fills as small arrows, the New York window as a faint
+  // band. No grid, no volume: the header above the chart carries the numbers, and onQuote tells it what to show.
+  // In a rules replay an overlay behind the line draws the rules engine's view: the FVGs as green and red blocks
+  // from their first candle until filled, the zone a setup used as one soft band, the other zones barely there,
+  // and the prior day's POC / high / low as hairlines. It never rescales the price axis.
   // Prices arrive in ticks and are turned into prices here. The library loads the first time a chart is made.
   const LIB = 'vendor/lightweight-charts.standalone.production.js';
   const berlin = (opts) => new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', ...opts });
@@ -54,7 +54,7 @@
       up: v('--tr-up', '#22ab94'), down: v('--tr-down', '#f23645'), accent: v('--cmd', '#79adff'),
       sans: v('--f-sans', 'sans-serif'),
     };
-    c.cross = alpha(c.fg3, 0.45);
+    c.cross = alpha(c.fg3, 0.3);
     c.axis = alpha(c.fg3, 0.85);
     return c;
   }
@@ -78,14 +78,17 @@
       const H = bitmapSize.height, lh = 12 * vr;
       const labels = []; // [priority, text, top, color]; placed after the fills, without overlaps
       g.save();
+      // zones: the one a setup used is a soft accent band with its name; the rest are barely there, unlabeled
       for (const z of d.zones) {
         const r = band(z.low, z.high);
         if (!r || r[0] > H || r[0] + r[1] < 0) continue;
         const hot = d.hot.has(z.id);
-        g.fillStyle = alpha(hot ? d.c.accent : d.c.fg3, hot ? 0.2 : 0.08);
+        g.fillStyle = alpha(hot ? d.c.accent : d.c.fg3, hot ? 0.13 : 0.035);
         g.fillRect(0, r[0], W, r[1]);
-        labels.push([hot ? 0 : 2, z.id, r[0] + 1 * vr, alpha(hot ? d.c.accent : d.c.fg3, 0.95)]);
+        if (hot) labels.push([0, z.id, r[0] + 1 * vr, alpha(d.c.accent, 0.9)]);
       }
+      // FVGs: green and red blocks with soft corners, stronger while open
+      const rad = 3 * hr;
       for (const f of d.fvgs) {
         const r = band(f.low, f.high);
         if (!r) continue;
@@ -93,21 +96,26 @@
         if (x1 == null || x2 == null || x2 <= 0) continue;
         const left = Math.max(0, x1), width = Math.max(1, x2 - left);
         const col = String(f.dir).toLowerCase() === 'bear' ? d.c.down : d.c.up;
-        g.fillStyle = alpha(col, f.status === 'open' ? 0.12 : 0.06);
-        g.fillRect(left, r[0], width, r[1]);
+        g.fillStyle = alpha(col, f.status === 'open' ? 0.16 : 0.07);
+        g.beginPath();
+        if (g.roundRect) g.roundRect(left, r[0], width, r[1], Math.min(rad, r[1] / 2, width / 2)); else g.rect(left, r[0], width, r[1]);
+        g.fill();
       }
+      // the prior day's POC / high / low as hairlines; round numbers stay off the chart
       g.lineWidth = Math.max(1, Math.round(hr));
+      g.setLineDash([1 * hr, 4 * hr]);
       for (const lv of d.levels) {
+        const named = LEVEL_NAMES[lv.kind];
+        if (!named) continue;
         const v = y(lv.price);
         if (v == null || v < 0 || v > H) continue;
-        const named = LEVEL_NAMES[lv.kind];
-        g.strokeStyle = alpha(d.c.fg3, named ? 0.75 : lv.kind === 'round_major' ? 0.5 : 0.3);
-        g.setLineDash(named ? [6 * hr, 4 * hr] : [2 * hr, 4 * hr]);
+        g.strokeStyle = alpha(d.c.fg3, 0.45);
         g.beginPath(); g.moveTo(0, Math.round(v) + 0.5); g.lineTo(W, Math.round(v) + 0.5); g.stroke();
-        if (named) labels.push([1, named, v - lh - 1 * vr, alpha(d.c.fg3, 0.95)]);
+        labels.push([1, named, v - lh - 1 * vr, alpha(d.c.fg3, 0.7)]);
       }
+      g.setLineDash([]);
       // Labels sit in the empty strip left of the day; the TradingView mark owns its bottom corner.
-      g.font = `${Math.round(10.5 * vr)}px ${d.c.sans}`;
+      g.font = `500 ${Math.round(10 * vr)}px ${d.c.sans}`;
       g.textBaseline = 'top';
       const taken = [];
       labels.sort((a, b) => a[0] - b[0]);
@@ -161,7 +169,7 @@
         },
         crosshair: {
           mode: L.CrosshairMode.Magnet,
-          vertLine: { color: c.cross, style: L.LineStyle.Dashed, labelBackgroundColor: c.fg4 },
+          vertLine: { color: c.cross, width: 1, style: L.LineStyle.Solid, labelBackgroundColor: c.fg4 },
           horzLine: { visible: false, labelVisible: false },
         },
         localization: {
@@ -174,8 +182,9 @@
     const areaOptions = () => {
       const col = tone === 'down' ? c.down : c.up;
       return {
-        lineColor: col, lineWidth: 2, topColor: alpha(col, 0.32), bottomColor: alpha(col, 0),
-        crosshairMarkerRadius: 4, crosshairMarkerBorderColor: col, crosshairMarkerBackgroundColor: col,
+        lineColor: col, lineWidth: 2, lineType: L.LineType.Curved, topColor: alpha(col, 0.2), bottomColor: alpha(col, 0),
+        crosshairMarkerRadius: 3.5, crosshairMarkerBorderWidth: 0, crosshairMarkerBackgroundColor: col,
+        lastPriceAnimation: L.LastPriceAnimationMode.OnDataUpdate,
         priceLineVisible: false, lastValueVisible: true,
         priceFormat: { type: 'price', precision: meta.decimals, minMove: meta.tickSize },
         // keep the working stop and target on screen, not only the line
@@ -257,12 +266,14 @@
       if (key === linesKey) return;
       linesKey = key;
       for (const l of lines) area.removePriceLine(l);
-      lines = orders.map((o) => area.createPriceLine({
-        price: price(o.price),
-        color: o.leg === 'stop' ? c.down : o.leg === 'target' ? c.up : c.accent,
-        lineWidth: 1, lineStyle: L.LineStyle.Dashed, axisLabelVisible: true,
-        title: o.leg === 'stop' ? 'Stop' : o.leg === 'target' ? 'Target' : 'Entry',
-      }));
+      lines = orders.map((o) => {
+        const col = o.leg === 'stop' ? c.down : o.leg === 'target' ? c.up : c.accent;
+        return area.createPriceLine({
+          price: price(o.price), color: alpha(col, 0.75), axisLabelColor: col, axisLabelTextColor: '#ffffff',
+          lineWidth: 1, lineStyle: L.LineStyle.SparseDotted, axisLabelVisible: true,
+          title: o.leg === 'stop' ? 'Stop' : o.leg === 'target' ? 'Target' : 'Entry',
+        });
+      });
     }
 
     // Fractional bar index of a time: bar i spans [i - 0.5, i + 0.5) in the chart's logical units shifted by 0.5,
@@ -287,7 +298,7 @@
         ready: true, tickSize: meta.tickSize, c, logical: logicalOf,
         zones: feat.zones || [],
         fvgs: (feat.fvgs || []).filter((f) => Number(f.start) >= from),
-        levels: [...(feat.levels || []), ...(feat.round || [])],
+        levels: feat.levels || [],
         hot: new Set((feat.candidates || []).map((x) => x.zone_id)),
       };
     }
@@ -309,7 +320,7 @@
         const time = barTimeOf(f.ts);
         if (time == null || !barTimes.has(time)) continue;
         const buy = f.side === 'buy';
-        list.push({ time, price: price(f.price), position: buy ? 'atPriceTop' : 'atPriceBottom', shape: buy ? 'arrowUp' : 'arrowDown', color: buy ? c.up : c.down, size: 0.7 });
+        list.push({ time, price: price(f.price), position: buy ? 'atPriceTop' : 'atPriceBottom', shape: buy ? 'arrowUp' : 'arrowDown', color: buy ? c.up : c.down, size: 0.55 });
       }
       // setups on their candle 2: accent when the gate passed it, red when blocked, grey when skipped
       const verdict = new Map(((feat && feat.verdicts) || []).map((v) => [v.candidate_id, v.verdict]));
@@ -318,7 +329,7 @@
         if (time == null || !barTimes.has(time)) continue;
         const v = verdict.get(s.id);
         const col = v === 'PASS' ? c.accent : v === 'BLOCK' ? c.down : c.fg3;
-        list.push({ time, position: s.side === 'buy' ? 'belowBar' : 'aboveBar', shape: 'circle', color: col, size: 0.6, text: `S${s.id}` });
+        list.push({ time, position: s.side === 'buy' ? 'belowBar' : 'aboveBar', shape: 'circle', color: col, size: 0.45, text: `S${s.id}` });
       }
       list.sort((a, b) => a.time - b.time);
       markers.setMarkers(list);
@@ -352,9 +363,12 @@
       if (right - left < 2) return hide();
       band.hidden = false;
       band.style.left = `${left}px`; band.style.width = `${right - left}px`;
-      band.style.height = `${Math.max(0, host.clientHeight - ts.height())}px`;
+      const h = Math.max(0, host.clientHeight - ts.height());
+      band.style.height = `${h}px`;
+      // the label sits at the band's foot, out of the line's way
       bandLabel.hidden = right - left < 80;
       bandLabel.style.left = `${left + 8}px`;
+      bandLabel.style.top = `${Math.max(6, h - 18)}px`;
       return undefined;
     }
 

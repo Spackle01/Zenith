@@ -51,6 +51,9 @@
     ['audit>journal', () => { const a = right(NODES.audit), b = right(NODES.journal); return `M${a[0]},${a[1]} C${W - 4},${a[1]} ${W - 4},${b[1]} ${b[0]},${b[1]}`; }, 'journal'],
   ];
 
+  // "Claude Sonnet 5.5" → "Sonnet 5.5", so it fits under a card's name
+  const shortModel = (name) => { const s = String(name || '').replace(/^claude[\s-]+/i, ''); return s.length > 18 ? `${s.slice(0, 17)}…` : s; };
+
   const el = (tag, attrs, parent) => {
     const n = document.createElementNS(NS, tag);
     for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, String(v));
@@ -97,7 +100,10 @@
     function nodeState(p) {
       if (!p) return { cls: 'is-off', sub: '' };
       if (p.kind === 'agent' && p.fixed) return { cls: 'is-running', sub: 'always on' };
-      if (p.kind === 'agent') return p.on ? { cls: 'is-armed', sub: 'on' } : { cls: 'is-off', sub: 'off' };
+      // a desk agent shows its model; while a call runs it pulses
+      const model = p.model && p.model.name ? shortModel(p.model.name) : '';
+      if (p.kind === 'agent' && p.thinking) return { cls: 'is-thinking', sub: `working${model ? ` · ${model}` : ''}` };
+      if (p.kind === 'agent') return p.on ? { cls: 'is-armed', sub: model || 'on' } : { cls: 'is-off', sub: 'off' };
       if (!p.built) return { cls: 'is-unbuilt', sub: 'not built' };
       return p.running ? { cls: 'is-running', sub: 'running' } : { cls: 'is-ready', sub: 'ready' };
     }
@@ -122,7 +128,7 @@
       for (const e of edges.values()) {
         if (e.from === 'test') e.path.style.display = demo ? '' : 'none';
         const a = parts.get(e.from), b = parts.get(e.to);
-        const idle = [a, b].some((p) => !p || p.built === false || (p.kind === 'agent' && !p.on));
+        const idle = [a, b].some((p) => !p || p.built === false || (p.kind === 'agent' && !p.on && !p.fixed));
         e.path.setAttribute('class', `trg-edge${idle ? ' is-idle' : ''}`);
       }
     }

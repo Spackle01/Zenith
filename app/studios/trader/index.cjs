@@ -8,7 +8,7 @@ module.exports = {
   id: 'trader',
   name: 'Trader',
   placeholder: false,
-  tagline: 'Paper trading desk (engine phase 1: data, bars, Zenith Paper, replay)',
+  tagline: 'Paper trading desk: rules engine, risk gate and five desk agents in replays',
   capabilities: {
     subagents: false,
     brain: false,

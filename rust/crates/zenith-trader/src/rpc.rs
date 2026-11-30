@@ -176,6 +176,13 @@ pub fn dispatch(state: &mut TraderState, op: &str, p: &Value) -> R {
             };
             Ok(json!({ "step": to_value(&report)?, "summary": to_value(&r.summary())?, "error": r.io_error() }))
         }
+        "trader.replay.decide" => {
+            // The desk's decision on a held gate PASS (rules replays opened with `hold`).
+            let r = session(state, p)?;
+            let take = p.get("take").and_then(Value::as_bool).ok_or("missing `take`")?;
+            let decision = r.decide(take, opt_s(p, "by").unwrap_or("desk"), opt_s(p, "note").unwrap_or(""), opt_s(p, "reviewId"))?;
+            Ok(json!({ "decision": decision, "clock": r.clock() }))
+        }
         "trader.replay.schedule" => {
             let r = session(state, p)?;
             let action: ScheduledAction = serde_json::from_value(p.get("action").cloned().unwrap_or(Value::Null)).map_err(|e| format!("action: {e}"))?;
@@ -382,7 +389,8 @@ fn open_replay(state: &mut TraderState, p: &Value) -> R {
                     Some(m) => serde_json::from_value(json!(m)).map_err(|e| format!("mode: {e}"))?,
                     None => Mode::AutoPaper,
                 };
-                setup = Some(RulesSetup { rulebook: rulebook.clone(), zones: found, mode, levels: prior, warm_up: warm_up_bars(&before) });
+                let hold = p.get("hold").and_then(Value::as_bool).unwrap_or(false);
+                setup = Some(RulesSetup { rulebook: rulebook.clone(), zones: found, mode, levels: prior, warm_up: warm_up_bars(&before), hold });
                 today
             } else {
                 let spec = SyntheticSpec { trade_date: date, seed, start_price, rth_rate: rate, from, to };
@@ -435,7 +443,7 @@ fn open_replay(state: &mut TraderState, p: &Value) -> R {
             "timeExitAt": time_exit, "timeExitAtBerlin": berlin_string(time_exit),
             "rulebook": rs.rulebook.stamp(), "proposed": rs.rulebook.proposed(), "mode": rs.mode,
             "zones": rs.zones.len(), "warmUpBars": rs.warm_up.len(),
-            "note": "Rules only: the setup state machine and the risk gate, no agents yet. Synthetic data.",
+            "hold": rs.hold, "note": if rs.hold { "Rules engine and risk gate; each PASS waits for the desk (plan check, Signal Reviewer, your approval in Propose mode). Synthetic data." } else { "Rules only: the setup state machine and the risk gate, no agents. Synthetic data." },
         });
         opts.rules = Some(rs);
     }

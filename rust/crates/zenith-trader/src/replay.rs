@@ -26,7 +26,7 @@ use crate::manager::{ManagerConfig, TradeManager};
 use crate::oms::{BracketRequest, BrokerCommand, EntryType, Leg, Oms, OmsConfig, OmsEvent, Tif, TradingState};
 use crate::paper::{PaperConfig, ZenithPaper};
 use crate::profile::DailyProfiles;
-use crate::risk::{self, DeskCounters, GateContext, Mode, MonthState, ReviewRef, RiskVerdict, Verdict};
+use crate::risk::{self, DeskCounters, GateContext, Mode, MonthState, ReviewRef, RiskVerdict, Ticket, Verdict};
 use crate::rulebook::Rulebook;
 use crate::rules::{self, RulesEngine, SetupCandidate, SetupEvent};
 use crate::types::{Env, NS_PER_MS, Ns, Quote, Side, Trade};
@@ -104,6 +104,10 @@ pub struct RulesSetup {
     /// warm up ATR, EMA, FVGs and the zones' sides. Derived from the same source, so not logged.
     #[serde(default, skip_serializing)]
     pub warm_up: Vec<Bar>,
+    /// Hold a gate PASS until `decide` (the desk's Signal Reviewer and, in Propose mode, the user). The
+    /// replay clock stands still while a decision is pending (roadmap phase 3, the desk loop).
+    #[serde(default)]
+    pub hold: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -188,6 +192,9 @@ pub struct StepReport {
     pub done: bool,
     pub bars: Vec<Bar>,
     pub events: Vec<serde_json::Value>,
+    /// A held gate PASS waiting for the desk's decision (the clock stops until `decide`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -243,6 +250,16 @@ struct RulesRuntime {
     pending_entry: Option<(String, Ns)>,
     candidates: Vec<SetupCandidate>,
     verdicts: Vec<RiskVerdict>,
+    hold: bool,
+    awaiting: Option<Awaiting>,
+}
+
+/// A gate PASS held for the desk's decision.
+#[derive(Debug, Clone)]
+struct Awaiting {
+    cand: SetupCandidate,
+    verdict: RiskVerdict,
+    at: Ns,
 }
 
 /// What the rules engine knows, for the UI and later the Chart Brief.
@@ -259,6 +276,8 @@ pub struct RulesView<'a> {
     pub atr5: Option<f64>,
     pub atr15: Option<f64>,
     pub sideways: bool,
+    /// The setup waiting for the desk's decision, if any.
+    pub awaiting: Option<u32>,
 }
 
 #[derive(Debug, Default)]
@@ -286,7 +305,10 @@ impl Replay {
         let rules = opts.rules.as_ref().map(|rs| {
             let mut engine = RulesEngine::new(rs.rulebook.clone(), instrument.clone(), rs.zones.clone());
             engine.warm_up(&rs.warm_up);
-            RulesRuntime { engine, mode: rs.mode, levels: rs.levels.clone(), used: BTreeSet::new(), attempts: 0, pending_entry: None, candidates: Vec::new(), verdicts: Vec::new() }
+            RulesRuntime {
+                engine, mode: rs.mode, levels: rs.levels.clone(), used: BTreeSet::new(), attempts: 0, pending_entry: None,
+                candidates: Vec::new(), verdicts: Vec::new(), hold: rs.hold, awaiting: None,
+            }
         });
         let warm_up_bars = opts.rules.as_ref().map_or(0, |rs| rs.warm_up.len());
         let mut r = Self {
@@ -453,7 +475,7 @@ impl Replay {
     pub fn step_until(&mut self, until: Ns) -> StepReport {
         let mut stuck = 0u32;
         let mut last_t = None;
-        while !self.done {
+        while !self.done && !self.is_waiting() {
             let Some(t) = self.next_time() else {
                 self.finish();
                 break;
@@ -475,10 +497,73 @@ impl Replay {
             self.clock = self.clock.max(t);
             self.tick(t);
         }
-        if !self.done && until != Ns::MAX && until > self.clock {
+        if !self.done && !self.is_waiting() && until != Ns::MAX && until > self.clock {
             self.clock = until;
         }
-        StepReport { clock: self.clock, done: self.done, bars: std::mem::take(&mut self.step_bars), events: std::mem::take(&mut self.step_events) }
+        StepReport {
+            clock: self.clock,
+            done: self.done,
+            bars: std::mem::take(&mut self.step_bars),
+            events: std::mem::take(&mut self.step_events),
+            waiting: self.waiting(),
+        }
+    }
+
+    /// True while a held gate PASS waits for `decide`.
+    pub fn is_waiting(&self) -> bool {
+        self.rules.as_ref().is_some_and(|r| r.awaiting.is_some())
+    }
+
+    /// The held setup, its verdict and ticket, for the desk.
+    pub fn waiting(&self) -> Option<serde_json::Value> {
+        let w = self.rules.as_ref()?.awaiting.as_ref()?;
+        Some(serde_json::json!({ "candidate": w.cand, "verdict": w.verdict, "at": w.at }))
+    }
+
+    /// The desk's decision on the held PASS. A take runs the gate once more (the final check, now with the
+    /// review behind it) and places the bracket; a skip ends the setup. `by` says who decided (reviewer, user,
+    /// rules, plan, deadline, kill) and goes into the audit log with the note.
+    pub fn decide(&mut self, take: bool, by: &str, note: &str, review_id: Option<&str>) -> Result<serde_json::Value, String> {
+        let mut rt = self.rules.take().ok_or("not a rules replay")?;
+        let out = self.decide_in(&mut rt, take, by, note, review_id);
+        self.rules = Some(rt);
+        out
+    }
+
+    fn decide_in(&mut self, rt: &mut RulesRuntime, take: bool, by: &str, note: &str, review_id: Option<&str>) -> Result<serde_json::Value, String> {
+        let Some(w) = rt.awaiting.take() else { return Err("no setup is waiting for a decision".into()) };
+        let t = self.clock;
+        let id = w.cand.id;
+        let by: String = by.chars().take(40).collect();
+        let note: String = note.chars().take(600).collect();
+        let review_id: Option<String> = review_id.map(|r| r.chars().take(80).collect());
+        if !take {
+            rt.used.insert(id);
+            let d = serde_json::json!({ "candidate_id": id, "take": false, "by": by, "note": note, "review_id": review_id, "outcome": "skipped" });
+            self.record(t, "decision", &d);
+            return Ok(d);
+        }
+        let review = review_id.clone().map_or(ReviewRef::RulesOnly, |r| ReviewRef::Take { review_id: r });
+        let ctx = self.gate_context(rt, &w.cand, t);
+        let desk = self.desk_counters(rt);
+        let v = risk::evaluate(rt.engine.rulebook(), &ctx, &desk, &w.cand, &review);
+        let ticket = if v.verdict == Verdict::Pass { v.ticket.clone() } else { None };
+        let Some(tk) = ticket else {
+            self.record(t, "risk_verdict", &v);
+            rt.verdicts.push(v.clone());
+            rt.used.insert(id);
+            let d = serde_json::json!({ "candidate_id": id, "take": true, "by": by, "note": note, "review_id": review_id, "outcome": "blocked", "reasons": v.reasons });
+            self.record(t, "decision", &d);
+            return Ok(d);
+        };
+        let d = serde_json::json!({ "candidate_id": id, "take": true, "by": by, "note": note, "review_id": review_id, "outcome": "sent", "held_from": w.at });
+        self.record(t, "decision", &d);
+        let placed = self.place_ticket(rt, &w.cand, &tk, t);
+        let mut d = d;
+        if !placed {
+            d["outcome"] = serde_json::json!("denied");
+        }
+        Ok(d)
     }
 
     /// Steps by `virtual_ms` of market time.
@@ -604,10 +689,23 @@ impl Replay {
         let v = risk::evaluate(rt.engine.rulebook(), &ctx, &desk, &cand, &ReviewRef::RulesOnly);
         self.record(t, "risk_verdict", &v);
         rt.verdicts.push(v.clone());
-        if v.verdict != Verdict::Pass || rt.mode != Mode::AutoPaper {
+        if v.verdict != Verdict::Pass || rt.mode == Mode::Observe {
+            return;
+        }
+        if rt.hold {
+            self.record(t, "awaiting_decision", &serde_json::json!({ "candidate_id": cand.id, "ticket": v.ticket, "at": t }));
+            rt.awaiting = Some(Awaiting { cand, verdict: v, at: t });
+            return;
+        }
+        if rt.mode != Mode::AutoPaper {
             return;
         }
         let Some(tk) = v.ticket else { return };
+        self.place_ticket(rt, &cand, &tk, t);
+    }
+
+    /// Sends the gate's ticket as a bracket; the entry expires with the signal (no chasing).
+    fn place_ticket(&mut self, rt: &mut RulesRuntime, cand: &SetupCandidate, tk: &Ticket, t: Ns) -> bool {
         rt.attempts += 1;
         rt.used.insert(cand.id);
         let req = BracketRequest {
@@ -623,11 +721,18 @@ impl Replay {
             target: tk.target,
             entry_tif: Tif::Day,
         };
-        match self.oms.place_bracket(&req, t) {
-            Ok(ids) => rt.pending_entry = Some((ids.entry, tk.expires.max(t))),
-            Err(d) => self.stats.denials.push(format!("{}: {}", d.code, d.detail)),
-        }
+        let placed = match self.oms.place_bracket(&req, t) {
+            Ok(ids) => {
+                rt.pending_entry = Some((ids.entry, tk.expires.max(t)));
+                true
+            }
+            Err(d) => {
+                self.stats.denials.push(format!("{}: {}", d.code, d.detail));
+                false
+            }
+        };
         self.pump(t);
+        placed
     }
 
     fn gate_context(&self, rt: &RulesRuntime, cand: &SetupCandidate, t: Ns) -> GateContext {
@@ -697,6 +802,7 @@ impl Replay {
             fvgs: &rt.engine.fvgs.gaps,
             candidates: &rt.candidates,
             verdicts: &rt.verdicts,
+            awaiting: rt.awaiting.as_ref().map(|w| w.cand.id),
             atr5: rt.engine.atr5(),
             atr15: rt.engine.atr15(),
             sideways: rt.engine.sideways(),
@@ -1054,7 +1160,7 @@ mod tests {
         let trades = tape.into_iter().map(|(ts, price)| Trade { ts, price, size: 1, aggressor: Aggressor::Buy }).collect();
         let zone = |id: &str, low, high| Zone { id: id.into(), low, high, origin: date(), peak: (low + high) / 2, height_ticks: high - low + 1, volume: 1, density_x_median: 2.0, contrast: 0.5, quality_rank: 1, merged: 0, touches: 0 };
         let input = ReplayInput { label: "rules tape".into(), contract: "MESZ6".into(), source: "test".into(), synthetic: true, trades, quotes: vec![] };
-        let setup = RulesSetup { rulebook: Rulebook::builtin(), zones: vec![zone("Z1", 1100, 1119), zone("Z2", 1300, 1310)], mode: Mode::AutoPaper, levels: vec![], warm_up };
+        let setup = RulesSetup { rulebook: Rulebook::builtin(), zones: vec![zone("Z1", 1100, 1119), zone("Z2", 1300, 1310)], mode: Mode::AutoPaper, levels: vec![], warm_up, hold: false };
         (input, setup)
     }
 
@@ -1091,5 +1197,61 @@ mod tests {
         let s = r.summary();
         assert_eq!((s.fills, s.position), (1, 4), "{s:?}");
         assert!(!r.audit().memory_lines().iter().any(|l| l.contains("\"signal_expired\"")));
+    }
+    #[test]
+    fn a_held_pass_stops_the_clock_until_the_desk_decides() {
+        let (input, mut setup) = rules_tape();
+        setup.hold = true;
+        setup.mode = Mode::Propose;
+        let mut o = opts(vec![]);
+        o.rules = Some(setup);
+        let mut r = Replay::new(input, mes(), o).unwrap();
+        let rep = r.run_to_end();
+        let w = rep.waiting.expect("the PASS waits for the desk");
+        assert_eq!(w["candidate"]["id"], 1);
+        assert_eq!(w["verdict"]["verdict"], "PASS");
+        assert!(!rep.done);
+        assert_eq!(r.clock(), at(15, 45), "the clock stops at the bar close");
+        let again = r.step_by(600_000);
+        assert!(again.waiting.is_some() && again.events.is_empty() && r.clock() == at(15, 45), "nothing moves while it waits");
+        assert_eq!(r.rules_view().unwrap().awaiting, Some(1));
+        assert_eq!(r.summary().orders, 0);
+        let d = r.decide(true, "user", "looks fine", Some("rev_1")).unwrap();
+        assert_eq!(d["outcome"], "sent");
+        assert!(r.decide(true, "user", "", None).is_err(), "only one decision per hold");
+        assert_eq!(r.summary().orders, 3, "the bracket goes out at the held time");
+        let rest = r.run_to_end();
+        assert!(rest.done && rest.waiting.is_none());
+        let lines = r.audit().memory_lines();
+        assert!(lines.iter().any(|l| l.contains("\"awaiting_decision\"")));
+        assert!(lines.iter().any(|l| l.contains("\"decision\"") && l.contains("rev_1")));
+    }
+
+    #[test]
+    fn a_skipped_hold_sends_nothing() {
+        let (input, mut setup) = rules_tape();
+        setup.hold = true;
+        let mut o = opts(vec![]);
+        o.rules = Some(setup);
+        let mut r = Replay::new(input, mes(), o).unwrap();
+        assert!(r.run_to_end().waiting.is_some());
+        let d = r.decide(false, "reviewer", "bear case: trend down", Some("rev_2")).unwrap();
+        assert_eq!(d["outcome"], "skipped");
+        let rest = r.run_to_end();
+        assert!(rest.done);
+        assert_eq!((r.summary().orders, r.summary().fills), (0, 0));
+    }
+
+    #[test]
+    fn observe_never_holds() {
+        let (input, mut setup) = rules_tape();
+        setup.hold = true;
+        setup.mode = Mode::Observe;
+        let mut o = opts(vec![]);
+        o.rules = Some(setup);
+        let mut r = Replay::new(input, mes(), o).unwrap();
+        let rep = r.run_to_end();
+        assert!(rep.done && rep.waiting.is_none());
+        assert_eq!(r.summary().orders, 0);
     }
 }
