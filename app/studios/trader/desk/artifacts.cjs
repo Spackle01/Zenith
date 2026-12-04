@@ -31,11 +31,34 @@ const SCHEMAS = {
     reason: str(200),
   }),
   SessionPlan: obj({
-    instruments: list(str(16), 6),
-    scenarios: list(obj({ instrument: str(16), rank: int(1, 3) }), 9),
-    watch_zones: list(obj({ instrument: str(16), id: ID }), 20),
-    blackouts: list(obj({ from: str(20), to: str(20), reason: str(120) }), 10),
-    notes: str(400),
+    instruments: list(str(16), 8),
+    scenarios: list(obj({ instrument: str(16), rank: int(1, 3) }), 12),
+    watch_zones: list(obj({ instrument: str(16), id: ID }), 24),
+    blackouts: list(obj({ from: str(30), to: str(30), reason: str(120) }), 10),
+    trade_proposal: obj({
+      instrument: str(16),
+      dir: oneOf('long', 'short'),
+      entry: num(0.0001, 10000000),
+      stop: num(0.0001, 10000000),
+      target: num(0.0001, 10000000),
+      confidence: num(0, 1),
+      reason: str(400),
+    }, ['instrument', 'dir', 'entry', 'stop', 'target', 'reason']),
+    steering: list(obj({
+      instrument: str(16),
+      rank: int(1, 6),
+      posture: oneOf('active', 'cautious', 'avoid'),
+      dir: oneOf('long', 'short'),
+      support: num(0, 10000000),
+      buy_zone_lo: num(0, 10000000),
+      buy_zone_hi: num(0, 10000000),
+      avoid_above: num(0, 10000000),
+      sell_zone: num(0, 10000000),
+      stop_atr_mult: num(0.6, 3.0),
+      target_rr: num(1.1, 4.0),
+      note: str(240),
+    }, ['instrument', 'posture', 'dir']), 6),
+    notes: str(600),
   }, ['instruments', 'scenarios', 'notes']),
   ExitRequest: obj({
     position_id: ID,
@@ -132,6 +155,18 @@ const RULES = {
       else if (!zone.keep) out.push(`zone ${z.id} was dropped by the Chart Analyst`);
     }
     for (const s of d.scenarios) if (!d.instruments.includes(s.instrument)) out.push(`scenario for ${s.instrument}, which is not in instruments`);
+    if (d.trade_proposal) {
+      const tp = d.trade_proposal;
+      if (tp.dir === 'long') {
+        if (!(tp.stop < tp.entry)) out.push('trade_proposal: for long, stop must be below entry');
+        if (!(tp.target > tp.entry)) out.push('trade_proposal: for long, target must be above entry');
+      } else {
+        if (!(tp.stop > tp.entry)) out.push('trade_proposal: for short, stop must be above entry');
+        if (!(tp.target < tp.entry)) out.push('trade_proposal: for short, target must be below entry');
+      }
+      const risk = Math.abs(tp.entry - tp.stop), reward = Math.abs(tp.target - tp.entry);
+      if (risk > 0 && reward / risk < 1.0) out.push(`trade_proposal: R:R ${(reward / risk).toFixed(2)} is below 1.0`);
+    }
     return out;
   },
   // Fewer than 20 sessions is not evidence (strategy §12): no claim that the strategy works.
@@ -145,11 +180,12 @@ const RULES = {
     const cand = bus.find(d.candidate_id) || bus.latest('SetupCandidate', (e) => e.data && e.data.id === d.candidate_id);
     if (!cand || cand.type !== 'SetupCandidate') return [`candidate ${d.candidate_id} is not on the bus`];
     if (d.verdict !== 'take') return [];
-    const failed = Object.entries(d.checklist).filter(([, v]) => !v).map(([k]) => k);
+    const must = ['rr_ok', 'news_clear', 'in_plan'].filter((k) => !d.checklist[k]);
+    const trueCount = Object.values(d.checklist).filter(Boolean).length;
     return [
-      failed.length ? `a take needs every checklist item true (false: ${failed.join(', ')})` : null,
-      !/^agree\b/i.test(d.cross_check) ? 'a take needs cross_check "agree"; a difference is a skip reason' : null,
-      !d.cited_ids.length ? 'a take must cite the brief ids it relied on' : null,
+      must.length ? `a take requires ${must.join(', ')} to be true` : null,
+      trueCount < 5 ? `a take needs at least 5 of 8 checklist items true (got ${trueCount})` : null,
+      !String(d.cross_check || '').trim() ? 'a take needs a cross_check note' : null,
     ];
   },
 };

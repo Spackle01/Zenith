@@ -17,7 +17,7 @@ const skillTurn = { active: new Map(), misses: new Set(), tools: new Set(), muta
 const MUTATING_FS = new Set(['write', 'edit', 'apply_patch', 'delete', 'move']);
 // Tools offered only once the work needs them (assembleDefs): the conversation turns them on up front (chat.rs
 // Scope); a skill that names one, or a page or stylesheet an agent writes, turns it on for the rest of the turn.
-const GATED = ['page_check', 'page_audit', 'skill_save', 'design_font', 'design_remotion'];
+const GATED = ['page_check', 'page_audit', 'skill_save'];
 const WEB_FILE = /\.(?:html?|css|jsx|tsx|vue|svelte|svg)\b/i;
 const WRITES = new Set(['write', 'edit', 'apply_patch']), LOOKS = new Set(['read', 'list', 'glob', 'grep']);
 function unlockFrom(unlocked, name, args, result) {

@@ -1041,11 +1041,12 @@ async function handleSend(text, meta) {
 }
 async function ask(text, meta, extra, shown) {
   const studioId = Studios?.get ? Studios.get() : 'base';
+  if (studioId === 'trader') return;
   if (studioId === 'content' && !activeContentProjectId && window.ZCONTENT_STUDIO?.ensureActiveProject) {
     await window.ZCONTENT_STUDIO.ensureActiveProject();
   }
   const st = studioState(activeChatKey(studioId));
-  if (st.current || (!meta.model && studioId !== 'trader') || !shell?.chat) { if (!st.current) { PB.setDraft(shown || text); shell?.settings?.open(); } return; }
+  if (st.current || !meta.model || !shell?.chat) { if (!st.current) { PB.setDraft(shown || text); shell?.settings?.open(); } return; }
   HM.show(false); if (meta.model) st.lastModel = meta.model;
   const files = (meta.attachments || []).filter((f) => f?.path).map((f) => ({ name: f.name, path: f.path, image: f.image === true }));
   const targetLog = logContainerFor(st);

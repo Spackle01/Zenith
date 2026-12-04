@@ -230,7 +230,7 @@ projects.configure({
   base: () => process.env.ZENITH_PROJECTS_DIR || path.join(app.getPath('documents'), 'Zenith Projects'),
   notify: () => {
     broadcast('workspace:changed', wsState()); broadcast('projects:changed', { at: Date.now() }); broadcast('brain:changed', { at: Date.now() });
-    if (_designStudio) broadcast('designStudio:components', _designStudio.components.list(wsPath()));
+    if (_designStudio) broadcast('designStudio:files', { root: wsPath() });
   },
 });
 async function browseProject(e, name) {
@@ -298,14 +298,15 @@ function getSwarm() {
 }
 function getChat() {
   if (_chat) return _chat; ensureHarnessHosts(); getSwarm(); getLibrary();
-  _chat = require('./chat.cjs'); _chat.configure({ root: wsPath, onTurnComplete: async ({ studio, root }) => { if (studio === 'design' && root) await getDesigns().syncFromWorkspace(root); } });
+  _chat = require('./chat.cjs'); _chat.configure({ root: wsPath, onTurnComplete: async ({ studio, root }) => { if (studio === 'design' && root) { broadcast('designStudio:files', { root }); await getDesigns().syncFromWorkspace(root).catch(() => {}); } } });
   return _chat;
 }
 const getInstructions = () => (_instructions ||= (() => { const i = require('./instructions.cjs'); i.onChange((t) => broadcast('instructions:changed', t)); return i; })());
 const getDesigns = () => (_designs ||= (() => { const d = require('./designs.cjs'); d.onChange(() => broadcast('designs:changed', d.list())); return d; })());
 function getDesignStudio() {
   if (_designStudio) return _designStudio; _designStudio = getStudios().get('design');
-  _designStudio.components.onChange(() => broadcast('designStudio:components', _designStudio.components.list(wsPath()))); _designStudio.tools.onPreview((ev) => broadcast('designStudio:preview', ev));
+  _designStudio.tools.onPreview((ev) => broadcast('designStudio:preview', ev));
+  _designStudio.tools.onFilesChanged((ev) => broadcast('designStudio:files', ev));
   return _designStudio;
 }
 function verifyConnections() {
@@ -486,16 +487,89 @@ bindRaw([
   ['designs:remove', (_e, id) => getDesigns().remove(String(id || ''))],
   ['studios:list', () => getStudios().rendererList()],
   ['studios:set', (_e, id) => { const s = getStudios().get(String(id || 'base')); require('./harness/index.cjs').setStudio(s.id); return { id: s.id, name: s.name, placeholder: Boolean(s.placeholder), capabilities: s.capabilities }; }],
-  ['designStudio:state', () => { const ds = getDesignStudio(), root = wsPath(); return { root, tokensCss: ds.components.readWorkspaceTokensCss(root), ...ds.tools.scanWorkspacePreviews(root), ...ds.components.list(root) }; }],
-  ['designStudio:readFile', (_e, rel) => rust.callSync('core.meta.studio_file_op', { op: 'read', root: wsPath() || '', rel: typeof rel === 'string' ? rel : '' })],
-  ['designStudio:writeFile', (_e, req) => {
-    const root = wsPath() || '';
-    const r = rust.callSync('core.meta.studio_file_op', { op: 'write', root, rel: typeof (req && req.path) === 'string' ? req.path : '', content: typeof (req && req.content) === 'string' ? req.content : null });
-    if (r.ok && r.isComponent) broadcast('designStudio:components', getDesignStudio().components.list(root)); return r;
+  ['designStudio:state', () => {
+    const ds = getDesignStudio(), root = wsPath();
+    return { ...ds.workspace.inspectWorkspace(root), brandRefs: ds.workspace.listBrandRefs(), examples: ds.workspace.listDemoPacks() };
   }],
-  ['designStudio:tweak', (_e, req) => getDesignStudio().tools.call('design_preview', { action: 'tweak', path: req && req.path, tweaks: req && req.tweaks }, { root: wsPath() })],
-  ['designStudio:validate', (_e, rel) => getDesignStudio().tools.call('design_validate', { path: rel, kind: 'auto' }, { root: wsPath() })],
-  ['designStudio:extractBrand', (_e, opts) => getDesignStudio().tools.call('design_brand_extract', opts || {}, { root: wsPath() })],
+  ['designStudio:readFile', (_e, rel) => {
+    const ds = getDesignStudio(), root = wsPath() || '';
+    const loc = ds.workspace.safeInside(root, String(rel || ''));
+    if (!loc || !fs.existsSync(loc.abs)) return { ok: false, error: 'File not found.' };
+    try {
+      const content = fs.readFileSync(loc.abs, 'utf8');
+      const tweaks = /\.(?:jsx|tsx|html?|css|js)$/i.test(loc.rel) ? ds.editmode.inspectTweakSource(content) : null;
+      return { ok: true, path: loc.rel, content, tweaks };
+    } catch (err) { return { ok: false, error: err && err.message ? err.message : 'Read failed.' }; }
+  }],
+  ['designStudio:writeFile', (_e, req) => {
+    const ds = getDesignStudio(), root = wsPath() || '';
+    const loc = ds.workspace.safeInside(root, String((req && req.path) || ''));
+    if (!loc || typeof (req && req.content) !== 'string') return { ok: false, error: 'Invalid file write.' };
+    try {
+      fs.mkdirSync(path.dirname(loc.abs), { recursive: true });
+      fs.writeFileSync(loc.abs, req.content, 'utf8');
+      broadcast('designStudio:files', { root });
+      return { ok: true, path: loc.rel };
+    } catch (err) { return { ok: false, error: err && err.message ? err.message : 'Write failed.' }; }
+  }],
+  ['designStudio:saveTweaks', (_e, req) => {
+    const ds = getDesignStudio(), root = wsPath() || '';
+    const loc = ds.workspace.safeInside(root, String((req && req.path) || ''));
+    if (!loc) return { ok: false, error: 'Invalid source path.' };
+    const r = ds.editmode.applyTweakPatchToFile(loc.abs, req && req.tokens);
+    if (r.ok) broadcast('designStudio:files', { root });
+    return r;
+  }],
+  ['designStudio:validate', async (_e, rel) => {
+    const ds = getDesignStudio(), root = wsPath() || '';
+    const raw = await ds.tools.call('main', 'done', { path: rel || '' }, null, { root });
+    try { return typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return { status: 'ok', raw }; }
+  }],
+  ['designStudio:export', async (e, req) => {
+    const ds = getDesignStudio(), root = wsPath() || '';
+    const srcRel = String((req && req.path) || '').trim() || 'App.jsx';
+    const fmt = String((req && req.format) || 'html').toLowerCase();
+    const extMap = { html: 'html', pdf: 'pdf', png: 'png', zip: 'zip', markdown: 'md' };
+    const ext = extMap[fmt] || 'html';
+    const base = path.basename(srcRel, path.extname(srcRel)) || 'design';
+    const owner = senderWin(e) || win;
+    const picked = await dialog.showSaveDialog(owner, {
+      defaultPath: path.join(root || app.getPath('desktop'), `${base}.${ext}`),
+      filters: [{ name: fmt.toUpperCase(), extensions: [ext] }],
+    });
+    if (picked.canceled || !picked.filePath) return { ok: false, cancelled: true };
+    return ds.exporters.exportArtifact({ workspaceRoot: root, relPath: srcRel, format: fmt, destinationPath: picked.filePath, viewport: req && req.viewport });
+  }],
+  ['designStudio:applyBrandRef', (_e, req) => {
+    const ds = getDesignStudio();
+    let root = wsPath();
+    const slug = String((req && req.slug) || '').trim();
+    if (!root) {
+      const created = projects.ensure(`Brand ${slug || 'Design'}`);
+      if (created && created.ok && created.project) root = created.project.path;
+    }
+    const r = ds.workspace.applyBrandRefToWorkspace(slug, root);
+    if (r.ok) broadcast('designStudio:files', { root });
+    return r;
+  }],
+  ['designStudio:loadExample', (_e, req) => {
+    const ds = getDesignStudio();
+    const packId = String((req && req.id) || '').trim();
+    const packs = ds.workspace.listDemoPacks();
+    const pack = packs.find((p) => p.id === packId);
+    if (!pack) return { ok: false, error: 'Unknown example pack.' };
+    let proj = null;
+    for (let i = 1; i < 50 && !proj; i++) {
+      const a = projects.create(i === 1 ? pack.name : `${pack.name} ${i}`);
+      if (a && a.ok && a.project) proj = a.project;
+    }
+    if (!proj) return { ok: false, error: 'Could not create workspace for example.' };
+    activeDesignBundle = null;
+    const copied = ds.workspace.copyDemoPackToWorkspace(pack.id, proj.path);
+    if (!copied.ok) return copied;
+    broadcast('designStudio:files', { root: proj.path });
+    return { ok: true, workspacePath: proj.path, projectName: proj.name, pack: copied.pack, copied: copied.copied };
+  }],
   ['designStudio:systems', () => { const d = getDesigns(); return rust.callSync('studios.designs.systems_list', { custom: d.list().custom || [], projects: projects.list().projects || [], customDir: d.customDir(), activeRoot: wsPath() || '' }); }],
   ['designStudio:openSystem', (_e, req) => {
     const designsApi = getDesigns(), projs = projects.list().projects || [];
@@ -503,7 +577,7 @@ bindRaw([
     if (plan.action === 'error') return { ok: false, error: plan.error };
     if (plan.action === 'bundle') {
       activeDesignBundle = { id: plan.id, name: plan.name, dir: plan.bundlePath };
-      broadcast('workspace:changed', wsState()); broadcast('designStudio:components', getDesignStudio().components.list(plan.bundlePath));
+      broadcast('workspace:changed', wsState()); broadcast('designStudio:files', { root: plan.bundlePath });
       return { ok: true, workspacePath: plan.bundlePath, projectName: plan.name, openPath: plan.openPath, isDesignBundle: true };
     }
     activeDesignBundle = null; let proj = null, targetRoot = '';
@@ -517,13 +591,9 @@ bindRaw([
     }
     if (plan.id) { designsApi.ensureBundle(plan.id, targetRoot); if (!plan.hasWorkspacePath) try { designsApi.update(plan.id, { workspacePath: targetRoot }); } catch {} }
     const activeRoot = wsPath() || targetRoot;
-    broadcast('designStudio:components', getDesignStudio().components.list(activeRoot));
+    broadcast('designStudio:files', { root: activeRoot });
     return { ok: true, workspacePath: activeRoot, projectName: proj ? proj.name : path.basename(activeRoot), openPath: pickOpenPath(activeRoot, plan.designDir) };
   }],
-  ['designStudio:components:list', () => getDesignStudio().components.list(wsPath())],
-  ['designStudio:components:save', (_e, spec) => getDesignStudio().components.save(spec || {}, wsPath())],
-  ['designStudio:components:use', (_e, req) => getDesignStudio().components.use(req && req.id, wsPath(), req && req.targetPath)],
-  ['designStudio:components:remove', (_e, id) => getDesignStudio().components.remove(String(id || ''), wsPath())],
   ['library:list', () => { const l = getLibrary(); l.reload(); const sk = (id) => { const k = l.skill(id); return k ? { id: k.id, title: k.title, own: k.source === 'extension' } : null; }; return l.presets().map((p) => ({ id: p.id, title: p.title, own: p.source === 'extension', phase: p.phase, skills: p.skills.map(sk).filter(Boolean) })); }],
   ['skills:list', () => getStudios().get('skillcreator').backend.listSkills()],
   ['skills:tree', () => getStudios().get('skillcreator').backend.tree()],
@@ -550,6 +620,11 @@ bindRaw([
   ['content:projects:files', (_e, id) => getStudios().get('content').backend.listProjectFiles(id)],
   ['content:projects:addFile', (_e, id, req) => getStudios().get('content').backend.addProjectFile(id, req)],
   ['content:projects:removeFile', (_e, id, name) => getStudios().get('content').backend.removeProjectFile(id, name)],
+  ['content:groups:create', (_e, pid, name) => getStudios().get('content').backend.createGroup(pid, name)],
+  ['content:groups:rename', (_e, pid, gid, name) => getStudios().get('content').backend.renameGroup(pid, gid, name)],
+  ['content:groups:toggle', (_e, pid, gid, collapsed) => getStudios().get('content').backend.toggleGroup(pid, gid, collapsed)],
+  ['content:groups:delete', (_e, pid, gid) => getStudios().get('content').backend.deleteGroup(pid, gid)],
+  ['content:groups:assign', (_e, pid, fileName, gid) => getStudios().get('content').backend.setFileGroup(pid, fileName, gid)],
   ['content:chats:list', (_e, projectId) => getStudios().get('content').backend.listChats(projectId)],
   ['content:chats:get', (_e, projectId, chatId) => getStudios().get('content').backend.getChat(projectId, chatId)],
   ['content:chats:save', (_e, projectId, chat) => getStudios().get('content').backend.saveChat(projectId, chat)],
@@ -570,9 +645,30 @@ bindRaw([
   ['providers:disconnect', (_e, id) => { const r = getProviders().disconnect(id); if (r.ok) broadcastProviders(); return r; }],
   ['trading:list', () => getTrading().list()],
   ['trader:agent', (_e, id) => require('./studios/trader/harness.cjs').agentCard(str(id, 40))],
-  ['trader:desk:start', () => { const d = require('./studios/trader/desk-service.cjs'); d.setSender((s) => broadcast('trader:desk:changed', s)); return d.start(); }],
-  ['trader:desk:stop', () => require('./studios/trader/desk-service.cjs').stop()],
-  ['trader:desk:status', () => require('./studios/trader/desk-service.cjs').status()],
+  ['trader:desk:start', (_e, opts) => { const d = require('./studios/trader/desk-service.cjs'); d.setSender((s) => broadcast('trader:desk:changed', s)); return d.start({ deskId: opts && opts.deskId ? str(opts.deskId, 16) : undefined, mode: opts && opts.mode === 'observe' ? 'observe' : 'paper', runMode: opts && opts.runMode === 'automatic' ? 'automatic' : 'start', goal: opts && opts.goal != null ? Number(opts.goal) : undefined, maxLoss: opts && opts.maxLoss != null ? Number(opts.maxLoss) : undefined }); }],
+  ['trader:desk:stop', (_e, deskId) => require('./studios/trader/desk-service.cjs').stop(deskId ? str(deskId, 16) : undefined)],
+  ['trader:desk:pause', (_e, deskId) => { const d = require('./studios/trader/desk-service.cjs'); d.setSender((s) => broadcast('trader:desk:changed', s)); return d.pause(deskId ? str(deskId, 16) : undefined); }],
+  ['trader:desk:resume', (_e, deskId) => { const d = require('./studios/trader/desk-service.cjs'); d.setSender((s) => broadcast('trader:desk:changed', s)); return d.resume(deskId ? str(deskId, 16) : undefined); }],
+  ['trader:desk:restart', (_e, opts) => { const d = require('./studios/trader/desk-service.cjs'); d.setSender((s) => broadcast('trader:desk:changed', s)); return d.restart(opts || {}); }],
+  ['trader:desk:sellNow', (_e, sym, deskId) => { const d = require('./studios/trader/desk-service.cjs'); d.setSender((s) => broadcast('trader:desk:changed', s)); return d.sellNow(sym ? str(sym, 60) : '', deskId ? str(deskId, 16) : undefined); }],
+  ['trader:desk:positions', () => require('./studios/trader/desk-service.cjs').livePositions()],
+  ['trader:studio:validate', () => require('./studios/trader/reloader.cjs').validateStudio()],
+  ['trader:studio:reload', (e, opts) => require('./studios/trader/reloader.cjs').reloadStudio({ webContents: e && e.sender ? e.sender : null, resumeIfRunning: Boolean(opts && opts.resumeIfRunning) })],
+  ['trader:meta:status', () => require('./studios/trader/meta-agent.cjs').autoStatus()],
+  ['trader:meta:autoStart', (e, opts) => require('./studios/trader/meta-agent.cjs').startAutoLoop({ intervalMin: opts && opts.intervalMin ? Number(opts.intervalMin) : 15, webContents: e && e.sender ? e.sender : null })],
+  ['trader:meta:autoStop', () => require('./studios/trader/meta-agent.cjs').stopAutoLoop()],
+  ['trader:meta:runNow', (e) => require('./studios/trader/meta-agent.cjs').runAutoCycle({ webContents: e && e.sender ? e.sender : null })],
+  ['trader:desk:setGoal', (_e, amount) => { const d = require('./studios/trader/desk-service.cjs'); d.setSender((s) => broadcast('trader:desk:changed', s)); return d.setGoal(Number(amount)); }],
+  ['trader:desk:setMaxLoss', (_e, amount) => { const d = require('./studios/trader/desk-service.cjs'); d.setSender((s) => broadcast('trader:desk:changed', s)); return d.setMaxLoss(Number(amount)); }],
+  ['trader:desk:setJevLoopSec', (_e, sec) => { const d = require('./studios/trader/desk-service.cjs'); d.setSender((s) => broadcast('trader:desk:changed', s)); return d.setJevLoopSec(Number(sec)); }],
+  ['trader:desk:setAggression', (_e, level) => { const d = require('./studios/trader/desk-service.cjs'); d.setSender((s) => broadcast('trader:desk:changed', s)); return d.setAggression(str(level, 16)); }],
+  ['trader:desk:setAgentModel', (_e, agentId, model, deskId) => { const d = require('./studios/trader/desk-service.cjs'); d.setSender((s) => broadcast('trader:desk:changed', s)); return d.setAgentModel(str(agentId, 40), model && typeof model === 'object' ? { group: str(model.group, 20), provider: str(model.provider, 60), id: str(model.id, 120), name: str(model.name, 120), effort: model.effort ? str(model.effort, 20) : undefined } : null, deskId ? str(deskId, 16) : undefined); }],
+  ['trader:desk:clearErrors', (_e, deskId) => require('./studios/trader/desk-service.cjs').clearErrors(deskId ? str(deskId, 16) : undefined)],
+  ['trader:desk:models', () => require('./studios/trader/desk-service.cjs').availableModels()],
+  ['trader:desk:status', () => { const d = require('./studios/trader/desk-service.cjs'); d.setSender((s) => broadcast('trader:desk:changed', s)); return d.status(); }],
+  ['trader:desk:handoffs', (_e, deskId) => require('./studios/trader/desk-service.cjs').handoffs(deskId ? str(deskId, 16) : undefined)],
+  ['trader:desk:handoff', (_e, id, deskId) => require('./studios/trader/desk-service.cjs').handoff(str(id, 160), deskId ? str(deskId, 16) : undefined)],
+  ['trader:desk:chart', (_e, symbol, tf) => require('./studios/trader/desk-service.cjs').chart(str(symbol, 40), tf ? str(tf, 8) : undefined)],
   ['trading:fills', async (_e, id) => { const r = await getTrading().fills(str(id, 40)); if (r.error === 'invalid') broadcast('trading:changed', getTrading().list()); return r; }],
   ['trading:account', async (_e, id) => { const r = await getTrading().account(str(id, 40)); if (r.error === 'invalid') broadcast('trading:changed', getTrading().list()); return r; }],
   ['trading:verify', async (_e, id) => { const l = await getTrading().verify(str(id, 40)); broadcast('trading:changed', l); return l; }],
@@ -626,7 +722,7 @@ ipcMain.on('theme:set', (_e, theme) => {
 });
 app.on('before-quit', (event) => {
   quitting = true; automations.stop();
-  try { require('./studios/trader/desk-service.cjs').stop(); } catch {}
+  try { require('./studios/trader/desk-service.cjs').stop('all'); } catch {}
   if (_maskot) _maskot.destroy();
   if (tray && !tray.isDestroyed()) { tray.destroy(); tray = null; }
   if (_chat) _chat.cancelAll(); if (_updater) _updater.stop(); if (pluginsDisposed) return; event.preventDefault(); if (pluginsDisposing) return; pluginsDisposing = true;
@@ -643,17 +739,27 @@ if (!app.requestSingleInstanceLock()) {
     const cacheCleared = session.defaultSession.clearCache().catch(() => {});
     protocol.handle('zenith', async (req) => {
       const parsed = rust.callSync('core.meta.parse_zenith_url', { url: String(req.url || ''), workspace: wsPath() || '', home: os.homedir() });
-      if (parsed.kind === 'component') {
-        const root = wsPath(), ds = getDesignStudio(), comp = ds.components.get(parsed.id, root);
-        return comp ? new Response(require('./studios/design/bridge.cjs').injectPreviewBridge(ds.components.wrapComponentPreview(comp, root)), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' } }) : new Response('Component not found', { status: 404 });
-      }
       if (parsed.kind !== 'preview' && parsed.kind !== 'local') return new Response('Not allowed', { status: 403 });
       try {
         const raw = await fs.promises.readFile(parsed.abs);
-        if (parsed.kind === 'preview' && parsed.isHtml) {
-          let doc = raw.toString('utf8');
-          if (parsed.injectTokens) doc = getDesignStudio().components.injectWorkspaceTokens(doc, wsPath());
-          return new Response(require('./studios/design/bridge.cjs').injectPreviewBridge(doc), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' } });
+        const dest = (req.headers.get('sec-fetch-dest') || '').toLowerCase();
+        const isDoc = !dest || dest === 'document' || dest === 'iframe';
+        if (parsed.kind === 'preview' && isDoc && (parsed.isHtml || /\.(?:jsx|tsx)$/i.test(parsed.rel || ''))) {
+          const ds = getDesignStudio();
+          let src = raw.toString('utf8');
+          let srcPath = parsed.rel || 'App.jsx';
+          if (parsed.isHtml) {
+            const ref = ds.runtime.findArtifactSourceReference(src);
+            if (ref) {
+              const refLoc = ds.workspace.safeInside(wsPath() || '', path.posix.join(path.posix.dirname(srcPath), ref));
+              if (refLoc && fs.existsSync(refLoc.abs)) {
+                src = await fs.promises.readFile(refLoc.abs, 'utf8');
+                srcPath = refLoc.rel;
+              }
+            }
+          }
+          const doc = ds.runtime.buildPreviewDocument(src, { path: srcPath, interactive: true });
+          return new Response(doc, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' } });
         }
         return new Response(raw, { headers: { 'content-type': parsed.mime, 'cache-control': 'no-cache' } });
       } catch { return new Response('Not found', { status: 404 }); }

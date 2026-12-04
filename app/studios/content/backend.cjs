@@ -258,19 +258,64 @@ function fileEntry(full, name) {
   };
 }
 
+const SAFE_GROUP_RE = /^cg_[a-z0-9_-]{3,48}$/i;
+
+function groupsPath(projectId) {
+  const root = projectRoot(projectId);
+  return root ? path.join(root, 'groups.json') : null;
+}
+
+function readGroupsStore(projectId) {
+  const gp = groupsPath(projectId);
+  if (!gp) return { groups: [], fileGroup: {} };
+  try {
+    const raw = JSON.parse(fs.readFileSync(gp, 'utf8'));
+    const groups = Array.isArray(raw?.groups)
+      ? raw.groups
+          .filter((g) => g && typeof g.id === 'string' && SAFE_GROUP_RE.test(g.id) && typeof g.name === 'string')
+          .map((g) => ({
+            id: g.id,
+            name: g.name.trim() || 'Untitled Group',
+            collapsed: Boolean(g.collapsed),
+          }))
+      : [];
+    const validIds = new Set(groups.map((g) => g.id));
+    const fileGroup = {};
+    if (raw?.fileGroup && typeof raw.fileGroup === 'object') {
+      for (const [fn, gid] of Object.entries(raw.fileGroup)) {
+        if (typeof gid === 'string' && validIds.has(gid)) fileGroup[path.basename(fn)] = gid;
+      }
+    }
+    return { groups, fileGroup };
+  } catch {
+    return { groups: [], fileGroup: {} };
+  }
+}
+
+function writeGroupsStore(projectId, store) {
+  const gp = groupsPath(projectId);
+  if (!gp) return;
+  const tmp = gp + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify({ groups: store.groups, fileGroup: store.fileGroup }, null, 2), 'utf8');
+  fs.renameSync(tmp, gp);
+}
+
 function listProjectFiles(projectId) {
   const dir = projectDir(projectId);
-  if (!dir) return { ok: true, files: [] };
+  if (!dir) return { ok: true, files: [], groups: [] };
+  const gs = readGroupsStore(projectId);
   const files = [];
   try {
     for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
       if (ent.isDirectory()) continue;
       const full = path.join(dir, ent.name);
-      files.push(fileEntry(full, ent.name));
+      const entry = fileEntry(full, ent.name);
+      entry.groupId = gs.fileGroup[ent.name] || null;
+      files.push(entry);
     }
   } catch {}
   files.sort((a, b) => b.updatedAt - a.updatedAt);
-  return { ok: true, files, workspace: dir };
+  return { ok: true, files, groups: gs.groups, workspace: dir };
 }
 
 function addProjectFile(projectId, req) {
@@ -295,9 +340,17 @@ function addProjectFile(projectId, req) {
     } else {
       return { ok: false, error: 'Missing file data' };
     }
-    const entry = fileEntry(destPath, destName);
+    const gid = typeof req?.groupId === 'string' ? req.groupId.trim() : '';
+    if (gid && SAFE_GROUP_RE.test(gid)) {
+      const gs = readGroupsStore(projectId);
+      if (gs.groups.some((g) => g.id === gid)) {
+        gs.fileGroup[destName] = gid;
+        writeGroupsStore(projectId, gs);
+      }
+    }
     const list = listProjectFiles(projectId);
-    return { ok: true, file: entry, files: list.files };
+    const entry = list.files.find((f) => f.name === destName) || fileEntry(destPath, destName);
+    return { ok: true, file: entry, files: list.files, groups: list.groups };
   } catch (err) {
     return { ok: false, error: String(err?.message || err) };
   }
@@ -310,10 +363,84 @@ function removeProjectFile(projectId, fileName) {
   const target = path.join(dir, safeName);
   try {
     if (fs.existsSync(target)) fs.unlinkSync(target);
-    return { ok: true, files: listProjectFiles(projectId).files };
+    const gs = readGroupsStore(projectId);
+    if (gs.fileGroup[safeName]) {
+      delete gs.fileGroup[safeName];
+      writeGroupsStore(projectId, gs);
+    }
+    const list = listProjectFiles(projectId);
+    return { ok: true, files: list.files, groups: list.groups };
   } catch (err) {
     return { ok: false, error: String(err?.message || err) };
   }
+}
+
+function createGroup(projectId, name) {
+  if (!projectDir(projectId)) return { ok: false, error: 'Project not found' };
+  const gs = readGroupsStore(projectId);
+  const id = 'cg_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+  const cleanName = String(name || '').trim().slice(0, 80) || `Group ${gs.groups.length + 1}`;
+  const group = { id, name: cleanName, collapsed: false };
+  gs.groups.push(group);
+  writeGroupsStore(projectId, gs);
+  const list = listProjectFiles(projectId);
+  return { ok: true, group, groups: list.groups, files: list.files };
+}
+
+function renameGroup(projectId, groupId, name) {
+  if (!projectDir(projectId)) return { ok: false, error: 'Project not found' };
+  const gs = readGroupsStore(projectId);
+  const grp = gs.groups.find((g) => g.id === String(groupId || '').trim());
+  if (!grp) return { ok: false, error: 'Group not found' };
+  const cleanName = String(name || '').trim().slice(0, 80);
+  if (cleanName) {
+    grp.name = cleanName;
+    writeGroupsStore(projectId, gs);
+  }
+  const list = listProjectFiles(projectId);
+  return { ok: true, group: grp, groups: list.groups, files: list.files };
+}
+
+function toggleGroup(projectId, groupId, collapsed) {
+  if (!projectDir(projectId)) return { ok: false, error: 'Project not found' };
+  const gs = readGroupsStore(projectId);
+  const grp = gs.groups.find((g) => g.id === String(groupId || '').trim());
+  if (!grp) return { ok: false, error: 'Group not found' };
+  grp.collapsed = Boolean(collapsed);
+  writeGroupsStore(projectId, gs);
+  const list = listProjectFiles(projectId);
+  return { ok: true, group: grp, groups: list.groups, files: list.files };
+}
+
+function deleteGroup(projectId, groupId) {
+  if (!projectDir(projectId)) return { ok: false, error: 'Project not found' };
+  const gs = readGroupsStore(projectId);
+  const gid = String(groupId || '').trim();
+  const idx = gs.groups.findIndex((g) => g.id === gid);
+  if (idx < 0) return { ok: false, error: 'Group not found' };
+  gs.groups.splice(idx, 1);
+  for (const [fn, assigned] of Object.entries(gs.fileGroup)) {
+    if (assigned === gid) delete gs.fileGroup[fn];
+  }
+  writeGroupsStore(projectId, gs);
+  const list = listProjectFiles(projectId);
+  return { ok: true, groups: list.groups, files: list.files };
+}
+
+function setFileGroup(projectId, fileName, groupId) {
+  if (!projectDir(projectId)) return { ok: false, error: 'Project not found' };
+  const safeName = path.basename(String(fileName || '').trim());
+  if (!safeName) return { ok: false, error: 'Invalid file' };
+  const gs = readGroupsStore(projectId);
+  const gid = typeof groupId === 'string' ? groupId.trim() : '';
+  if (gid && gs.groups.some((g) => g.id === gid)) {
+    gs.fileGroup[safeName] = gid;
+  } else {
+    delete gs.fileGroup[safeName];
+  }
+  writeGroupsStore(projectId, gs);
+  const list = listProjectFiles(projectId);
+  return { ok: true, groups: list.groups, files: list.files };
 }
 
 module.exports = {
@@ -330,4 +457,9 @@ module.exports = {
   listProjectFiles,
   addProjectFile,
   removeProjectFile,
+  createGroup,
+  renameGroup,
+  toggleGroup,
+  deleteGroup,
+  setFileGroup,
 };

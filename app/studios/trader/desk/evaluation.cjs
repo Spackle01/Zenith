@@ -12,7 +12,7 @@ const setups = require('./setups.cjs');
 const { stats } = require('./tools.cjs');
 const { instrument, berlin, windowsOn } = require('./rulebook.cjs');
 
-const DAY = 86400000, MIN = 60000;
+const DAY = 86400000;
 const sum = (rs) => Number(rs.reduce((s, r) => s + r, 0).toFixed(2));
 function maxDrawdown(rs) {
   let cum = 0, peak = 0, dd = 0;

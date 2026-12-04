@@ -14,7 +14,7 @@ const forgetPictures = (list) => list.map((m) => (m && m.role === 'user' && visi
 function systemPrompt(opts, team, studioMod, hctx) {
   const s = studioMod && typeof studioMod.systemPrompt === 'function' ? studioMod : studios.get('base');
   const h = hctx || harness;
-  return s.systemPrompt(opts, team, { brainPrompt: (o) => h.brainPrompt(o), environment: () => h.environment(), projectNotes: () => h.projectNotes() });
+  return s.systemPrompt(opts, team, { root: () => (typeof h.root === 'function' ? h.root() : rootOf()), brainPrompt: (o) => h.brainPrompt(o), environment: () => h.environment(), projectNotes: () => h.projectNotes() });
 }
 function asModelMessage(m, root) {
   const files = m.attachments ? attachments.resolve(root, m.attachments) : [];
@@ -151,6 +151,10 @@ function send(contents, req) {
     if (job.usesSwarm) { swarm.end(); if (mainJob === job) mainJob = null; }
     denyAll(id); cancelQuestions(id);
   }; job.end = () => close('done'); job.fail = (msg) => close('error', msg); jobs.set(id, job); approvalTarget = contents; questionTarget = req && req.automation ? null : contents;
+  if (studioMod && studioMod.capabilities && studioMod.capabilities.chat === false) {
+    job.fail('Chat is disabled in this studio.');
+    return id;
+  }
   if (studioMod && studioMod.backend && typeof studioMod.backend.send === 'function') {
     job.studioBackend = studioMod.backend;
     studioMod.backend.send(contents, req, job);

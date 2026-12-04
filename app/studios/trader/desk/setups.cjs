@@ -45,23 +45,39 @@ function targetFor(dir, entry, zone, zones, fvgs, atr15, inst) {
 }
 
 // The risk gate. A dry run for the reviewer and the scanner, and the final check on a take. Never sends anything.
-function riskCheck({ cand, state, now, inst }) {
+function riskCheck({ cand, state, now, inst, direct = false }) {
   const reasons = [];
   const clock = entryClock(now);
-  if (!clock.ok) reasons.push(`clock: ${clock.why}`);
+  if (!direct && !clock.ok) reasons.push(`clock: ${clock.why}`);
   if (state.risk !== 'ACTIVE') reasons.push(`desk is ${state.risk}`);
   const bl = (state.blackouts || []).find((b) => Date.parse(b.from) <= now && now < Date.parse(b.to));
   if (bl) reasons.push(`blackout until ${bl.to.slice(11, 16)}Z (${bl.reason})`);
-  if (state.trades >= 1) reasons.push('one trade per day: today\'s trade is used');
-  const age = (now - Date.parse(cand.closed_at)) / 1000;
-  if (age > RULEBOOK.signalValidS) reasons.push(`signal expired (${Math.round(age)} s after candle 2 closed, limit ${RULEBOOK.signalValidS} s)`);
+  const openCount = (state.observed || []).filter((p) => p.status === 'open').length;
+  if (direct) {
+    if (openCount >= 1) reasons.push('already holding an open position');
+  } else if (state.trades >= 1) {
+    reasons.push('one trade per day: today\'s trade is used');
+  }
+  if (inst && inst.kind === 'crypto' && cand.dir === 'short' && state.mode === 'paper') {
+    reasons.push('Alpaca paper does not support shorting crypto');
+  }
+  const age = (now - Date.parse(cand.closed_at || new Date(now).toISOString())) / 1000;
+  const maxAge = direct ? 180 : RULEBOOK.signalValidS;
+  if (Number.isFinite(age) && age > maxAge) reasons.push(`signal expired (${Math.round(age)} s old, limit ${maxAge} s)`);
   const risk = Math.abs(cand.entry - cand.stop), reward = Math.abs(cand.target - cand.entry);
   const rr = risk > 0 ? reward / risk : 0;
+  if (!(risk > 0)) reasons.push('invalid stop distance');
+  if (cand.dir === 'long' && !(cand.stop < cand.entry && cand.target > cand.entry)) reasons.push('long requires stop < entry < target');
+  if (cand.dir === 'short' && !(cand.stop > cand.entry && cand.target < cand.entry)) reasons.push('short requires target < entry < stop');
   if (!(rr >= RULEBOOK.minRR)) reasons.push(`R:R ${rr.toFixed(2)} below ${RULEBOOK.minRR}`);
-  const ticks = Math.round(risk / inst.tickEq), lots = lotsFor(ticks);
-  if (!lots) reasons.push(`range ${ticks} ticks is over the lot table (max 215)`);
+  const ticks = inst && inst.tickEq ? Math.round(risk / inst.tickEq) : 50;
+  let lots = lotsFor(ticks);
+  if (!lots) {
+    if (direct && risk > 0) lots = 1;
+    else reasons.push(`range ${ticks} ticks is over the lot table (max 215)`);
+  }
   let left = null;
-  if (clock.ok) {
+  if (!direct && clock.ok) {
     left = Math.round((clock.window.timeExit - now) / MIN);
     if (left < 10) reasons.push(`only ${left} min to the time exit`);
     else if (cand.atr5 && reward > (left / 5) * cand.atr5) reasons.push('target not reachable before the time exit at the normal 5m pace');
@@ -179,7 +195,6 @@ function replayDay({ symbol, inst, bars5, day }) {
   const before = bars5.filter((b) => b.t + 5 * MIN <= w.start);
   const brief = chart.brief({ instrument: symbol, inst, bars5: before, now: w.start, variant: 'prep' });
   if (!brief.ok) return { ok: false, error: brief.error };
-  const analysis = { zones: brief.zones.map((z) => ({ id: z.id, quality: z.hint, keep: z.hint >= 3 })), scenarios: [] };
   const kept = brief.zones.filter((z) => z.hint >= 3);
   const day5 = bars5.filter((b) => b.t >= w.start && b.t + 5 * MIN <= w.end);
   const signals = [];

@@ -90,7 +90,8 @@ function createYtMusic(options) {
     s.setUserAgent(uaChrome);
     s.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'fullscreen' || perm === 'clipboard-sanitized-write'));
     s.webRequest.onBeforeRequest({ urls: BLOCKED }, (_d, cb) => { st.blocked++; emit(); cb({ cancel: true }); });
-    s.webRequest.onBeforeSendHeaders({ urls: ['https://accounts.google.com/*', 'https://accounts.youtube.com/*'] }, (d, cb) => {
+    s.webRequest.onBeforeSendHeaders({ urls: ['https://*/*'] }, (d, cb) => {
+      if (!signInPage(d.url)) { cb({ requestHeaders: d.requestHeaders }); return; }
       const h = { ...d.requestHeaders };
       for (const k of Object.keys(h)) if (/^sec-ch-ua/i.test(k) || /^user-agent$/i.test(k)) delete h[k];
       h['User-Agent'] = uaFirefox; cb({ requestHeaders: h });
@@ -98,22 +99,24 @@ function createYtMusic(options) {
     return s;
   }
   const uaFor = (url) => (signInPage(url) ? uaFirefox : uaChrome);
-  // The page itself (navigator.userAgent) must agree with the headers, so the view switches before it loads a page of the other
-  // kind. Only before a navigation starts: Chromium reloads a page whose agent changes while it loads, which turned the sign-in
-  // redirects into a loop. Headers to the sign-in hosts are rewritten either way (ensureSession).
-  function matchUa(url) {
-    if (!alive() || !uaChrome || !/^https:/i.test(String(url || ''))) return;
-    const want = uaFor(url), wc = view.webContents;
-    try { if (wc.getUserAgent() !== want) wc.setUserAgent(want); } catch {}
+  // Load a URL with the right user agent in one step. Calling wc.setUserAgent() mid-navigation makes Chromium reload the
+  // currently committed page and cancel the pending navigation (which bounced Sign-In right back to music.youtube.com).
+  function loadWithUa(wc, url, ref) {
+    const opts = { userAgent: uaFor(url) };
+    if (ref && /^https:/i.test(ref)) opts.httpReferrer = ref;
+    wc.loadURL(url, opts).catch(() => {});
   }
-  // A redirect can land on the other kind of page (sign-in finishing on YouTube Music): once it has loaded, switch and load it
-  // again under the right agent, at most every 15 s so it can never loop.
-  let uaFixAt = 0;
+  // A redirect chain can finish on the other kind of page (e.g. sign-in returning to YouTube Music): once loaded, switch cleanly
+  // via loadURL under the right agent, guarded against loops.
+  let uaFixAt = 0, uaFixUrl = '';
   function settleUa() {
-    if (!alive() || !uaChrome) return; const wc = view.webContents, url = wc.getURL();
-    if (!/^https:/i.test(url) || wc.isLoading() || wc.getUserAgent() === uaFor(url)) return;
-    matchUa(url);
-    if (Date.now() - uaFixAt > 15000) { uaFixAt = Date.now(); wc.reload(); }
+    if (!alive() || !uaChrome) return;
+    const wc = view.webContents, url = wc.getURL(), want = uaFor(url);
+    if (!/^https:/i.test(url) || wc.isLoading() || wc.getUserAgent() === want) return;
+    if (url !== uaFixUrl || Date.now() - uaFixAt > 15000) {
+      uaFixUrl = url; uaFixAt = Date.now();
+      wc.loadURL(url, { userAgent: want }).catch(() => {});
+    }
   }
   function sync() {
     if (!win || win.isDestroyed() || !win.contentView) return;
@@ -156,12 +159,24 @@ function createYtMusic(options) {
     try { view.setBorderRadius(RADIUS); } catch {}
     const wc = view.webContents; ready = false;
     wc.setWindowOpenHandler(({ url }) => {
-      if (/^https?:\/\//i.test(url)) { if (inPanel(url) && /accounts\.google|consent\./i.test(url)) wc.loadURL(url, { userAgent: uaFor(url) }).catch(() => {}); else openExternal(url); }
+      if (/^https?:\/\//i.test(url)) {
+        if (inPanel(url) && (signInPage(url) || /consent\.|youtube\.com\/signin/i.test(url))) loadWithUa(wc, url, wc.getURL());
+        else openExternal(url);
+      }
       return { action: 'deny' };
     });
     wc.on('will-navigate', (e, url) => {
       if (!inPanel(url)) { e.preventDefault(); if (/^https?:\/\//i.test(url)) openExternal(url); return; }
-      matchUa(url);
+      if (uaFirefox && signInPage(url) && wc.getUserAgent() !== uaFirefox) {
+        e.preventDefault();
+        loadWithUa(wc, url, wc.getURL());
+      }
+    });
+    wc.on('will-redirect', (e, url, _isInPlace, isMainFrame) => {
+      if (isMainFrame && inPanel(url) && uaFirefox && signInPage(url) && wc.getUserAgent() !== uaFirefox) {
+        e.preventDefault();
+        loadWithUa(wc, url);
+      }
     });
     // while music plays the page asks "leave site?"; there is no dialog here, so Electron would silently cancel sign-in and reloads
     wc.on('will-prevent-unload', (e) => e.preventDefault());

@@ -3,15 +3,19 @@
 
   const STORAGE_KEY = 'zenith.content.projects.v1';
   const ACTIVE_KEY = 'zenith.content.activeProject.v1';
+  const TOOLS = ['image', '3d-workspace', 'script'];
   const api = window.zenith?.content || null;
 
   const leftPane = document.getElementById('contentLeftPane');
   const midPane = document.getElementById('contentMidPane');
+  const toolsSec = document.getElementById('contentToolsSec');
+  const toolBtns = toolsSec ? [...toolsSec.querySelectorAll('.content-tool-btn[data-tool]')] : [];
   const newProjectBtn = document.getElementById('contentNewProjectBtn');
   const searchInput = document.getElementById('contentProjSearch');
   const scrollWrap = document.getElementById('contentProjScrollWrap');
   const listEl = document.getElementById('contentProjList');
   const attBox = document.getElementById('contentAttBox');
+  const attAddGroupBtn = document.getElementById('contentAttAddGroupBtn');
   const attAddBtn = document.getElementById('contentAttAddBtn');
   const attInput = document.getElementById('contentAttInput');
   const attScrollWrap = document.getElementById('contentAttScrollWrap');
@@ -26,11 +30,15 @@
   let activeId = '';
   let query = '';
   let renamingId = null;
+  let renamingGroupId = null;
+  let pendingUploadGroupId = null;
+  let draggingFileName = null;
   let armedDeleteId = null;
   let armedTimer = 0;
   let busyProjects = new Set();
   const chatsByProject = new Map();
   const filesByProject = new Map();
+  const groupsByProject = new Map();
   let ctxMenu = null;
   let dragDepth = 0;
 
@@ -118,7 +126,9 @@
       try {
         const res = await api.projects.files(projectId);
         const list = Array.isArray(res?.files) ? res.files : [];
+        const groups = Array.isArray(res?.groups) ? res.groups : [];
         filesByProject.set(projectId, list);
+        groupsByProject.set(projectId, groups);
         return list;
       } catch {
         return filesByProject.get(projectId) || [];
@@ -127,7 +137,7 @@
     return filesByProject.get(projectId) || [];
   }
 
-  async function addFilesToProject(fileList) {
+  async function addFilesToProject(fileList, groupId = null) {
     const incoming = [...(fileList || [])].filter((f) => f && ALLOWED_EXTS.has(extOf(f.name)));
     if (!incoming.length) return;
     const pid = await ensureActiveProject();
@@ -135,19 +145,20 @@
     for (const file of incoming) {
       const sourcePath = window.zenith?.fs?.pathFor ? window.zenith.fs.pathFor(file) : '';
       if (api?.projects?.addFile) {
-        let req = { name: file.name };
+        const req = { name: file.name, groupId: groupId || null };
         if (sourcePath) req.sourcePath = sourcePath;
         else req.dataBase64 = await readFileAsBase64(file);
         const res = await api.projects.addFile(pid, req).catch(() => null);
-        if (res?.ok && Array.isArray(res.files)) {
-          filesByProject.set(pid, res.files);
+        if (res?.ok) {
+          if (Array.isArray(res.files)) filesByProject.set(pid, res.files);
+          if (Array.isArray(res.groups)) groupsByProject.set(pid, res.groups);
         }
       } else {
         const ext = extOf(file.name);
         const kind = IMG_EXTS.has(ext) ? 'image' : (VID_EXTS.has(ext) ? 'video' : 'text');
         const url = kind === 'image' || kind === 'video' ? await readFileAsBase64(file) : '';
         const list = filesByProject.get(pid) || [];
-        list.unshift({ name: file.name, ext, kind, url, size: file.size || 0, updatedAt: Date.now() });
+        list.unshift({ name: file.name, ext, kind, url, groupId: groupId || null, size: file.size || 0, updatedAt: Date.now() });
         filesByProject.set(pid, list);
       }
     }
@@ -158,8 +169,9 @@
     if (!activeId || !fileName) return;
     if (api?.projects?.removeFile) {
       const res = await api.projects.removeFile(activeId, fileName).catch(() => null);
-      if (res?.ok && Array.isArray(res.files)) {
-        filesByProject.set(activeId, res.files);
+      if (res?.ok) {
+        if (Array.isArray(res.files)) filesByProject.set(activeId, res.files);
+        if (Array.isArray(res.groups)) groupsByProject.set(activeId, res.groups);
       }
     } else {
       const list = (filesByProject.get(activeId) || []).filter((f) => f.name !== fileName);
@@ -168,76 +180,367 @@
     renderAttachments();
   }
 
+  async function createGroup(name, { inlineRename } = {}) {
+    const pid = await ensureActiveProject();
+    if (!pid) return null;
+    const trimmed = String(name || '').trim();
+    let grp = null;
+    if (api?.groups?.create) {
+      const res = await api.groups.create(pid, trimmed).catch(() => null);
+      if (res?.ok && res.group) {
+        grp = res.group;
+        if (Array.isArray(res.groups)) groupsByProject.set(pid, res.groups);
+        if (Array.isArray(res.files)) filesByProject.set(pid, res.files);
+      }
+    }
+    if (!grp) {
+      const list = groupsByProject.get(pid) || [];
+      grp = { id: 'cg_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6), name: trimmed || `Group ${list.length + 1}`, collapsed: false };
+      list.push(grp);
+      groupsByProject.set(pid, list);
+    }
+    renamingGroupId = (inlineRename !== undefined ? Boolean(inlineRename) : !trimmed) ? grp.id : null;
+    renderAttachments();
+    return grp;
+  }
+
+  async function renameGroup(groupId, nextName) {
+    renamingGroupId = null;
+    if (!activeId || !groupId) { renderAttachments(); return; }
+    const clean = String(nextName || '').trim();
+    if (clean) {
+      if (api?.groups?.rename) {
+        const res = await api.groups.rename(activeId, groupId, clean).catch(() => null);
+        if (res?.ok && Array.isArray(res.groups)) groupsByProject.set(activeId, res.groups);
+      } else {
+        const grp = (groupsByProject.get(activeId) || []).find((g) => g.id === groupId);
+        if (grp) grp.name = clean;
+      }
+    }
+    renderAttachments();
+  }
+
+  async function toggleGroup(groupId) {
+    if (!activeId || !groupId) return;
+    const list = groupsByProject.get(activeId) || [];
+    const grp = list.find((g) => g.id === groupId);
+    if (!grp) return;
+    const next = !grp.collapsed;
+    grp.collapsed = next;
+    renderAttachments();
+    if (api?.groups?.toggle) {
+      const res = await api.groups.toggle(activeId, groupId, next).catch(() => null);
+      if (res?.ok && Array.isArray(res.groups)) {
+        groupsByProject.set(activeId, res.groups);
+        renderAttachments();
+      }
+    }
+  }
+
+  async function deleteGroup(groupId) {
+    if (!activeId || !groupId) return;
+    if (renamingGroupId === groupId) renamingGroupId = null;
+    if (api?.groups?.delete) {
+      const res = await api.groups.delete(activeId, groupId).catch(() => null);
+      if (res?.ok) {
+        if (Array.isArray(res.groups)) groupsByProject.set(activeId, res.groups);
+        if (Array.isArray(res.files)) filesByProject.set(activeId, res.files);
+      }
+    } else {
+      groupsByProject.set(activeId, (groupsByProject.get(activeId) || []).filter((g) => g.id !== groupId));
+      for (const f of filesByProject.get(activeId) || []) {
+        if (f.groupId === groupId) f.groupId = null;
+      }
+    }
+    renderAttachments();
+  }
+
+  async function assignFileGroup(fileName, groupId) {
+    if (!activeId || !fileName) return;
+    if (api?.groups?.assign) {
+      const res = await api.groups.assign(activeId, fileName, groupId || null).catch(() => null);
+      if (res?.ok) {
+        if (Array.isArray(res.files)) filesByProject.set(activeId, res.files);
+        if (Array.isArray(res.groups)) groupsByProject.set(activeId, res.groups);
+      }
+    } else {
+      const f = (filesByProject.get(activeId) || []).find((x) => x.name === fileName);
+      if (f) f.groupId = groupId || null;
+    }
+    renderAttachments();
+  }
+
+  function openMenuAt(e, items) {
+    e.preventDefault();
+    e.stopPropagation();
+    closeCtxMenu();
+    const menu = document.createElement('div');
+    menu.className = 'content-ctx-menu';
+    menu.setAttribute('role', 'menu');
+    for (const it of items) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'content-ctx-item';
+      btn.setAttribute('role', 'menuitem');
+      if (it.danger) btn.dataset.danger = '1';
+      btn.textContent = it.label;
+      btn.addEventListener('click', () => { closeCtxMenu(); it.onClick(); });
+      menu.appendChild(btn);
+    }
+    document.body.appendChild(menu);
+    const rect = menu.getBoundingClientRect();
+    menu.style.left = Math.min(e.clientX, Math.max(8, window.innerWidth - rect.width - 8)) + 'px';
+    menu.style.top = Math.min(e.clientY, Math.max(8, window.innerHeight - rect.height - 8)) + 'px';
+    ctxMenu = menu;
+  }
+
+  function makeAttachmentTile(f, groups) {
+    const tile = document.createElement('div');
+    tile.className = 'content-att-tile';
+    tile.dataset.kind = f.kind || 'file';
+    tile.dataset.name = f.name || '';
+    tile.title = f.name || '';
+    tile.draggable = true;
+
+    tile.addEventListener('dragstart', (e) => {
+      draggingFileName = f.name;
+      e.dataTransfer?.setData('application/x-zenith-content-file', f.name);
+      if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+    });
+    tile.addEventListener('dragend', () => {
+      draggingFileName = null;
+      attGrid?.querySelectorAll('[data-drop="1"]').forEach((el) => delete el.dataset.drop);
+    });
+    tile.addEventListener('contextmenu', (e) => {
+      const items = [];
+      for (const g of groups) {
+        if (g.id !== f.groupId) {
+          items.push({ label: `Move to ${g.name}`, onClick: () => assignFileGroup(f.name, g.id) });
+        }
+      }
+      if (f.groupId) {
+        items.push({ label: 'Remove from group', onClick: () => assignFileGroup(f.name, null) });
+      }
+      items.push({ label: 'Delete', danger: true, onClick: () => removeAttachment(f.name) });
+      openMenuAt(e, items);
+    });
+
+    if (f.kind === 'image' && f.url) {
+      const img = document.createElement('img');
+      img.className = 'content-att-img';
+      img.src = f.url;
+      img.alt = f.name || '';
+      img.loading = 'lazy';
+      img.addEventListener('load', syncFade, { once: true });
+      tile.appendChild(img);
+
+      const cap = document.createElement('span');
+      cap.className = 'content-att-cap';
+      cap.textContent = f.name || '';
+      tile.appendChild(cap);
+    } else if (f.kind === 'video' && f.url) {
+      const vid = document.createElement('video');
+      vid.className = 'content-att-vid';
+      vid.src = f.url;
+      vid.muted = true;
+      vid.preload = 'metadata';
+      vid.playsInline = true;
+      tile.appendChild(vid);
+
+      const badge = document.createElement('span');
+      badge.className = 'content-att-vid-badge';
+      badge.setAttribute('aria-hidden', 'true');
+      badge.innerHTML = '<svg width="7" height="7" viewBox="0 0 12 12" fill="currentColor"><path d="M3.2 2.2 10 6 3.2 9.8z"/></svg>';
+      tile.appendChild(badge);
+
+      const cap = document.createElement('span');
+      cap.className = 'content-att-cap';
+      cap.textContent = f.name || '';
+      tile.appendChild(cap);
+    } else {
+      const doc = document.createElement('div');
+      doc.className = 'content-att-doc';
+      const ext = document.createElement('span');
+      ext.className = 'content-att-ext';
+      ext.textContent = (f.ext || extOf(f.name) || 'file').toUpperCase();
+      const nm = document.createElement('span');
+      nm.className = 'content-att-doc-name';
+      nm.textContent = f.name || '';
+      doc.append(ext, nm);
+      tile.appendChild(doc);
+    }
+
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'content-att-rm';
+    rm.setAttribute('aria-label', `Remove ${f.name || 'file'}`);
+    rm.title = 'Remove';
+    rm.innerHTML = '<svg width="8" height="8" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>';
+    rm.addEventListener('click', (e) => {
+      e.stopPropagation();
+      removeAttachment(f.name);
+    });
+    tile.appendChild(rm);
+
+    return tile;
+  }
+
+  function wireDropTarget(el, groupId) {
+    el.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = draggingFileName ? 'move' : 'copy';
+      el.dataset.drop = '1';
+    });
+    el.addEventListener('dragleave', (e) => {
+      if (!el.contains(e.relatedTarget)) delete el.dataset.drop;
+    });
+    el.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      delete el.dataset.drop;
+      dragDepth = 0;
+      if (attBox) delete attBox.dataset.drag;
+      const moved = draggingFileName || e.dataTransfer?.getData('application/x-zenith-content-file') || '';
+      draggingFileName = null;
+      if (moved) {
+        await assignFileGroup(moved, groupId);
+        return;
+      }
+      const dropped = e.dataTransfer?.files ? [...e.dataTransfer.files] : [];
+      if (dropped.length) await addFilesToProject(dropped, groupId);
+    });
+  }
+
   function renderAttachments() {
     if (!attGrid) return;
     const files = activeId ? (filesByProject.get(activeId) || []) : [];
+    const groups = activeId ? (groupsByProject.get(activeId) || []) : [];
     attGrid.textContent = '';
 
-    for (const f of files) {
-      const tile = document.createElement('div');
-      tile.className = 'content-att-tile';
-      tile.dataset.kind = f.kind || 'file';
-      tile.dataset.name = f.name || '';
-      tile.title = f.name || '';
+    for (const grp of groups) {
+      const grpFiles = files.filter((f) => f.groupId === grp.id);
+      const sec = document.createElement('div');
+      sec.className = 'content-att-grp';
+      sec.dataset.groupId = grp.id;
+      if (grp.collapsed) sec.dataset.collapsed = '1';
+      wireDropTarget(sec, grp.id);
 
-      if (f.kind === 'image' && f.url) {
-        const img = document.createElement('img');
-        img.className = 'content-att-img';
-        img.src = f.url;
-        img.alt = f.name || '';
-        img.loading = 'lazy';
-        img.addEventListener('load', syncFade, { once: true });
-        tile.appendChild(img);
+      const head = document.createElement('div');
+      head.className = 'content-att-grp-head';
+      head.setAttribute('role', 'button');
+      head.setAttribute('tabindex', '0');
+      head.setAttribute('aria-expanded', String(!grp.collapsed));
 
-        const cap = document.createElement('span');
-        cap.className = 'content-att-cap';
-        cap.textContent = f.name || '';
-        tile.appendChild(cap);
-      } else if (f.kind === 'video' && f.url) {
-        const vid = document.createElement('video');
-        vid.className = 'content-att-vid';
-        vid.src = f.url;
-        vid.muted = true;
-        vid.preload = 'metadata';
-        vid.playsInline = true;
-        tile.appendChild(vid);
+      const chev = document.createElement('span');
+      chev.className = 'content-att-grp-chev';
+      chev.setAttribute('aria-hidden', 'true');
+      chev.innerHTML = '<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5 6 7.5 9 4.5"/></svg>';
+      head.appendChild(chev);
 
-        const badge = document.createElement('span');
-        badge.className = 'content-att-vid-badge';
-        badge.setAttribute('aria-hidden', 'true');
-        badge.innerHTML = '<svg width="8" height="8" viewBox="0 0 12 12" fill="currentColor"><path d="M3.2 2.2 10 6 3.2 9.8z"/></svg>';
-        tile.appendChild(badge);
-
-        const cap = document.createElement('span');
-        cap.className = 'content-att-cap';
-        cap.textContent = f.name || '';
-        tile.appendChild(cap);
+      if (renamingGroupId === grp.id) {
+        const inp = document.createElement('input');
+        inp.type = 'text';
+        inp.className = 'content-att-grp-rename';
+        inp.value = grp.name;
+        inp.setAttribute('aria-label', 'Group name');
+        let done = false;
+        const commit = () => {
+          if (done) return;
+          done = true;
+          renameGroup(grp.id, inp.value);
+        };
+        inp.addEventListener('keydown', (e) => {
+          e.stopPropagation();
+          if (e.key === 'Enter') { e.preventDefault(); commit(); }
+          else if (e.key === 'Escape') { e.preventDefault(); done = true; renamingGroupId = null; renderAttachments(); }
+        });
+        inp.addEventListener('blur', commit);
+        inp.addEventListener('click', (e) => e.stopPropagation());
+        head.appendChild(inp);
+        requestAnimationFrame(() => { inp.focus(); inp.select(); });
       } else {
-        const doc = document.createElement('div');
-        doc.className = 'content-att-doc';
-        const ext = document.createElement('span');
-        ext.className = 'content-att-ext';
-        ext.textContent = (f.ext || extOf(f.name) || 'file').toUpperCase();
         const nm = document.createElement('span');
-        nm.className = 'content-att-doc-name';
-        nm.textContent = f.name || '';
-        doc.append(ext, nm);
-        tile.appendChild(doc);
+        nm.className = 'content-att-grp-name';
+        nm.textContent = grp.name;
+        nm.title = grp.name;
+        head.appendChild(nm);
+
+        const cnt = document.createElement('span');
+        cnt.className = 'content-att-grp-count';
+        cnt.textContent = String(grpFiles.length);
+        head.appendChild(cnt);
+
+        const addToGrp = document.createElement('button');
+        addToGrp.type = 'button';
+        addToGrp.className = 'content-att-grp-btn';
+        addToGrp.title = `Add files to ${grp.name}`;
+        addToGrp.setAttribute('aria-label', `Add files to ${grp.name}`);
+        addToGrp.innerHTML = '<svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>';
+        addToGrp.addEventListener('click', (e) => {
+          e.stopPropagation();
+          pendingUploadGroupId = grp.id;
+          attInput?.click();
+        });
+        head.appendChild(addToGrp);
+
+        const delGrp = document.createElement('button');
+        delGrp.type = 'button';
+        delGrp.className = 'content-att-grp-btn';
+        delGrp.title = 'Delete group (keeps files)';
+        delGrp.setAttribute('aria-label', `Delete group ${grp.name}`);
+        delGrp.innerHTML = '<svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>';
+        delGrp.addEventListener('click', (e) => {
+          e.stopPropagation();
+          deleteGroup(grp.id);
+        });
+        head.appendChild(delGrp);
       }
 
-      const rm = document.createElement('button');
-      rm.type = 'button';
-      rm.className = 'content-att-rm';
-      rm.setAttribute('aria-label', `Remove ${f.name || 'file'}`);
-      rm.title = 'Remove';
-      rm.innerHTML = '<svg width="9" height="9" viewBox="0 0 12 12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>';
-      rm.addEventListener('click', (e) => {
-        e.stopPropagation();
-        removeAttachment(f.name);
+      head.addEventListener('click', () => {
+        if (renamingGroupId !== grp.id) toggleGroup(grp.id);
       });
-      tile.appendChild(rm);
+      head.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        renamingGroupId = grp.id;
+        renderAttachments();
+      });
+      head.addEventListener('contextmenu', (e) => {
+        openMenuAt(e, [
+          { label: 'Rename', onClick: () => { renamingGroupId = grp.id; renderAttachments(); } },
+          { label: grp.collapsed ? 'Expand' : 'Collapse', onClick: () => toggleGroup(grp.id) },
+          { label: 'Delete group', danger: true, onClick: () => deleteGroup(grp.id) },
+        ]);
+      });
+      head.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleGroup(grp.id); }
+      });
 
-      attGrid.appendChild(tile);
+      sec.appendChild(head);
+
+      const tiles = document.createElement('div');
+      tiles.className = 'content-att-tiles';
+      for (const f of grpFiles) {
+        tiles.appendChild(makeAttachmentTile(f, groups));
+      }
+      sec.appendChild(tiles);
+      attGrid.appendChild(sec);
+    }
+
+    const ungrouped = files.filter((f) => !f.groupId || !groups.some((g) => g.id === f.groupId));
+    if (ungrouped.length > 0 || groups.length > 0) {
+      const ungWrap = document.createElement('div');
+      ungWrap.className = 'content-att-ungrouped';
+      wireDropTarget(ungWrap, null);
+      if (ungrouped.length > 0) {
+        const tiles = document.createElement('div');
+        tiles.className = 'content-att-tiles';
+        for (const f of ungrouped) {
+          tiles.appendChild(makeAttachmentTile(f, groups));
+        }
+        ungWrap.appendChild(tiles);
+      }
+      attGrid.appendChild(ungWrap);
     }
 
     syncFade();
@@ -332,6 +635,7 @@
     }
     chatsByProject.set(item.id, []);
     filesByProject.set(item.id, []);
+    groupsByProject.set(item.id, []);
     if (query) {
       query = '';
       if (searchInput) searchInput.value = '';
@@ -394,6 +698,7 @@
     }
     chatsByProject.delete(id);
     filesByProject.delete(id);
+    groupsByProject.delete(id);
     busyProjects.delete(id);
     if (renamingId === id) renamingId = null;
     window.ZCONTENT_CHAT?.removeProjectState?.(id);
@@ -637,6 +942,35 @@
     }
   }
 
+  let activeTool = '';
+
+  function setTool(nextTool, emit = true) {
+    const t = TOOLS.includes(nextTool) ? nextTool : '';
+    const changed = t !== activeTool;
+    activeTool = t;
+    for (const btn of toolBtns) {
+      btn.setAttribute('aria-pressed', String(btn.dataset.tool === t));
+    }
+    if (t) {
+      leftPane.dataset.tool = t;
+      midPane.dataset.tool = t;
+    } else {
+      delete leftPane.dataset.tool;
+      delete midPane.dataset.tool;
+    }
+    if (emit && changed) {
+      document.dispatchEvent(new CustomEvent('zenith-content-tool-change', { detail: { tool: t } }));
+    }
+    return t;
+  }
+
+  for (const btn of toolBtns) {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.tool === activeTool ? '' : btn.dataset.tool;
+      setTool(next);
+    });
+  }
+
   newProjectBtn?.addEventListener('click', () => createProject(''));
   searchInput?.addEventListener('input', () => {
     query = searchInput.value;
@@ -658,11 +992,14 @@
     if (attGrid) ro.observe(attGrid);
   }
 
-  attAddBtn?.addEventListener('click', () => attInput?.click());
+  attAddGroupBtn?.addEventListener('click', () => createGroup(''));
+  attAddBtn?.addEventListener('click', () => { pendingUploadGroupId = null; attInput?.click(); });
   attInput?.addEventListener('change', async () => {
     const files = attInput.files ? [...attInput.files] : [];
+    const targetGroup = pendingUploadGroupId;
+    pendingUploadGroupId = null;
     attInput.value = '';
-    if (files.length) await addFilesToProject(files);
+    if (files.length) await addFilesToProject(files, targetGroup);
   });
 
   if (attBox) {
@@ -689,8 +1026,14 @@
       e.stopPropagation();
       dragDepth = 0;
       delete attBox.dataset.drag;
+      const moved = draggingFileName || e.dataTransfer?.getData('application/x-zenith-content-file') || '';
+      draggingFileName = null;
+      if (moved) {
+        await assignFileGroup(moved, null);
+        return;
+      }
       const files = e.dataTransfer?.files ? [...e.dataTransfer.files] : [];
-      if (files.length) await addFilesToProject(files);
+      if (files.length) await addFilesToProject(files, null);
     });
   }
 
@@ -719,17 +1062,37 @@
     }
   });
 
+  document.addEventListener('zenith-content-files-changed', async (e) => {
+    const pid = e?.detail?.projectId || activeId;
+    if (!pid) return;
+    if (Array.isArray(e?.detail?.files)) {
+      filesByProject.set(pid, e.detail.files);
+      if (Array.isArray(e?.detail?.groups)) groupsByProject.set(pid, e.detail.groups);
+    } else {
+      await loadProjectFiles(pid);
+    }
+    if (pid === activeId) renderAttachments();
+  });
+
   document.addEventListener('zenith-studio-change', (e) => {
     sync(e?.detail?.id || document.querySelector('.app')?.dataset?.studio || 'base');
   });
 
   window.ZCONTENT_STUDIO = {
+    tool: () => activeTool,
+    setTool,
     listProjects: () => projects.map((p) => ({ ...p })),
     activeProject: () => projects.find((p) => p.id === activeId) || null,
     activeProjectId: () => activeId,
     listFiles: () => (activeId ? (filesByProject.get(activeId) || []).map((f) => ({ ...f })) : []),
+    listGroups: () => (activeId ? (groupsByProject.get(activeId) || []).map((g) => ({ ...g })) : []),
     addFiles: addFilesToProject,
     removeFile: removeAttachment,
+    createGroup,
+    renameGroup,
+    toggleGroup,
+    deleteGroup,
+    assignFileGroup,
     ensureActiveProject,
     createProject,
     selectProject,
@@ -737,6 +1100,7 @@
     deleteProject,
   };
 
+  setTool('', false);
   refreshProjects(false);
   sync(document.querySelector('.app')?.dataset?.studio || 'base');
 })();

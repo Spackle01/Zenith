@@ -40,7 +40,7 @@ function createFsTools({ getRoot, extraReadRoots, approveOutside, beforeWrite } 
       }
       if (name === 'write') {
         if (typeof a.path !== 'string' || !a.path.trim()) {
-          return { error: 'write failed: path is required (arguments were empty or truncated by output length limit). For large files (>200 lines), scaffold first with design_brand_extract / design_scaffold or write in smaller chunks using write followed by write with append: true.' };
+          return { error: 'write failed: path is required (arguments were empty or truncated by output length limit). For large files (>200 lines), scaffold first or write in smaller chunks using write followed by write with append: true.' };
         }
         if (typeof a.content !== 'string') {
           return { error: 'write failed: content must be a string (arguments may have been truncated). Write large files in smaller chunks (~150-250 lines) using write with append: true.' };

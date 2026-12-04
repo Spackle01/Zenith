@@ -238,15 +238,60 @@ function createDesk({ now = Date.now, persist = null, cap = 5000 } = {}) {
     });
   }
 
+  // Compact in-memory bus events & closed work orders so agent contexts and lookups stay lean over long Goal sessions.
+  function compact({ keepRecent = 24 } = {}) {
+    const beforeEvents = events.length;
+    const beforeOrders = orders.size;
+    const keepIds = new Set();
+
+    // Always retain the most recent N events
+    for (const e of events.slice(-Math.max(8, keepRecent))) keepIds.add(e.id);
+
+    // Retain all open work orders and their trigger/input events
+    for (const o of orders.values()) {
+      if (o.status === 'open') {
+        keepIds.add(o.trigger);
+        for (const id of o.inputs || []) keepIds.add(id);
+      }
+    }
+
+    // Retain latest SessionPlan, NewsBrief, and latest ChartAnalysis per instrument
+    const latestPlan = latest('SessionPlan');
+    if (latestPlan) keepIds.add(latestPlan.id);
+    const latestBrief = latest('NewsBrief');
+    if (latestBrief) keepIds.add(latestBrief.id);
+    const seenInst = new Set();
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i];
+      if (e.type === 'ChartAnalysis' && e.data && e.data.instrument && !seenInst.has(e.data.instrument)) {
+        seenInst.add(e.data.instrument);
+        keepIds.add(e.id);
+      }
+    }
+
+    const kept = events.filter((e) => keepIds.has(e.id));
+    events.length = 0;
+    byId.clear();
+    for (const e of kept) { events.push(e); byId.set(e.id, e); }
+
+    // Prune closed/expired orders from orders Map (keep open orders + last 12 closed for telemetry)
+    const closed = [...orders.values()].filter((o) => o.status !== 'open').sort((a, b) => (a.closedAt || 0) - (b.closedAt || 0));
+    const dropCount = Math.max(0, closed.length - 12);
+    for (let i = 0; i < dropCount; i++) orders.delete(closed[i].id);
+
+    return { beforeEvents, afterEvents: events.length, beforeOrders, afterOrders: orders.size };
+  }
+
   return {
     post: (type, data, causes) => {
       if (!roster.CODE_TYPES.includes(type)) throw new Error(`${type} is not a code event`);
       return append(type, data || {}, { role: 'code' }, Array.isArray(causes) ? causes : []);
     },
-    ship, ask, reply, waitReply, read, brief, drain, sweep, status, find, latest,
+    ship, ask, reply, waitReply, read, brief, drain, sweep, status, find, latest, compact,
     now: () => now(),
     orders: (agentId) => openOrders(agentId),
     order: (id) => orders.get(id) || null,
+    orderCount: () => orders.size,
     events: () => events.slice(),
     onChange: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
   };

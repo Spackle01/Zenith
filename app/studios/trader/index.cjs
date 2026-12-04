@@ -1,6 +1,5 @@
 'use strict';
 const harness = require('./harness.cjs');
-const backend = require('./backend.cjs');
 
 module.exports = {
   id: 'trader',
@@ -8,6 +7,7 @@ module.exports = {
   placeholder: false,
   tagline: 'A desk of five trading agents (paper only)',
   capabilities: {
+    chat: false,
     subagents: false,
     brain: false,
     incognito: false,
@@ -20,7 +20,7 @@ module.exports = {
     design: false,
   },
   harness,
-  backend,
+  backend: null,
   systemPrompt: harness.systemPrompt,
   defsFor: harness.defsFor,
   call: harness.call,

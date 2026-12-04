@@ -45,14 +45,17 @@ function pageAdBlock() {
 // Google's sign-in pages see the panel as Firefox (ytmusic.cjs sends Firefox's user agent there). Firefox has no
 // navigator.userAgentData, so Chromium's is taken away on those pages too; they also get no ad blocker, which patches natives.
 function pageAsFirefox() { try { delete Navigator.prototype.userAgentData; } catch {} }
-const signIn = /^accounts\.(?:google\.[a-z.]+|youtube\.com)$/i.test(location.hostname);
+const host = (location.hostname || '').toLowerCase();
+const signIn = /^accounts\.(?:google\.[a-z.]+|youtube\.com)$/.test(host);
+const skipAdBlock = signIn || /^consent\./.test(host) || /(?:^|\.)google\.[a-z.]+$/.test(host);
 const inMain = (func) => {
   try {
     if (typeof contextBridge.executeInMainWorld === 'function') contextBridge.executeInMainWorld({ func });
     else webFrame.executeJavaScript('(' + func.toString() + ')()');
   } catch {}
 };
-inMain(signIn ? pageAsFirefox : pageAdBlock);
+if (signIn) inMain(pageAsFirefox);
+else if (!skipAdBlock) inMain(pageAdBlock);
 window.addEventListener('message', (e) => { if (e.source === window && e.data && typeof e.data.__zenithYtm === 'string') ipcRenderer.send('ytmusic:adblock', e.data.__zenithYtm.slice(0, 12)); });
 
 // What the music sounds like, for the agent orb. A silent analyser listens to a copy of the player's sound (captureStream), so the

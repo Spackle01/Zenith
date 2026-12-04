@@ -149,13 +149,38 @@ pub const INDEX_BODY: &str = r#"
               <div class="content-proj-fade" aria-hidden="true"></div>
             </div>
           </div>
+          <div class="content-tools-sec" id="contentToolsSec" role="group" aria-label="Content workspaces">
+            <button type="button" class="content-tool-btn" id="contentToolImage" data-tool="image" aria-pressed="false">
+              <span class="content-tool-ico" aria-hidden="true">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.8" width="12" height="10.4" rx="2.2"/><circle cx="5.6" cy="6.1" r="1.05" fill="currentColor" stroke="none"/><path d="M2.6 11.4 6 8l2.5 2.4 2-1.8 2.9 2.8"/></svg>
+              </span>
+              <span class="content-tool-lbl">Image</span>
+            </button>
+            <button type="button" class="content-tool-btn" id="contentTool3d" data-tool="3d-workspace" aria-pressed="false">
+              <span class="content-tool-ico" aria-hidden="true">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2 13.4 5v6L8 14 2.6 11V5z"/><path d="M8 8 13.4 5M8 8 2.6 5M8 8v6"/></svg>
+              </span>
+              <span class="content-tool-lbl">3D Workspace</span>
+            </button>
+            <button type="button" class="content-tool-btn" id="contentToolScript" data-tool="script" aria-pressed="false">
+              <span class="content-tool-ico" aria-hidden="true">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.2h5.4l2.8 2.8v8.8H4z"/><path d="M9.4 2.2V5h2.8M5.8 7.8h4.4M5.8 10.4h3.2"/></svg>
+              </span>
+              <span class="content-tool-lbl">Script</span>
+            </button>
+          </div>
           <div class="content-att-sec" id="contentAttSec">
             <div class="content-att-box" id="contentAttBox" aria-label="Project attachments">
               <div class="content-att-head">
                 <span class="content-att-label">Attachments</span>
-                <button type="button" class="content-att-add" id="contentAttAddBtn" aria-label="Add attachment" title="Add file">
-                  <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
-                </button>
+                <div class="content-att-acts">
+                  <button type="button" class="content-att-add" id="contentAttAddGroupBtn" aria-label="New group" title="New group">
+                    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/><path d="M8 7v3.6M6.2 8.8h3.6"/></svg>
+                  </button>
+                  <button type="button" class="content-att-add" id="contentAttAddBtn" aria-label="Add attachment" title="Add file">
+                    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+                  </button>
+                </div>
               </div>
               <input type="file" id="contentAttInput" hidden multiple accept="image/*,video/*,.txt,.md,text/plain,text/markdown">
               <div class="content-att-scroll-wrap" id="contentAttScrollWrap">
