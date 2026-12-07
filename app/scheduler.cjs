@@ -35,12 +35,11 @@ function createScheduler(opts = {}) {
   }
   function note(provider, result) {
     provider = String(provider || 'unknown');
-    const prevCap = (stats().providers.find((p) => p.provider === provider) || {}).cap ?? (Number(base[result && result.group === 'subs' ? 'subs' : 'api']) || DEFAULTS.api);
     const res = rust.callSync('codex.scheduler.note', {
       schedulerId, provider, ...(result && result.group ? { group: result.group === 'subs' ? 'subs' : 'api' } : {}),
       limited: Boolean(result && (result.limited || (result.status && LIMIT_RE.test(String(result.status))))), ok: Boolean(result && result.ok),
       sentAtMs: Number(result && result.at) || 0, nowMs: clock(),
-    }); if (res && res.event && log) log(res.event, { provider, ...(res.event === 'limit' ? { from: prevCap } : {}), to: res.cap, queued: res.queued }); grantList(res.granted); return res.cap;
+    }); if (res && res.event && log) log(res.event, { provider, ...(res.event === 'limit' ? { from: res.from ?? (Number(base[result && result.group === 'subs' ? 'subs' : 'api']) || DEFAULTS.api) } : {}), to: res.cap, queued: res.queued }); grantList(res.granted); return res.cap;
   }
   function reset() { rust.callSync('codex.scheduler.reset', { schedulerId }); for (const [, w] of waiters) w.reject(Object.assign(new Error('Stopped.'), { aborted: true })); waiters.clear(); }
   return { acquire, note, stats, reset, caps: () => ({ ...base }) };

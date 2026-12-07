@@ -48,7 +48,7 @@ async function call(name, args, ctx) {
       const k = lib.skill(id);
       if (k) { noteLoad(k); return formatSkillDoc(k); }
       const smart = typeof lib.smartSearchSkills === 'function'
-        ? lib.smartSearchSkills(id.replace(/[-_]+/g, ' '), { brain, limit: 4 })
+        ? lib.smartSearchSkills(id.replace(/[-_]+/g, ' '), { brain, limit: 4, slim: true })
         : null;
       const near = smart
         ? (smart.hits.length ? smart.hits.map((h) => h.skill) : smart.suggestions || []).slice(0, 4)
@@ -65,7 +65,7 @@ async function call(name, args, ctx) {
 
     if (query || tags.length) {
       if (typeof lib.smartSearchSkills === 'function') {
-        const res = lib.smartSearchSkills(query, { brain, tags, limit });
+        const res = lib.smartSearchSkills(query, { brain, tags, limit, slim: true });
         const hits = Array.isArray(res && res.hits) ? res.hits : [];
         if (!hits.length) {
           noteMiss(query);
@@ -78,9 +78,9 @@ async function call(name, args, ctx) {
             hint: 'No direct skill match. Try broader domain keywords, check suggestions above, or call get_skill {} to list all skills.',
           };
         }
-        const top = hits[0];
+        const top = hits[0], topFull = () => lib.skill(top.skill.id) || top.skill;
         const autoFull = a.full === true || (a.full !== false && (top.exact || hits.length === 1 || (hits.length > 1 && top.score >= hits[1].score * 1.45)));
-        if (autoFull) noteLoad(top.skill);
+        if (autoFull) noteLoad(topFull());
         return {
           query,
           ...(tags.length ? { tags } : {}),
@@ -93,7 +93,7 @@ async function call(name, args, ctx) {
             matchedOn: h.matchedOn,
             ...(Array.isArray(h.skill.tags) && h.skill.tags.length ? { tags: h.skill.tags } : {}),
           })),
-          ...(autoFull ? { topSkill: formatSkillDoc(top.skill) } : {}),
+          ...(autoFull ? { topSkill: formatSkillDoc(topFull()) } : {}),
           hint: autoFull
             ? 'Top match loaded in topSkill. Call get_skill { id } for any other match, or get_skill { id, file } for bundled references.'
             : 'Call get_skill { id } to read any matching skill in full.',

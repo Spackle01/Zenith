@@ -131,6 +131,7 @@ impl SwarmEngine {
                     "effort": a.map_or("", |x| x.effort.as_str()),
                     "name": a.map_or("", |x| x.name.as_str()),
                     "toolFlags": tool_flags,
+                    "priority": a.map_or(0, |x| self.request_priority(x)),
                     "hookStops": a.map_or(0, |x| x.hook_stops),
                     "idleStops": a.map_or(0, |x| x.idle_stops),
                     "hasParent": a.is_some_and(|x| x.parent != "main"),

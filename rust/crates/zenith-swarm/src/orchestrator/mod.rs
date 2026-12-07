@@ -804,6 +804,37 @@ impl SwarmEngine {
         a.status == "working" || a.status == "queued"
     }
 
+    /// The request priority of an agent's turns (higher is served first when a provider's slots are full):
+    /// the critical path first. An agent that queued agents wait for (they name it, or its manager, in their
+    /// needs) goes ahead by ten per waiting agent; a side lane (Efficiency, Cleanup, the skill coach) that nobody
+    /// waits for goes behind the builders. Everyone else stays at 0, so a team without contention is unchanged.
+    pub fn request_priority(&self, a: &AgentRecord) -> i64 {
+        let mut waiting = 0i64;
+        let mut cur = Some(a);
+        let mut hops = 0;
+        while let Some(x) = cur {
+            let n = self
+                .agents
+                .values()
+                .filter(|o| Self::is_pending(o) && o.needs.iter().any(|n| n == &x.id))
+                .count();
+            waiting = waiting.max(i64::try_from(n).unwrap_or(0));
+            hops += 1;
+            if hops > 6 || x.parent.is_empty() || x.parent == "main" {
+                break;
+            }
+            cur = self.agents.get(&x.parent);
+        }
+        if waiting > 0 {
+            return 10 * waiting.min(20);
+        }
+        let side = |x: &AgentRecord| x.coach || matches!(x.preset.as_str(), "efficiency" | "tidy");
+        if side(a) || self.agents.get(&a.parent).is_some_and(side) {
+            return -10;
+        }
+        0
+    }
+
     pub fn is_descendant(&self, a: &AgentRecord, caller: &str) -> bool {
         if caller == "main" {
             return true;

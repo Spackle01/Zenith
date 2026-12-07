@@ -334,6 +334,12 @@ impl Scheduler {
         (cap, granted)
     }
 
+    /// The provider's current cap, if it has one yet.
+    #[must_use]
+    pub fn cap_of(&self, provider: &str) -> Option<usize> {
+        self.caps.get(provider).copied()
+    }
+
     pub fn stats(&self) -> SchedulerStats {
         let mut names = BTreeSet::new();
         for k in self.caps.keys() {

@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 mod cli_output;
 pub use cli_output::{CliOutput, CliOutputConfig, filter_agy_text};
 
-const CUT_OFF_TOOL_CALL: &str = "Your output was cut off at the provider's length limit before this call was complete, so it was not carried out. Send it again in smaller pieces: for a long file, write the first ~200 lines with write, then add the rest with write and append: true (or scaffold first with design_brand_extract / design_scaffold and refine with edit).";
+const CUT_OFF_TOOL_CALL: &str = "Your output was cut off at the provider's length limit before this call was complete, so it was not carried out. Send it again in smaller pieces: for a long file, write the first ~200 lines with write, then add the rest with write and append: true (or scaffold first and refine with edit).";
 
 /// Build the assistant transcript entry and parse arguments before invoking any host tools.
 pub fn prepare_tool_round(response: &Value, round: u64) -> Value {

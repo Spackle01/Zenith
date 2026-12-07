@@ -17,12 +17,18 @@ const skillTurn = { active: new Map(), misses: new Set(), tools: new Set(), muta
 const MUTATING_FS = new Set(['write', 'edit', 'apply_patch', 'delete', 'move']);
 // Tools offered only once the work needs them (assembleDefs): the conversation turns them on up front (chat.rs
 // Scope); a skill that names one, or a page or stylesheet an agent writes, turns it on for the rest of the turn.
-const GATED = ['page_check', 'page_audit', 'skill_save'];
+const GATED = ['page_check', 'page_audit', 'skill_save', 'design_save'];
+// job_output/job_input/job_kill only matter once a command became a background job: a shell result that names
+// one turns them on, and so does a job still running from an earlier turn (jobsRunning).
+const JOB_TOOLS = new Set(['job_output', 'job_input', 'job_kill']), JOB_NOTE = /\b[Jj]ob\s+\w+/;
 const WEB_FILE = /\.(?:html?|css|jsx|tsx|vue|svelte|svg)\b/i;
 const WRITES = new Set(['write', 'edit', 'apply_patch']), LOOKS = new Set(['read', 'list', 'glob', 'grep']);
 function unlockFrom(unlocked, name, args, result) {
   const before = unlocked.size;
-  if (WRITES.has(name) || LOOKS.has(name)) {
+  if (name === 'shell') {
+    let text = ''; try { text = typeof result === 'string' ? result : JSON.stringify(result || ''); } catch {}
+    if (JOB_NOTE.test(text.slice(0, 600)) && !unlocked.has('job_output')) unlocked.add('job_output');
+  } else if (WRITES.has(name) || LOOKS.has(name)) {
     // a page written, or pages seen in the project (a game in game.js still has its index.html)
     let text = ''; try { text = JSON.stringify(args || {}).slice(0, 4000) + (LOOKS.has(name) ? ' ' + (typeof result === 'string' ? result : JSON.stringify(result || '')).slice(0, 8000) : ''); } catch {}
     if (WEB_FILE.test(text)) { unlocked.add('page_check'); unlocked.add('page_audit'); }
@@ -33,6 +39,9 @@ function unlockFrom(unlocked, name, args, result) {
   return unlocked.size !== before;
 }
 const has = (env, name) => Boolean(env.unlocked && env.unlocked.has(name));
+const jobsRunning = (shellTools) => { try { const j = shellTools.jobs(); return Array.isArray(j) && j.some((x) => x && x.status === 'running'); } catch { return false; } };
+// The shell group without the job tools until a job exists (see JOB_TOOLS).
+const shellDefs = (env, shellTools) => (has(env, 'job_output') || jobsRunning(shellTools) ? shellTools.defs : shellTools.defs.filter((d) => !JOB_TOOLS.has(d.name)));
 let _studios = null;
 const studios = () => (_studios ||= require('../studios/registry.cjs'));
 const askUser = async (agent, info) => (state.access === 'turbo' ? true : !state.approver ? false : Boolean(await state.approver({ agent, ...info }).catch(() => false)));
@@ -46,12 +55,12 @@ function assembleDefs(env, role, opts = {}) {
   const t = env.tools;
   const studioMod = studios().get(env.studio);
   if (studioMod && typeof studioMod.defsFor === 'function') {
-    const custom = studioMod.defsFor(role, opts, { files: t.files, shell: t.shell, view: t.view, images: t.images, web: t.web, S, unlocked: (n) => has(env, n) });
+    const custom = studioMod.defsFor(role, opts, { files: t.files, shell: { ...t.shell, defs: shellDefs(env, t.shell) }, view: t.view, images: t.images, web: t.web, S, unlocked: (n) => has(env, n) });
     if (Array.isArray(custom)) return custom;
   }
   if (role !== 'main' && !(env.team && (role === 'manager' || role === 'worker'))) return [];
   let list = t.files.defs.slice();
-  if (opts.portion && role === 'worker') return list.concat(t.images.defs, skillTools.readDefs, opts.commands ? t.shell.defs.concat(t.web.defs) : []);
+  if (opts.portion && role === 'worker') return list.concat(t.images.defs, skillTools.readDefs, opts.commands ? shellDefs(env, t.shell).concat(t.web.defs) : []);
   const scoped = opts.scoped === true, noFolder = env.scratch || !env.root;
   if (opts.plan) {
     let planList = list.filter((d) => READ_ONLY.has(d.name));
@@ -69,17 +78,20 @@ function assembleDefs(env, role, opts = {}) {
   const bDefs = !scoped || opts.browser || browserTools.isOpen() ? browserTools.defs : browserTools.openDef;
   // page_check/page_audit check pages: offered for web work, or once an agent writes a page (unlockFrom)
   const pages = !scoped || opts.web || has(env, 'page_check') ? t.view.defs : [];
-  list = list.concat(t.shell.defs, pages, t.images.defs, t.web.defs, bDefs, plugins.defs(), env.brain ? [] : [TODO]); if (env.brain) list = list.concat(brainTools.defsFor(true));
+  list = list.concat(shellDefs(env, t.shell), pages, t.images.defs, t.web.defs, bDefs, plugins.defs(), env.brain ? [] : [TODO]); if (env.brain) list = list.concat(brainTools.defsFor(true));
   if (opts.decision) list = list.concat(decisionTools.defs); if (env.team && opts.grant && !opts.solo) list = list.concat(decisionTools.grant);
   list = list.concat(PRESENT);
   if (role === 'main') {
     if (!scoped || opts.plugins) list = list.concat(pluginTools.defs);
     if (!scoped || opts.managers) list = list.concat(managerTools.defs);
-    list = list.concat(GOAL_SET, ASK_USER, ...(noFolder ? [REQUEST_WORKSPACE] : []));
+    // goal_set drives the swarm's drift guard; a one-agent turn had it as a no-op (nothing reads its event)
+    list = list.concat(env.team && !opts.solo ? [GOAL_SET] : [], ASK_USER, ...(noFolder ? [REQUEST_WORKSPACE] : []));
   }
   if (!scoped || opts.design || env.studio === 'design') {
     list = list.concat(designTools.readDefs);
-    if (role === 'main' || role === 'manager') list = list.concat(designTools.defs.filter((d) => d.name === 'design_save'));
+    // design_save (a custom design for "Custom designs") when the conversation is about saving one (chat.rs
+    // Scope saveDesign: /design-creator, "save this style") or a skill names it; managers carried it always
+    if ((role === 'main' || role === 'manager') && (!scoped || opts.saveDesign || has(env, 'design_save'))) list = list.concat(designTools.defs.filter((d) => d.name === 'design_save'));
   }
   // skill_save only for agents that make skills: a conversation about skills, the coach and its scouts
   // (skillWriter, rpc.rs), or one that read a skill telling it to save
@@ -230,7 +242,7 @@ function createSessionContext(opts = {}) {
     approver: typeof opts.approver === 'function' ? opts.approver : null,
     questioner: typeof opts.questioner === 'function' ? opts.questioner : null,
   };
-  const sTodos = new Map();
+  const sTodos = new Map(), sLoaded = new Set(); // sLoaded: studio skills already in this turn's conversation
   const sSkillTurn = { active: new Map(), misses: new Set(), tools: new Set(), mutated: false };
   const sErrStreak = { tool: '', count: 0 };
   const trackSessionResult = (name, res) => {
@@ -296,7 +308,7 @@ function createSessionContext(opts = {}) {
       if (studioMod && typeof studioMod.call === 'function') {
         const handled = await studioMod.call(agent, name, a, signal, {
           root: () => s.root, access: () => state.access, approve: sAskUser, fit, web: sWeb,
-          onSkillLoad, onSkillMiss,
+          onSkillLoad, onSkillMiss, loaded: sLoaded,
         });
         if (handled !== undefined) { if (name !== 'todo_write' && !brainTools.NAMES.has(name)) s.work++; return handled; }
       }
@@ -337,12 +349,6 @@ function createSessionContext(opts = {}) {
       if (name === 'goal_update') {
         const g = rust.callSync('harness.eval_goal_update', { agent, args: a });
         if (g.error) return g; s.sink({ type: 'goal', status: g.status, summary: g.summary }); return g.reply;
-      }
-      if (name === 'goal_set') {
-        const goalText = cut(a.goal, 260);
-        if (!goalText) return { error: 'goal is required.' };
-        s.sink({ type: 'goal_set', goal: goalText, checks: Array.isArray(a.checks) ? a.checks : [] });
-        return 'Goal set: ' + goalText;
       }
       if (name === 'present') {
         const p = rust.callSync('harness.prepare_present', { root: s.root || '', args: a });

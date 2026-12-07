@@ -732,7 +732,11 @@ impl SwarmEngine {
         }))
     }
 
-    pub fn goal_gate(&mut self, caller: &str, name: &str, gate_enabled: bool) -> Option<Value> {
+    /// The lead's first change (write, command, agent) of a turn without a goal. It is never sent back:
+    /// a refused write makes the model write the whole file again, a round and all its output lost. The
+    /// request becomes the goal for now, the call goes through, and its result carries a note to set a
+    /// sharper goal with goal_set in the next step.
+    pub fn goal_gate(&mut self, caller: &str, name: &str, gate_enabled: bool) -> Option<String> {
         const GATED: &[&str] = &[
             "write",
             "edit",
@@ -749,13 +753,14 @@ impl SwarmEngine {
         {
             return None;
         }
-        self.lead.goal_asks += 1;
-        if self.lead.goal_asks > 2 {
+        let request = one_line(&self.main_request, 600);
+        if request.is_empty() {
             return None;
         }
-        Some(json!({
-            "error": "Not done yet: set the goal first. Call goal_set with the goal (what exists and works when the job is done, from the user's own words and nothing more) and 1-4 checks, then repeat this call. The goal is what you do not leave."
-        }))
+        self.team.goal = request;
+        self.team.turn_goal = true;
+        self.lead.goal_asks += 1;
+        Some("Note from Zenith: no goal was set, so the request is the goal for now. Next step, call goal_set with the goal (what exists and works when the job is done, from the user's own words and nothing more) and 1-4 checks, together with your next call.".to_string())
     }
 
     pub fn set_goal_internal(&mut self, args: &Value) -> bool {

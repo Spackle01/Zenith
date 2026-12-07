@@ -42,7 +42,7 @@ function requestNote(opts) {
   const query = String((opts && opts.skillQuery) || '').trim();
   if (!query) return '';
   let res;
-  try { res = library.smartSearchSkills(query, { brain: Boolean(opts.brain && !opts.solo), limit: 6 }); } catch (e) { return ''; }
+  try { res = library.smartSearchSkills(query, { brain: Boolean(opts.brain && !opts.solo), limit: 6, slim: true }); } catch (e) { return ''; }
   const hits = ((res && res.hits) || []).map((h) => h.skill || h).filter((k) => k && k.id && !ALWAYS_LISTED.has(k.id)).slice(0, 5);
   if (!hits.length) return '';
   return '[Zenith: skills that match this request; load the ones you need with get_skill { id }]\n' + hits.map((k) => '- ' + k.id + ': ' + (k.use || k.title || '')).join('\n');

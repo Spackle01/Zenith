@@ -1841,7 +1841,9 @@ function createRunner({
       let first = d().brief(o.id) + (await extras(a, o, caller)) + `\n\nBe fast and focused: you have up to ${rounds} steps. Ship with desk_ship on step 1 if you have everything you need.`;
       lastPromptChars = first.length;
       if (first.length > 26000) {
-        first = first.slice(0, 25500) + '\n\n[Context compacted to stay crisp — call desk_ship now.]';
+        // cut at a block boundary, never inside a JSON block the agent would then misread
+        const cut = first.lastIndexOf('\n\n', 25500);
+        first = first.slice(0, cut > 8000 ? cut : 25500) + '\n\n[Some data was left out to keep the order short. Decide from what is here and call desk_ship now.]';
       }
       registerCaller(caller, { list: () => harness.toolsOf(a.id), call: callTool, signal: abort.signal });
       status.turns++;

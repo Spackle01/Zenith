@@ -1724,6 +1724,10 @@ pub fn route_command(p: &Value) -> Value {
             let solo = str_field(p, "work") == "agent";
             json!({ "kind": "ask", "prompt": design_creator_prompt(arg, solo), "extra": {}, "shown": text })
         }
+        // These commands name only tools that exist: the Design Studio's skill, scaffold, preview, done,
+        // inspect_workspace and decompose_to_ui_kit, and shell/web tools every agent has. (They used to send
+        // the model to design_validate, design_component, design_brand_extract, design_preview and
+        // design_remotion, which no studio offers any more.)
         "design-system" => {
             if arg.is_empty() {
                 return json!({ "kind": "draft", "draft": "/design-system create " });
@@ -1732,7 +1736,7 @@ pub fn route_command(p: &Value) -> Value {
             if low.starts_with("validate") && is_boundary_after(&low[8..]) {
                 return json!({
                     "kind": "ask",
-                    "prompt": "Inspect the active DESIGN.md and workspace stylesheets/HTML files, run design_validate, audit token hierarchy (primitive -> semantic -> component), check WCAG contrast and the 8 OpenDesign rule sections, and fix or report every gap cleanly.",
+                    "prompt": "Read the active DESIGN.md and the workspace stylesheets and pages (inspect_workspace first in the Design Studio), audit the token hierarchy (primitive -> semantic -> component), WCAG contrast and the DESIGN.md sections, check the result with preview, and fix or report every gap.",
                     "extra": {},
                     "shown": text
                 });
@@ -1741,14 +1745,14 @@ pub fn route_command(p: &Value) -> Value {
                 let tgt = arg[7..].trim();
                 return json!({
                     "kind": "ask",
-                    "prompt": format!("Extract a full brand & 3-tier token design system using design_brand_extract from: {tgt}. Produce variables.css, tokens.json, an 8-section compliant DESIGN.md (>=800 bytes), and kit.html with data-od-id inspect targets + /*EDITMODE*/ tweaks, validate with design_validate, and open kit.html on the Preview Board."),
+                    "prompt": format!("Extract a 3-tier design system (primitive, semantic, component tokens) from: {tgt} (web_fetch a URL; read files you are given; for a known brand load its brand:<slug> reference first). Load the design-system-baton skill, then write DESIGN.md (Google DESIGN.md format), tokens.css with light/dark variables, and a kit showcase page with EDITMODE tweaks; check it with preview and finish with done."),
                     "extra": {},
                     "shown": text
                 });
             }
             json!({
                 "kind": "ask",
-                "prompt": format!("Architect a production-grade 3-tier design system (primitive, semantic, component tokens; light/dark variables.css; tokens.json; 8-section DESIGN.md >=800 bytes; interactive kit.html showcase with data-od-id & /*EDITMODE*/ tweaks; validate with design_validate and open on Preview Board). Request: {arg}"),
+                "prompt": format!("Build a production-grade 3-tier design system (primitive, semantic, component tokens; light/dark tokens.css; DESIGN.md in Google DESIGN.md format; an interactive kit showcase with EDITMODE tweaks). Load the design-system-baton skill first, check the kit with preview and finish with done. Request: {arg}"),
                 "extra": {},
                 "shown": text
             })
@@ -1761,7 +1765,7 @@ pub fn route_command(p: &Value) -> Value {
             if low == "list" {
                 return json!({
                     "kind": "ask",
-                    "prompt": "Call design_component { action: \"list\" } and summarize available UI components for the user cleanly.",
+                    "prompt": "List the reusable UI components in the workspace (inspect_workspace, or glob for components/ and ui_kits/) and summarize them briefly: name, file, what it is for.",
                     "extra": {},
                     "shown": text
                 });
@@ -1770,7 +1774,7 @@ pub fn route_command(p: &Value) -> Value {
                 let rest = arg[3..].trim();
                 return json!({
                     "kind": "ask",
-                    "prompt": format!("Look up the component with design_component, insert/integrate it into the workspace with design_component {{ action: \"use\" }}, ensure its tokens match the active DESIGN.md, and open the updated preview with design_preview. Request: {rest}"),
+                    "prompt": format!("Find the component in the workspace (or a matching pattern:<id> snippet), integrate it into the entry file, make its tokens match the active DESIGN.md, and check the result with preview. Request: {rest}"),
                     "extra": {},
                     "shown": text
                 });
@@ -1782,7 +1786,7 @@ pub fn route_command(p: &Value) -> Value {
             };
             json!({
                 "kind": "ask",
-                "prompt": format!("Design and build a reusable, inspectable UI component (matching active DESIGN.md tokens, crisp interactive states, data-od-id targets), save it to the Left Components Board via design_component {{ action: \"save\", ... }}, validate syntax with design_validate, and open it on the Preview Board. Brief: {brief}"),
+                "prompt": format!("Design and build a reusable UI component in components/<Name>.jsx (tokens from the active DESIGN.md, every interactive state, data-od-id targets), show it in the entry file, check it with preview (with steps for its states) and finish with done. Brief: {brief}"),
                 "extra": {},
                 "shown": text
             })
@@ -1793,7 +1797,7 @@ pub fn route_command(p: &Value) -> Value {
             }
             json!({
                 "kind": "ask",
-                "prompt": format!("Use design_brand_extract to derive a deterministic 10-step accent ramp, variables.css, tokens.json, 8-section DESIGN.md, and kit.html showcase for: {arg}. Validate with design_validate and display on the Preview Board."),
+                "prompt": format!("Build the brand kit for: {arg}. Load its brand:<slug> reference if one matches, otherwise research it (web_search, web_fetch). Derive a 10-step accent ramp, tokens.css, an 8-section DESIGN.md and a kit showcase page; check it with preview and finish with done."),
                 "extra": {},
                 "shown": text
             })
@@ -1801,7 +1805,7 @@ pub fn route_command(p: &Value) -> Value {
         "preview" => json!({
             "kind": "preview",
             "arg": arg,
-            "prompt": format!("Call design_preview {{ action: \"list\" }} and open the main visual deliverable on the Preview Board via design_preview {{ action: \"open\" }}.{}", if arg.is_empty() { String::new() } else { format!(" Target: {arg}") })
+            "prompt": format!("Open the main visual deliverable with preview (App.jsx or index.html unless named) and report what it shows and any problems.{}", if arg.is_empty() { String::new() } else { format!(" Target: {arg}") })
         }),
         "remotion" => {
             if arg.is_empty() {
@@ -1809,13 +1813,13 @@ pub fn route_command(p: &Value) -> Value {
             }
             let low = arg.to_ascii_lowercase();
             let prompt = if low == "validate" || low.starts_with("validate ") {
-                "Call design_remotion { action: \"validate\" } to audit the Remotion project against Remotion best-practice rules (frame determinism, inline Composition metadata, no CSS transitions/Math.random, TransitionSeries invariants), and fix or report every issue cleanly.".to_string()
+                "Load the remotion-engineering skill and audit the Remotion project against it (frame determinism, inline Composition metadata, no CSS transitions or Math.random, TransitionSeries invariants); run its type check with shell, and fix or report every issue.".to_string()
             } else if low == "studio" || low.starts_with("studio ") {
-                "Call design_remotion { action: \"studio\" } to launch Remotion Studio preview and report the local preview URL.".to_string()
+                "Start Remotion Studio for the project with shell as a background job (npx remotion studio) and report the local preview URL.".to_string()
             } else if low == "render" || low.starts_with("render ") {
-                format!("Validate the Remotion project with design_remotion {{ action: \"validate\" }}, render key QA frames with design_remotion {{ action: \"frames\" }} and inspect them, then render the final MP4 via design_remotion {{ action: \"render\" }} and open it on the Preview Board. Request: {arg}")
+                format!("Load the remotion-engineering skill. Type-check the project, render a few QA stills with shell (npx remotion still) and look at them with view_image, then render the final MP4 (npx remotion render) as a background job and report where it is. Request: {arg}")
             } else {
-                format!("Call get_skill {{ id: \"remotion-best-practices\" }} and get_skill {{ id: \"remotion-markup\" }}. Check the workspace with design_remotion {{ action: \"status\" }}, scaffold or update the Remotion TypeScript project synced to active DESIGN.md tokens via design_remotion {{ action: \"init\" }}, author frame-accurate compositions with inline interpolate()/Easing.spring()/<TransitionSeries>, validate via design_remotion {{ action: \"validate\" }}, and preview/render as requested. Brief: {arg}")
+                format!("Load the remotion-engineering skill. Check the workspace for a Remotion project; create or update one (TypeScript, tokens from the active DESIGN.md), write frame-accurate compositions with interpolate(), spring() and <TransitionSeries>, type-check it with shell, and preview or render as asked. Brief: {arg}")
             };
             json!({
                 "kind": "ask",

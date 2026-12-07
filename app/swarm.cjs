@@ -74,8 +74,12 @@ function mail(who, text, fyi = false, read = null, allModes = false) {
   const hasCb = typeof read === 'function', r = orc('mail', { who, text: String(text), fyi: Boolean(fyi), allModes: Boolean(allModes), user: Boolean(hasCb), hasCb });
   if (hasCb && r && r.callbackId != null) mailCbs.set(r.callbackId, read); changed();
 }
+// Only skill_give reads a skill's body; every other simple tool needs the ids at most. The full list is ~160 KB
+// of JSON, sent synchronously to the backend on every board_post, todo_write, subagent_status, ...
+const slimCache = new WeakMap();
+const slimSkills = () => { const all = library.skills(); let slim = slimCache.get(all); if (!slim) { slim = all.map((k) => ({ id: k.id, title: k.title })); slimCache.set(all, slim); } return slim; };
 const EMPTY_TOOLS = { defs: [], names: new Set() };
-const SCOPE_KEYS = ['scoped', 'plugins', 'managers', 'design', 'browser', 'skills', 'portions', 'web', 'fonts', 'video'];
+const SCOPE_KEYS = ['scoped', 'plugins', 'managers', 'design', 'browser', 'skills', 'portions', 'web', 'fonts', 'video', 'saveDesign'];
 function toolsEntry(caller) {
   const inf = orc('info', { caller, toolCache: {
     studio: harness.studio(), decisionAvailable: Boolean(decision.available()),
@@ -92,7 +96,7 @@ function toolsEntry(caller) {
     // Managers and workers get browser_open until a tab is open (then all browser tools, as for the lead);
     // design tools stay, since presets build pages without the user naming a design system. The page checks
     // and skill_save follow the conversation, as for the lead, or the agent's own work (harness unlockFrom).
-    const base = caller === 'main' ? mainOpts : { delegate: f.delegate, architect: f.architect, early: f.early, coach: f.coach, portion: f.portion, commands: f.commands, scoped: true, design: true, web: mainOpts.web, skills: mainOpts.skills, skillWriter: f.skillWriter };
+    const base = caller === 'main' ? mainOpts : { delegate: f.delegate, architect: f.architect, early: f.early, coach: f.coach, portion: f.portion, commands: f.commands, scoped: true, design: true, web: mainOpts.web, skills: mainOpts.skills, saveDesign: mainOpts.saveDesign, skillWriter: f.skillWriter };
     const defs = harness.defsFor(inf.role, { ...base, decision: f.decision, grant });
     hit = { defs, names: new Set(defs.map((d) => d.name)) }; toolsCache.set(key, hit);
   }
@@ -233,7 +237,7 @@ async function run(id) {
       if (!infoOf(id).isWorking) return;
       text = await engine.turn({
         model: inf.model, effort: inf.effort, sys, messages: msgs, caller: id, session: snap.id || id,
-        cli, resumeInput: fresh.join('\n\n'), replay: true, priority: 0, tools: toolsOf(id), signal: ab.signal,
+        cli, resumeInput: fresh.join('\n\n'), replay: true, priority: Number(inf.priority) || 0, tools: toolsOf(id), signal: ab.signal,
         onUsage: (u) => noteUsage(id, u), onText: () => setActivity(id, 'writing'), onThink: () => setActivity(id, 'thinking'),
         inbox: () => { const m = take(id); for (const c of m) msgs.push({ role: 'user', content: c }); return m; },
         callTool: (name, args, signal, ctx) => call(id, name, args, signal, ctx), parallel: looksOnly,
@@ -333,6 +337,10 @@ async function ctxDraftData() {
   const roster = await catalog.roster();
   return { ctx: { ...ctxBase(), presets: library.presets(), skills: library.skills(), roster }, limitedProviders: [...new Set(roster.map((m) => m.provider).filter((p) => catalog.isLimited(p)))] };
 }
+// The plan check holds the plan against the request with a cheap model. It never stands in front of the
+// work: the team starts at once and the check runs beside it; a manager it finds extra (made something the
+// user did not ask for) is stopped a few seconds in and the lead is told why. Before, every team_start
+// waited up to 12 s for the judge, and a plan it held back was written again in full by the lead.
 async function planCheck(specs, goalText, planKey, draftRoster) {
   if (process.env.ZENITH_PLAN_CHECK === '0' || !mainRequest) return null;
   const began = Date.now(), ctrl = new AbortController(), stop = () => ctrl.abort(), signal = mainSignal;
@@ -344,9 +352,23 @@ async function planCheck(specs, goalText, planKey, draftRoster) {
     const caller = 'plancheck:' + (++planSeq);
     const text = await engine.turn({ model: prep.model, sys: P.PLAN_JUDGE, messages: [{ role: 'user', content: prep.prompt }], caller, session: caller, signal: ctrl.signal, tools: null, priority: 800, cli: {} });
     const result = orc('plan_check_result', { key: prep.key, managers: prep.managers, specCount: specs.length, text });
-    if (!result) return null; runlog.log('plan.check', { managers: prep.managers, extra: result.extra, ms: Date.now() - began }); return result.error ? { error: result.error } : null;
+    if (!result) return null; runlog.log('plan.check', { managers: prep.managers, extra: result.extra, ms: Date.now() - began }); return result.error ? result : null;
   } catch { return null; }
   finally { clearTimeout(timer); signal?.removeEventListener('abort', stop); }
+}
+const pendingChecks = new Set();
+function planCheckBeside(specs, goalText, planKey, roster, startedIds) {
+  const run = planCheck(specs, goalText, planKey, roster).then((res) => {
+    if (!res || !Array.isArray(res.extra) || !res.extra.length) return;
+    const ids = new Set(startedIds), held = [], agents = orc('snapshot', { ctx: ctxBase() });
+    for (const x of res.extra) {
+      const a = agents.find((s) => ids.has(s.id) && String(s.name || '').toLowerCase() === String(x.name || '').toLowerCase());
+      if (!a || (a.status !== 'working' && a.status !== 'queued')) continue;
+      stopAgent(a.id, 'not asked for' + (x.why ? ': ' + x.why : '')); held.push(label(a.name) + (x.why ? ' (' + x.why + ')' : ''));
+    }
+    if (held.length) mail('main', 'Note from Zenith: the plan check held the plan against what the user asked (' + oneLine(mainRequest, 300) + ') and stopped ' + held.join(', ') + ': ' + (held.length > 1 ? 'they make' : 'it makes') + ' something the user did not ask for. If a success_when check cannot be met without it, start it again with that check named in its task; otherwise go on without it.');
+  }).catch(() => {}).finally(() => pendingChecks.delete(run));
+  pendingChecks.add(run); return run;
 }
 async function runSubagentSpawn(sub, caller, args, ctx) {
   let history = null;
@@ -358,9 +380,9 @@ async function runSubagentSpawn(sub, caller, args, ctx) {
   const { ctx: dCtx, limitedProviders } = await ctxDraftData();
   const prep = orc('spawn_prepare', { caller, args, ctx: { ...dCtx, ...ctxTodosAndTasks() }, limitedProviders });
   if (prep.error) return { error: prep.error };
-  if (prep.needPlanCheck) { const pc = await planCheck(prep.planCheckSpecs, null, prep.planKey, dCtx.roster); if (pc) return pc; }
   const res = orc('spawn_commit', { caller, args, ctx: { ...dCtx, ...ctxTodosAndTasks() }, limitedProviders, hasFork: Boolean(history), forkLen: history ? history.length : 0 });
   if (res.error) return { error: res.error }; if (history) agentMsgs.set(res.id, history); runlog.log('agent.create', res.log);
+  if (prep.needPlanCheck) planCheckBeside(prep.planCheckSpecs, null, prep.planKey, dCtx.roster, [res.id]);
   let listed = null;
   if (harness.brainOn()) {
     try {
@@ -393,9 +415,9 @@ async function runAsyncTool(caller, name, args, signal, ctx) {
     const { ctx: dCtx, limitedProviders } = await ctxDraftData();
     const prep = orc('team_start_prepare', { caller, args, ctx: dCtx, limitedProviders });
     if (prep.error) return prep;
-    if (prep.needPlanCheck) { const pc = await planCheck(prep.planCheckSpecs, prep.goalText, prep.planKey, dCtx.roster); if (pc) return pc; }
     const res = orc('team_start_commit', { args, ctx: dCtx, limitedProviders });
-    if (res.error) return res; runlog.log('goal.set', { ...res.goalLog, by: 'team_start' }); runlog.log('team.start', res.startLog); step('main', res.step);
+    if (res.error) return res;
+    if (prep.needPlanCheck) planCheckBeside(prep.planCheckSpecs, prep.goalText, prep.planKey, dCtx.roster, res.madeIds || []); runlog.log('goal.set', { ...res.goalLog, by: 'team_start' }); runlog.log('team.start', res.startLog); step('main', res.step);
     const job = listsFor(res.managerSpecs);
     planNote('lead', res.planChange); await release();
     return orc('describe_after_release', { ids: res.madeIds, caller: 'main', isTeamStart: true, ctx: ctxBase(), started: res, job: job?.master.name });
@@ -445,11 +467,11 @@ async function call(caller, rawName, args, signal, ctx) {
   const pre = orc('pre_call', { caller, name, args, ctx: ctxBase(), gateEnabled: process.env.ZENITH_GOAL_GATE === '1' || (process.env.ZENITH_GOAL_GATE !== '0' && !harness.isScratch()), publishNudgeMs: Number(process.env.ZENITH_PUBLISH_NUDGE_MS) || 0, hasRoster: roster.length > 0 });
   if (pre.nudgeLog) runlog.log('publish.nudge', pre.nudgeLog); if (pre.deny) return { error: pre.deny };
   let result;
-  const hookNotes = [], began = Date.now();
+  const hookNotes = pre.note ? [pre.note] : [], began = Date.now();
   if (cls.kind === 'simple') {
     try {
       result = await applyFx(orc('simple_tool', {
-        name, caller, args, ctx: { ...ctxBase(), ...ctxTodosAndTasks(), skills: library.skills() },
+        name, caller, args, ctx: { ...ctxBase(), ...ctxTodosAndTasks(), skills: name === 'skill_give' ? library.skills() : slimSkills() },
         decisionAvail: Boolean(decision.available()), talkOn: Boolean(talkOn()), planNoteName: plans.name() || '',
       }));
     } catch (e) { result = { error: (e && e.message) || 'The tool failed.' }; }
@@ -515,7 +537,7 @@ function restoreAgents(list, saved) {
   return n;
 }
 module.exports = {
-  call, parallel: looksOnly, toolsOf, planCheck, exportAgents, restoreAgents, noteUsage,
+  call, parallel: looksOnly, toolsOf, planCheck, planChecksSettled: () => Promise.all([...pendingChecks]), exportAgents, restoreAgents, noteUsage,
   loadOf: (m) => orc('load_of', { provider: m.provider, id: m.id }),
   stateNote: () => orc('state_note', { talkOn: Boolean(talkOn()) }),
   teamSnapshot: () => orc('team_snapshot', { ctx: { ...ctxBase(), runningJobs: harness.jobs() } }),

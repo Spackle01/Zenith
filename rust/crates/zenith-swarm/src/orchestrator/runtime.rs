@@ -1135,9 +1135,7 @@ impl SwarmEngine {
         publish_nudge_ms: u64,
         has_roster: bool,
     ) -> Value {
-        if let Some(g) = self.goal_gate(caller, name, gate_enabled) {
-            return json!({ "deny": g["error"] });
-        }
+        let goal_note = self.goal_gate(caller, name, gate_enabled);
         if name == "decision_ask" {
             if let Some(a) = self.agents.get_mut(caller) {
                 a.decisions += 1;
@@ -1216,7 +1214,7 @@ impl SwarmEngine {
         {
             return json!({ "deny": held["error"], "nudgeLog": nudge_log });
         }
-        json!({ "ok": true, "nudgeLog": nudge_log })
+        json!({ "ok": true, "nudgeLog": nudge_log, "note": goal_note })
     }
 
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]

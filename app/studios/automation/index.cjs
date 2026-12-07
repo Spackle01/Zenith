@@ -22,7 +22,7 @@ function defsFor(role, opts = {}, baseCtx) {
   return [
     ...files.defs, ...shell.defs, ...(shared.offered(opts, baseCtx, 'page_check', opts.web) ? view.defs : []), ...web.defs,
     ...shared.skillDefs(opts, baseCtx), ...shared.plugins.defs(), ...shared.pluginTools.defs,
-    shared.TODO, shared.PRESENT, shared.GOAL_SET, shared.ASK_USER, ...(opts.goal ? [shared.GOAL] : []),
+    shared.TODO, shared.PRESENT, shared.ASK_USER, ...(opts.goal ? [shared.GOAL] : []),
   ];
 }
 module.exports = {

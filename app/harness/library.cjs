@@ -179,6 +179,7 @@ function smartSearchSkills(query, opts = {}) {
     tags: Array.isArray(opts && opts.tags) ? opts.tags.map((t) => String(t || '')) : [],
     brain: Boolean(opts && opts.brain),
     limit: Math.max(1, Math.min(20, Number(opts && opts.limit) || 6)),
+    slim: Boolean(opts && opts.slim),
   });
 }
 const queryLib = (op, extra = {}) => {

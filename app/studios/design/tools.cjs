@@ -24,14 +24,9 @@ const filesListeners = new Set();
 const emitPreview = (ev) => { for (const fn of previewListeners) { try { fn(ev); } catch {} } };
 const emitFilesChanged = (root) => { for (const fn of filesListeners) { try { fn({ root }); } catch {} } };
 
-// Per-agent-session loaded skills deduplication
-const loadedSkillsByAgent = new Map();
-function skillSetFor(agent) {
-  const k = String(agent || 'main');
-  let s = loadedSkillsByAgent.get(k);
-  if (!s) { s = new Set(); loadedSkillsByAgent.set(k, s); }
-  return s;
-}
+// A skill already loaded in this turn is not sent again. The set belongs to the turn (the harness session
+// passes it as ctx.loaded): a set kept per agent name outlived the conversation, and a new chat was told
+// "already loaded" about a skill it had never seen.
 
 const DEFS = [
   {
@@ -357,13 +352,11 @@ async function call(agent, name, args, _signal, ctx = {}) {
   }
 
   if (name === 'skill') {
-    const seen = skillSetFor(agent);
+    const seen = ctx.loaded instanceof Set ? ctx.loaded : null;
     const loaded = workspace.loadSkillByName(a.name);
     if (loaded.status === 'not-found') return { error: loaded.reason };
-    if (seen.has(loaded.name)) {
-      return `Skill "${loaded.name}" was already loaded earlier in this session — refer to the earlier tool result.`;
-    }
-    seen.add(loaded.name);
+    if (seen && seen.has(loaded.name)) return `Skill "${loaded.name}" is already loaded above in this turn; use that result.`;
+    if (seen) seen.add(loaded.name);
     return loaded.body;
   }
 

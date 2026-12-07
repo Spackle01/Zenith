@@ -213,7 +213,10 @@ async function runApi(o, exchange) {
   const target = exchange ? null : providers.chatTarget(o.model.provider);
   if (!exchange && !target) throw new Error('This provider is not connected.');
   const wire = exchange ? null : wires.of(target.api);
-  let definitions = o.tools, toolsSig = plugins.revision() + ':' + (definitions ? definitions.length : 0);
+  // The list is read again every round (a tool can be turned on mid-turn); its names, not its length, say
+  // whether it changed, so the schemas are rebuilt only then.
+  const sigOf = (defs) => plugins.revision() + ':' + (defs ? defs.map((d) => d && d.name).join(',') : '');
+  let definitions = o.tools, toolsSig = sigOf(definitions);
   const schemas = () => !exchange && definitions?.length ? rust.callSync('codex.engine.function_schemas', { definitions }) : null;
   const withInstructions = (sys) => { const inst = plugins.instructions(); return sys + (inst ? '\n\n' + inst : ''); };
   let tools = schemas(), system = withInstructions(o.sys);
@@ -221,7 +224,7 @@ async function runApi(o, exchange) {
   let out = '', summaryFailed = false;
   for (let round = 0; round < rounds; round++) {
     const nextDefs = round > 0 && definitions ? listToolsFor(o.caller) : definitions;
-    const sig = plugins.revision() + ':' + (nextDefs ? nextDefs.length : 0);
+    const sig = sigOf(nextDefs);
     if (sig !== toolsSig) { toolsSig = sig; definitions = nextDefs; tools = schemas(); system = withInstructions(o.sys); }
     if (msgs[0].content !== system) msgs[0].content = system; if (round > 0 && o.inbox) for (const m of o.inbox()) msgs.push({ role: 'user', content: m });
     const last = round === rounds - 1;

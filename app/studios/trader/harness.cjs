@@ -11,9 +11,10 @@
 // The roster (who does what) is desk/roster.cjs; the artifact schemas are desk/artifacts.cjs; the bus is desk/bus.cjs;
 // which agent has which skills is desk/library.cjs.
 //
-// Read first: an agent must read the skills its job requires during the order before desk_ship accepts work
-// that can add risk. The safe answer (a skip, an empty plan, risk "high", …) always ships, so a slow or
-// forgetful agent can only make the desk more careful, never less.
+// One step: the work order carries the live data and the upstream handoffs, and desk_ship writes the .md
+// handoff itself, so the LLM agents (chart, lead, journal) have no md_write/md_read: each extra call was a
+// round of a four-round budget. skill_read is reference only; desk_ship does not wait for it. The safe
+// answer (a skip, an empty plan, risk "high", …) always ships, so a slow agent only makes the desk more careful.
 
 const roster = require('./desk/roster.cjs');
 const { SCHEMAS } = require('./desk/artifacts.cjs');
@@ -370,7 +371,7 @@ function promptFor(agentId) {
     `The desk (${roster.AGENTS.length} agents + deterministic execution engine):`,
     deskLines(),
     'Speed & focus: Your work order already contains the live data and upstream handoffs. Do NOT waste turns re-fetching data you already have or calling skill_read unless you truly need a reference rule. Decide and call desk_ship in 1 step whenever possible.',
-    `Handoffs: Calling desk_ship with ${a.ships.join(' or ')} (causes = your order trigger id) automatically creates a .md handoff file for the next agent and the user. You can also use md_write / md_read for extra Markdown notes.`,
+    `Handoffs: desk_ship with ${a.ships.join(' or ')} (causes = your order trigger id) also writes the .md handoff for the next agent and the user.`,
     `Fallback: If an input is missing or you cannot decide by the deadline, ship the safe answer (${a.safe}).`,
     a.asks.length ? `Questions: If blocked, desk_ask ${a.asks.map((id) => roster.agent(id).name).join(' or ')} with one short question.` : null,
     askers.length ? `Replies: ${askers.join(' and ')} may ask you a question — answer briefly with desk_reply.` : null,

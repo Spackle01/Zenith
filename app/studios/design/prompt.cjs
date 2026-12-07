@@ -130,8 +130,8 @@ function systemPrompt(opts = {}, _team, ctx = {}) {
     parts.push(buildResourceManifest());
     const modelName = String(opts.soloModel || 'the selected model').trim();
     parts.push(
-      `Running on ${modelName} inside Zenith Design Studio. Call \`goal_set\` before writes. ` +
-      'Prefer `inspect_workspace` first when files exist, load matching `skill` guides on demand, check rendered UI with `preview` (vision screenshot + layout audit + interactive steps), and always verify via `done` before concluding.',
+      `Running on ${modelName} inside Zenith Design Studio. ` +
+      'Prefer `inspect_workspace` first when files exist, load matching `skill` guides on demand (several in one step), check rendered UI with `preview` (vision screenshot + layout audit + interactive steps), and always verify via `done` before concluding.',
     );
   }
 

@@ -605,48 +605,49 @@ app.whenReady().then(async () => {
     swarm.reset();
   }
 
-  /* ---------- A9. the goal comes first: nothing is changed, run or started before the goal is set; a plan that adds what was not asked for is asked about ---------- */
+  /* ---------- A9. the goal comes first: a change made before goal_set takes the request as its goal and asks for a sharper one; a plan that adds what was not asked for is asked about ---------- */
   console.log('\nA9. goal gate and drift guard');
   {
     const P = require('../app/harness/prompts.cjs');
     const names = (defs) => defs.map((d) => d.name);
-    check('goal_set is the lead\'s (and the one agent\'s), not a worker\'s, a manager\'s or plan mode\'s',
-      names(harness.defsFor('main')).includes('goal_set') && names(harness.defsFor('main', { solo: true })).includes('goal_set') && !names(harness.defsFor('main', { plan: true })).includes('goal_set') &&
-      !names(harness.defsFor('worker')).includes('goal_set') && !names(harness.defsFor('manager', { delegate: true })).includes('goal_set'));
-    check('both prompts tell the lead and the one agent to call goal_set before anything is changed, run or started',
-      /call goal_set/.test(P.SOLO) && /Before your first write, command or agent, call goal_set/.test(P.SOLO) && /what you do yourself \(an edit, a command\) starts with goal_set, listed first in the same step/.test(P.TEAM) && /one shell command you run yourself after goal_set/.test(P.TEAM));
+    check('goal_set is the team lead\'s alone (it drives the drift guard), not the one agent\'s (a no-op there), a worker\'s, a manager\'s or plan mode\'s',
+      names(harness.defsFor('main')).includes('goal_set') && !names(harness.defsFor('main', { solo: true })).includes('goal_set') && !names(harness.defsFor('main', { plan: true })).includes('goal_set') &&
+      !names(harness.defsFor('worker')).includes('goal_set') && !names(harness.defsFor('manager', { delegate: true })).includes('goal_set') &&
+      !names(harness.createSessionContext({ studio: 'base', root: ws }).defsFor('main', { solo: true, scoped: true })).includes('goal_set'));
+    check('the lead\'s prompt asks for goal_set with its own first change; the one agent\'s prompt no longer asks for a no-op call',
+      !/goal_set/.test(P.SOLO) && /what you do yourself \(an edit, a command\) starts with goal_set, listed first in the same step/.test(P.TEAM) && /one shell command you run yourself after goal_set/.test(P.TEAM));
     const lead = { group: 'api', provider: 'mockA', id: 'lead-1', name: 'Lead' };
     const begin = (request, opts) => { swarm.reset(); mock.reset(); mock.brain = () => ({ text: 'ok' }); swarm.begin(lead, null, opts || {}, null, request); };
     process.env.ZENITH_GOAL_GATE = '1';
     try {
       begin('add a title to a9/a.txt');
-      const refused = await swarm.call('main', 'write', { path: 'a9/a.txt', content: 'x' });
-      const shellRefused = await swarm.call('main', 'shell', { command: 'echo hi' });
+      const firstWrite = await swarm.call('main', 'write', { path: 'a9/a.txt', content: 'x' });
+      const shellToo = await swarm.call('main', 'shell', { command: 'echo hi' });
+      const provisional = swarm.exportTeam().goal;
       const set = await swarm.call('main', 'goal_set', { goal: 'a9/a.txt has a title line.', success_when: ['the first line of a9/a.txt is the title'] });
       const written = await swarm.call('main', 'write', { path: 'a9/a.txt', content: 'Title\n' });
-      check('before a goal is set the lead\'s write and shell are sent back to set it; after goal_set they go through, and the goal is kept with its checks',
-        /set the goal first/.test(refused.error || '') && /set the goal first/.test(shellRefused.error || '') && /^Goal set: a9\/a\.txt has a title line\./.test(String(set)) && /1\. the first line of a9\/a\.txt is the title/.test(String(set)) && !(written && written.error) && file('a9/a.txt') === 'Title\n' && swarm.exportTeam().goal === 'a9/a.txt has a title line.' && swarm.exportTeam().success.length === 1,
-        JSON.stringify([refused, shellRefused, set, written, swarm.exportTeam().goal]));
-      // a lead that ignores it is told twice, then let through (a model that never calls goal_set must not be stuck for ever)
-      begin('say hi in a9/b.txt');
-      const r1 = await swarm.call('main', 'write', { path: 'a9/b.txt', content: '1' }), r2 = await swarm.call('main', 'write', { path: 'a9/b.txt', content: '2' }), r3 = await swarm.call('main', 'write', { path: 'a9/b.txt', content: '3' });
-      check('asked twice, a lead that still does not set a goal is let through the third time', /set the goal first/.test(r1.error || '') && /set the goal first/.test(r2.error || '') && !(r3 && r3.error) && file('a9/b.txt') === '3', JSON.stringify([r1, r2, r3]));
+      const noteOf = (r) => JSON.stringify(r || '');
+      check('a lead that writes before setting a goal is never sent back (a refused write is a round and its output lost): the request becomes the goal for now, the result asks for goal_set once, and goal_set then sharpens it',
+        !(firstWrite && firstWrite.error) && /call goal_set with the goal/.test(noteOf(firstWrite)) && !/call goal_set with the goal/.test(noteOf(shellToo)) && !(shellToo && shellToo.error) && provisional === 'add a title to a9/a.txt' &&
+        /^Goal set: a9\/a\.txt has a title line\./.test(String(set)) && /1\. the first line of a9\/a\.txt is the title/.test(String(set)) && !(written && written.error) && file('a9/a.txt') === 'Title\n' && swarm.exportTeam().goal === 'a9/a.txt has a title line.' && swarm.exportTeam().success.length === 1,
+        JSON.stringify([firstWrite, shellToo, provisional, set, written, swarm.exportTeam().goal]));
       // a new request is a new job: the goal of the last turn does not carry over
       begin('now change a9/b.txt');
       await swarm.call('main', 'goal_set', { goal: 'a9/b.txt is changed.' });
       swarm.begin(lead, null, {}, null, 'and another thing');
       const again = await swarm.call('main', 'write', { path: 'a9/b.txt', content: '4' });
-      check('a new turn needs its own goal', /set the goal first/.test(again.error || ''), JSON.stringify(again));
+      check('a new turn needs its own goal: the old one is gone and the new request stands in', !(again && again.error) && /call goal_set with the goal/.test(noteOf(again)) && swarm.exportTeam().goal === 'and another thing', JSON.stringify([again, swarm.exportTeam().goal]));
       // team_start and team_portions carry their own goal; a /goal run has its objective; reading and plan mode are never held back
       begin('make the part', {});
       const tsGoal = await swarm.call('main', 'team_start', { goal: 'A part a9/part.js defines COLOR.', plan: 'One part.', managers: [{ preset: 'logic', name: 'Part', task: 'Write a9/part.js.', done_when: ['a9/part.js exists'], files: ['a9/part.js'] }] });
       const spawnAfter = await swarm.call('main', 'subagent_spawn', { preset: 'tidy', name: 'Side', task: 'Tidy a9/.', files: ['a9/side/'] });
-      check('team_start with a goal is the goal: a manager started after it is not held back', tsGoal && tsGoal.blueprint && !(spawnAfter && /set the goal first/.test(spawnAfter.error || '')), JSON.stringify([tsGoal, spawnAfter]).slice(0, 400));
+      check('team_start with a goal is the goal: a manager started after it is not held back', tsGoal && tsGoal.blueprint && !/call goal_set with the goal/.test(JSON.stringify(spawnAfter || '')), JSON.stringify([tsGoal, spawnAfter]).slice(0, 400));
       begin('look at a9/b.txt');
       const read = await swarm.call('main', 'read', { path: 'a9/b.txt' });
+      const readNoted = /call goal_set with the goal/.test(JSON.stringify(read || ''));
       begin('anything', { goal: true });
       const goalRun = await swarm.call('main', 'write', { path: 'a9/c.txt', content: 'x' });
-      check('reading is free, and a /goal run (its objective is the goal) is not asked for one', !(read && /set the goal first/.test(read.error || '')) && !(goalRun && goalRun.error), JSON.stringify([read, goalRun]));
+      check('reading is free, and a /goal run (its objective is the goal) is not asked for one', !readNoted && !(goalRun && goalRun.error) && !/call goal_set with the goal/.test(JSON.stringify(goalRun || '')), JSON.stringify([read, goalRun]));
 
       // the drift guard: a manager of the lead's own making that is a contract, a ledger, a rulebook... when nobody asked for one
       begin('tag the whole dataset in a9/ and give each agent a portion');
@@ -677,7 +678,7 @@ app.whenReady().then(async () => {
     } finally { process.env.ZENITH_GOAL_GATE = '0'; swarm.reset(); }
   }
 
-  /* ---------- A10. the plan check: a cheap model holds the plan against the request, once; it never stands in the way of work ---------- */
+  /* ---------- A10. the plan check: a cheap model holds the plan against the request beside the work; it never stands in front of it ---------- */
   console.log('\nA10. plan check');
   {
     const P = require('../app/harness/prompts.cjs');
@@ -689,37 +690,43 @@ app.whenReady().then(async () => {
     const plan = { goal: 'Every picture in a10/ has its caption.', plan: 'Tag.', managers: [{ preset: 'logic', name: 'Taggers', task: 'Tag every picture in a10/.', done_when: ['captions exist'], files: ['a10/out/'] }, { preset: 'research', name: 'Tag Research', task: 'Research the best tagging vocabulary on the web.', done_when: ['notes exist'], files: ['a10/notes/'] }] };
     process.env.ZENITH_PLAN_CHECK = '1';
     try {
+      const statusOf = (name) => (swarm.list().find((x) => x.name === name) || {}).status;
       begin('tag the pictures in a10/');
-      answer = () => ({ text: 'Here you go: {"extra":[{"name":"Tag Research","why":"nobody asked for research on tagging"},{"name":"Nobody","why":"not in the plan"}]}' });
-      const held = await swarm.call('main', 'team_start', plan);
-      const none = swarm.list().length;
-      const again = await swarm.call('main', 'team_start', plan);
-      check('a plan the judge finds an extra manager in is sent back once, naming it with the reason and the user\'s words, nothing started; the same call again goes through without asking again',
-        /held against what the user asked \(tag the pictures in a10\/\)/.test(held.error || '') && /“Tag Research” \(nobody asked for research on tagging\)/.test(held.error || '') && !/Nobody/.test(held.error || '') && none === 0 && again && again.blueprint && swarm.list().length === 2 && judged === 1,
-        JSON.stringify([held, again]).slice(0, 500) + ' judged ' + judged);
+      answer = () => ({ delay: 400, text: 'Here you go: {"extra":[{"name":"Tag Research","why":"nobody asked for research on tagging"},{"name":"Nobody","why":"not in the plan"}]}' });
+      mock.brain = (r) => { if (/hold a plan against a request/.test(r.sys)) { judged++; return answer(r); } return { delay: 3000, text: 'ok' }; };
+      const t0 = Date.now(), started = await swarm.call('main', 'team_start', plan), took = Date.now() - t0;
+      const atOnce = swarm.list().length;
+      await swarm.planChecksSettled();
+      const leadNote = swarm.takeInbox().join('\n');
+      check('the plan check never stands in front of the work: the team starts at once, and a manager the judge finds extra is stopped with the reason, the user\'s words reaching the lead',
+        started && started.blueprint && atOnce === 2 && took < 350 && judged === 1 && statusOf('Tag Research') === 'stopped' && statusOf('Taggers') !== 'stopped' &&
+        /held the plan against what the user asked \(tag the pictures in a10\/\) and stopped “Tag Research” \(nobody asked for research on tagging\)/.test(leadNote) && !/Nobody/.test(leadNote),
+        JSON.stringify({ took, atOnce, judged, statuses: swarm.list().map((x) => [x.name, x.status]), leadNote }).slice(0, 600));
       begin('tag the pictures in a10/');
       answer = () => ({ text: '{"extra":[]}' });
-      const fine = await swarm.call('main', 'team_start', plan);
-      check('a plan the judge finds nothing in goes ahead at the first call', fine && fine.blueprint && judged === 1, JSON.stringify(fine).slice(0, 300));
+      const fine = await swarm.call('main', 'team_start', plan); await swarm.planChecksSettled();
+      check('a plan the judge finds nothing in goes ahead untouched', fine && fine.blueprint && judged === 1 && swarm.list().every((x) => x.status !== 'stopped'), JSON.stringify(fine).slice(0, 300));
       begin('tag the pictures in a10/');
       answer = () => ({ text: 'I think it is fine, no JSON here' });
-      const garbage = await swarm.call('main', 'team_start', plan);
+      const garbage = await swarm.call('main', 'team_start', plan); await swarm.planChecksSettled();
+      const garbageOk = swarm.list().every((x) => x.status !== 'stopped');
       begin('tag the pictures in a10/');
       answer = () => ({ status: 500, message: 'judge down' });
-      const down = await swarm.call('main', 'team_start', plan);
-      check('an answer that is not what was asked for, or no answer at all, never stands in the way: the plan goes ahead', garbage && garbage.blueprint && down && down.blueprint, JSON.stringify([garbage, down]).slice(0, 300));
+      const down = await swarm.call('main', 'team_start', plan); await swarm.planChecksSettled();
+      check('an answer that is not what was asked for, or no answer at all, never stands in the way: the plan goes ahead', garbage && garbage.blueprint && garbageOk && down && down.blueprint && swarm.list().every((x) => x.status !== 'stopped'), JSON.stringify([garbage, down]).slice(0, 300));
       process.env.ZENITH_PLAN_CHECK = '0';
       begin('tag the pictures in a10/');
       answer = () => ({ text: '{"extra":[{"name":"Tag Research","why":"x"}]}' });
-      const off = await swarm.call('main', 'team_start', plan);
+      const off = await swarm.call('main', 'team_start', plan); await swarm.planChecksSettled();
       check('with the check switched off no judge is asked', off && off.blueprint && judged === 0, JSON.stringify(off).slice(0, 200) + ' judged ' + judged);
       process.env.ZENITH_PLAN_CHECK = '1';
       begin('tag the pictures in a10/');
+      mock.brain = (r) => { if (/hold a plan against a request/.test(r.sys)) { judged++; return answer(r); } return { delay: 3000, text: 'ok' }; };
       await swarm.call('main', 'goal_set', { goal: 'The pictures are tagged.' });
       answer = () => ({ text: '{"extra":[{"name":"Notes keeper","why":"a report nobody asked for"}]}' });
       const sp1 = await swarm.call('main', 'subagent_spawn', { name: 'Notes keeper', task: 'Keep notes about the tagging.', done_when: ['notes exist'], files: ['a10/n/'] });
-      const sp2 = await swarm.call('main', 'subagent_spawn', { name: 'Notes keeper', task: 'Keep notes about the tagging.', done_when: ['notes exist'], files: ['a10/n/'] });
-      check('a manager the lead starts later is held against the request the same way, once', /held against what the user asked/.test(sp1.error || '') && sp2 && sp2.id, JSON.stringify([sp1, sp2]).slice(0, 300));
+      await swarm.planChecksSettled();
+      check('a manager the lead starts later is held against the request the same way, beside its start', sp1 && sp1.id && statusOf('Notes keeper') === 'stopped' && /stopped “Notes keeper”/.test(swarm.takeInbox().join('\n')), JSON.stringify([sp1, swarm.list().map((x) => [x.name, x.status])]).slice(0, 300));
     } finally { process.env.ZENITH_PLAN_CHECK = '0'; swarm.reset(); }
   }
 
@@ -1531,10 +1538,11 @@ app.whenReady().then(async () => {
     viaGet && /TuiCss/i.test(viaGet.text) && viaGetBad && viaGetBad.error && viaUse && viaUse.copied && viaUse.read === 'design/98css/DESIGN.md' && /design\/98css\/DESIGN\.md/.test(viaUse.note) && fs.existsSync(path.join(ws, 'design', '98css', 'DESIGN.md')),
     JSON.stringify([viaGet && viaGet.text && viaGet.text.slice(0, 80), viaGetBad, viaUse]));
   const toolNames = (role, opts) => harness.defsFor(role, opts).map((d) => d.name);
-  check('every role that builds can read a design and copy it in, only the lead and its managers can save one, planning only reads',
+  check('every role that builds can read a design and copy it in, only the lead and its managers can save one (when the conversation is about saving one), planning only reads',
     ['design_list', 'design_get', 'design_use'].every((n) => toolNames('worker').includes(n) && toolNames('main').includes(n) && toolNames('manager').includes(n)) &&
     !toolNames('worker').includes('design_save') && toolNames('main').includes('design_save') && toolNames('manager').includes('design_save') &&
-    toolNames('main', { plan: true }).includes('design_get') && !toolNames('main', { plan: true }).includes('design_use'),
+    toolNames('main', { plan: true }).includes('design_get') && !toolNames('main', { plan: true }).includes('design_use') &&
+    !toolNames('manager', { scoped: true, design: true }).includes('design_save') && toolNames('manager', { scoped: true, design: true, saveDesign: true }).includes('design_save'),
     toolNames('worker').join(','));
 
   /* ---------- N. AI work mode: one agent does the whole job ---------- */
@@ -1577,15 +1585,23 @@ app.whenReady().then(async () => {
   check('seeing a page in the project (a list, glob, grep or read that shows one) turns the page checks on too', afterLook.includes('page_check'), afterLook.join(','));
   fs.rmSync(path.join(ws, 'gate'), { recursive: true, force: true });
   const dctx = harness.createSessionContext({ studio: 'design', root: ws });
-  const dNames = (o) => dctx.defsFor('main', o).map((d) => d.name).filter((n) => /^design_(font|remotion)$|^skill_save$/.test(n));
-  const dPlain = dNames({ scoped: true, design: true, web: true }), dFont = dNames({ scoped: true, design: true, web: true, fonts: true });
-  const dVideo = dNames({ scoped: true, video: true }), dAnim = dNames({ scoped: true, format: 'animation' });
-  await dctx.call('main', 'get_skill', { id: 'custom-font-foundry' });
-  const dAfterSkill = dNames({ scoped: true, design: true, web: true });
-  check('the Design Studio offers the font foundry and the Remotion workflow for font or video work, or once a skill that uses one is read',
-    dPlain.length === 0 && dFont.join() === 'design_font' && dVideo.join() === 'design_remotion' && dAnim.join() === 'design_remotion'
-      && dAfterSkill.join() === 'design_font' && dNames({}).length === 3,
-    JSON.stringify({ dPlain, dFont, dVideo, dAnim, dAfterSkill, all: dNames({}) }));
+  const RARE_D = /^(?:export_artifact|decompose_to_ui_kit|design_save|present|goal_set)$/;
+  const dNames = (o) => dctx.defsFor('main', o).map((d) => d.name).filter((n) => RARE_D.test(n)).sort();
+  const dPlain = dNames({ scoped: true, design: true, web: true });
+  const dAsked = dNames({ scoped: true, design: true, web: true, export: true, kit: true, saveDesign: true });
+  const dAll = dNames({});
+  check('the Design Studio keeps export, UI kit and design_save until the conversation asks for them, never offers present or goal_set, and job tools only with a job',
+    dPlain.length === 0 && dAsked.join() === 'decompose_to_ui_kit,design_save,export_artifact' && dAll.join() === 'decompose_to_ui_kit,design_save,export_artifact',
+    JSON.stringify({ dPlain, dAsked, dAll }));
+  await dctx.call('main', 'shell', { command: 'echo hi', background: true });
+  const dAfterJob = dctx.defsFor('main', { scoped: true, design: true, web: true }).map((d) => d.name).filter((n) => /^job_/.test(n)).sort();
+  const freshJobs = harness.createSessionContext({ studio: 'base', root: ws });
+  const noJobYet = harness.jobs().some((j) => j.status === 'running') || !freshJobs.defsFor('main', { solo: true, scoped: true }).some((d) => /^job_/.test(d.name));
+  check('a background job turns job_output, job_input and job_kill on (and they are not offered before one exists)', dAfterJob.join() === 'job_input,job_kill,job_output' && noJobYet, dAfterJob.join());
+  const s1 = await dctx.call('main', 'skill', { name: 'craft-polish' }), s2 = await dctx.call('main', 'skill', { name: 'craft-polish' });
+  const dctx2 = harness.createSessionContext({ studio: 'design', root: ws }), s3 = await dctx2.call('main', 'skill', { name: 'craft-polish' });
+  check('a design skill is sent once per turn, and again in a new turn (not "already loaded" about a skill the new chat never saw)',
+    typeof s1 === 'string' && s1.length > 200 && /already loaded above in this turn/.test(String(s2)) && s3 === s1, JSON.stringify([String(s1).slice(0, 80), String(s2).slice(0, 120), String(s3).slice(0, 80)]));
   fs.rmSync(path.join(ws, 'solo.txt'), { force: true });
   const soloTodo = (status) => c('todo_write', { todos: [{ content: 'Verify solo.txt', status }] });
   mock.brain = (r) => {

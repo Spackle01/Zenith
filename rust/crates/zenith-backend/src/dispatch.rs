@@ -559,9 +559,10 @@ impl BackendState {
                     .lock()
                     .map_err(|_| anyhow::anyhow!("Scheduler lock poisoned"))?;
                 let sched = guard.entry(id.to_string()).or_default();
+                let from = sched.cap_of(provider);
                 let (cap, granted, event, queued) =
                     sched.note_with_event(provider, group, limited, ok, sent_at_ms, now_ms);
-                Ok(json!({ "cap": cap, "granted": granted, "event": event, "queued": queued }))
+                Ok(json!({ "cap": cap, "from": from, "granted": granted, "event": event, "queued": queued }))
             }
             "codex.scheduler.stats" => {
                 let id = opt_str(p, "schedulerId").unwrap_or("default");
@@ -1291,7 +1292,14 @@ impl BackendState {
                 let brain = p.get("brain").and_then(Value::as_bool).unwrap_or(false);
                 let limit = opt_usize(p, "limit").unwrap_or(8);
                 let docs = kb_library::load_skills_with_extras(builtin, ext, &extra_skills);
-                let res = kb_library::smart_search_skills(&docs, query, &tags, brain, limit);
+                let mut res = kb_library::smart_search_skills(&docs, query, &tags, brain, limit);
+                // A caller that only lists matches asks for them without the bodies (up to 12 KB each), which
+                // otherwise cross the pipe and are parsed on every send and every skill search.
+                if p.get("slim").and_then(Value::as_bool).unwrap_or(false) {
+                    for k in res.hits.iter_mut().map(|h| &mut h.skill).chain(res.suggestions.iter_mut()) {
+                        k.body.clear();
+                    }
+                }
                 Ok(serde_json::to_value(res)?)
             }
             "knowledge.library.skill_tree" => {

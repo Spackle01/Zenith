@@ -190,9 +190,9 @@ test('code types can only be posted by code; events persist through the hook', (
 test('the harness gives every agent the same core tools plus its own, and one shared prompt template', async () => {
   const names = (id) => harness.toolsOf(id).map((t) => t.name);
   assert.deepEqual(names('jev'), ['desk_read', 'desk_ship', 'skill_read', 'market_scan', 'chart_analytics', 'md_write', 'md_read']);
-  assert.deepEqual(names('chart'), ['desk_read', 'desk_ship', 'skill_read', 'desk_ask', 'desk_reply', 'market_scan', 'chart_analytics', 'chart_brief', 'market_bars', 'zones_list', 'md_write', 'md_read']);
-  assert.deepEqual(names('lead'), ['desk_read', 'desk_ship', 'skill_read', 'desk_ask', 'desk_reply', 'market_scan', 'chart_analytics', 'desk_state', 'positions_list', 'alert_user', 'md_write', 'md_read']);
-  assert.deepEqual(names('journal'), ['desk_read', 'desk_ship', 'skill_read', 'desk_ask', 'account_status', 'trade_history', 'journal_query', 'setup_candidates', 'md_write', 'md_read']);
+  assert.deepEqual(names('chart'), ['desk_read', 'desk_ship', 'skill_read', 'desk_ask', 'desk_reply', 'market_scan', 'chart_analytics', 'chart_brief', 'market_bars', 'zones_list']);
+  assert.deepEqual(names('lead'), ['desk_read', 'desk_ship', 'skill_read', 'desk_ask', 'desk_reply', 'market_scan', 'chart_analytics', 'desk_state', 'positions_list', 'alert_user']);
+  assert.deepEqual(names('journal'), ['desk_read', 'desk_ship', 'skill_read', 'desk_ask', 'account_status', 'trade_history', 'journal_query', 'setup_candidates']);
   assert.deepEqual(harness.defsFor('main', {}), []);
   for (const a of roster.AGENTS) {
     const p = harness.promptFor(a.id);
