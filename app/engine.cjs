@@ -139,7 +139,8 @@ async function bridgeRun(caller, model) {
   return { run, script: rust.asarUnpacked(path.join(__dirname, 'harness', 'mcp-bridge.cjs')), node: process.execPath, cleanup: () => { try { fs.unlinkSync(run); } catch (e) {} } };
 }
 const cleanEffort = (e) => (['low', 'medium', 'high', 'xhigh', 'max'].includes(e) ? e : null), effortLadder = (e) => rust.callSync('codex.engine.effort_ladder', { effort: e || null });
-const USER_AGENT = () => 'zenith/' + shownVersion(app.getVersion());
+let userAgent = '';
+const USER_AGENT = () => (userAgent ||= 'zenith/' + shownVersion(app.getVersion()));
 const apiMaxOut = new Map();
 async function request(o, make, wire, msgs, hadText, chars) {
   const effKey = o.model.provider + '/' + o.model.id + '/' + (o.effort || ''), effTries = o.effort ? (apiEffort.has(effKey) ? [apiEffort.get(effKey)] : effortLadder(o.effort)) : [null];
@@ -148,11 +149,12 @@ async function request(o, make, wire, msgs, hadText, chars) {
   let effIdx = 0, outIdx = 0, squeezed = false, summed = false, empty = 0, blinded = false;
   for (let attempt = 0; ; attempt++) {
     if (o.signal.aborted) throw new Aborted();
-    const req = make(outTries[outIdx]);
+    const req = await make(outTries[outIdx]);
+    if (o.signal.aborted) throw new Aborted(); // stopped while the request was being built
     wire.setEffort(req.body, effTries[effIdx]);
     const release = sched ? await sched.acquire(providerOf(o), o.model && o.model.group, o.priority || 0, o.signal) : () => {};
     const slotAt = Date.now(), rc = new AbortController(), onAbort = () => rc.abort();
-    o.signal.addEventListener('abort', onAbort, { once: true });
+    o.signal.addEventListener('abort', onAbort, { once: true }); if (o.signal.aborted) rc.abort();
     let idle = 0, silent = false, shown = false, failure = '', retryAfterMs = 0;
     const alive = () => { clearTimeout(idle); idle = setTimeout(() => { silent = true; rc.abort(); }, IDLE_MS); };
     const watched = { ...o, onText: (t) => { shown = true; o.onText(t); } };
@@ -232,8 +234,8 @@ async function runApi(o, exchange) {
     let chars = sizeOf(msgs);
     if (compact(msgs, false, chars)) chars = sizeOf(msgs);
     if (chars >= checkpointChars() && !summaryFailed) { if (await checkpoint(o, msgs, false)) chars = sizeOf(msgs); else summaryFailed = true; }
-    const make = exchange ? null : (maxOut = MAX_OUT) => {
-      const req = wire.build({ target, model: o.model.id, system: msgs[0].content, messages: msgs.slice(1), tools: last ? null : tools, maxTokens: maxOut });
+    const make = exchange ? null : async (maxOut = MAX_OUT) => {
+      const req = await wire.buildAsync({ target, model: o.model.id, system: msgs[0].content, messages: msgs.slice(1), tools: last ? null : tools, maxTokens: maxOut });
       if (o.model.provider === 'opencode-go') req.headers['x-opencode-session'] = String(o.session || ('zenith-' + (o.caller || 'main'))); return req;
     };
     const r = exchange ? await exchange(o, { msgs, system: msgs[0].content, tools: last ? null : definitions, chars }) : await request(o, make, wire, msgs, Boolean(out), chars);

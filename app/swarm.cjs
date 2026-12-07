@@ -223,8 +223,13 @@ async function run(id) {
     for (const c of fresh) msgs.push({ role: 'user', content: c });
     const ab = new AbortController();
     agentAborts.set(id, ab);
+    // stopped, or no longer working: the abort is checked first, since after a reset the id can name an agent
+    // of the next team, which is working
+    const gone = () => ab.signal.aborted || !infoOf(id).isWorking;
     let text, history = null;
-    const inf = infoOf(id), list = await catalog.roster();
+    const list = await catalog.roster();
+    if (ab.signal.aborted) return;
+    const inf = infoOf(id);
     const sys = orc('prompt_for', { id, ctx: {
       ...ctxBase(), standing: userInstructions.get(), projectNotes: harness.projectNotes(), skills: library.skills(),
       compactSkills: inf.toolFlags && inf.toolFlags.delegate ? library.compactSkillList(mainRequest, { brain: harness.brainOn() }) : '',
@@ -237,7 +242,7 @@ async function run(id) {
     agentCli.set(id, cli);
     try {
       const snap = orc('snapshot', { ctx: ctxBase() }).find((x) => x.id === id) || {};
-      if (!infoOf(id).isWorking) return;
+      if (gone()) return;
       text = await engine.turn({
         model: inf.model, effort: inf.effort, sys, messages: msgs, caller: id, session: snap.id || id,
         cli, resumeInput: fresh.join('\n\n'), replay: true, priority: Number(inf.priority) || 0, tools: toolsOf(id), signal: ab.signal,
@@ -247,19 +252,19 @@ async function run(id) {
         onRetry: () => setActivity(id, 'retrying'), onSumUp: () => setActivity(id, 'summing up'), onHistory: (h) => { history = h; },
       });
     } catch (e) {
-      if (!infoOf(id).isWorking) return;
+      if (gone()) return;
       const message = (e && e.message) || 'Failed.', limited = catalog.noteFailure((inf.model && inf.model.provider) || '', message);
       const fp = orc('failover_prep', { id, message, roster: await catalog.roster(), ctx: ctxBrief(id) });
       if (fp && fp.ok) {
         agentModels.set(id, fp.model); agentCli.set(id, {}); harness.forget(id); agentMsgs.set(id, [{ role: 'user', content: fp.prompt }]);
         runlog.log('agent.failover', fp.log); step('main', fp.step); changed(); continue;
       }
-      if (!infoOf(id).isWorking) return; return finish(id, 'failed', message + (limited ? ' This provider is at its usage limit: start the work again on a model of another provider.' : ''));
+      if (gone()) return; return finish(id, 'failed', message + (limited ? ' This provider is at its usage limit: start the work again on a model of another provider.' : ''));
     }
-    if (!infoOf(id).isWorking) return; if (history) agentMsgs.set(id, history); else msgs.push({ role: 'assistant', content: text || '(no report)' });
+    if (gone()) return; if (history) agentMsgs.set(id, history); else msgs.push({ role: 'assistant', content: text || '(no report)' });
     const ev = orc('after_turn', { id, text: String(text || ''), publishNudgeMs: Number(process.env.ZENITH_PUBLISH_NUDGE_MS) || 0, waitMaxSecs: WAIT_MAX });
     if (typeof ev.autoPublish === 'string') { orc('publish_structure', { root: harness.root() || '', id, text: ev.autoPublish, note: '', ctx: ctxBase() }); release(); }
-    if (Array.isArray(ev.waitingOnIds) && ev.waitingOnIds.length && !ev.hasUrgentInbox) { setActivity(id, 'waiting'); await waitFor(ev.waitingOnIds, WAIT_MAX * 1000, id); if (!infoOf(id).isWorking) return; }
+    if (Array.isArray(ev.waitingOnIds) && ev.waitingOnIds.length && !ev.hasUrgentInbox) { setActivity(id, 'waiting'); await waitFor(ev.waitingOnIds, WAIT_MAX * 1000, id); if (gone()) return; }
     const reports = orc('reports_message', { ids: orc('children_of', { caller: id }).map((c) => c.id) });
     if (reports) mail(id, reports);
     const afterWait = orc('after_turn', { id, text: String(text || ''), waitMaxSecs: WAIT_MAX });
@@ -267,11 +272,11 @@ async function run(id) {
     const infNow = infoOf(id), curSnap = { id, name: infNow.name || inf.name, report: ev.report || '' };
     if (!orc('has_mail', { who: id }) && (infNow.hookStops || 0) < 2 && hooks.has('SubagentStop')) {
       const v = await hooks.subagentStop(curSnap, curSnap.report, (infNow.hookStops || 0) > 0, { root: harness.root(), signal: ab.signal, session: 'zenith-' + id });
-      if (!infoOf(id).isWorking) return; if (v.block) orc('hook_stop_inc', { id, kind: 'stop', block: v.block });
+      if (gone()) return; if (v.block) orc('hook_stop_inc', { id, kind: 'stop', block: v.block });
     }
     if (!orc('has_mail', { who: id }) && (infNow.idleStops || 0) < 2 && hooks.has('TeammateIdle')) {
       const v = await hooks.teammateIdle(curSnap, { root: harness.root(), signal: ab.signal, session: 'zenith-' + id });
-      if (!infoOf(id).isWorking) return; if (v.block) orc('hook_stop_inc', { id, kind: 'idle', block: v.block });
+      if (gone()) return; if (v.block) orc('hook_stop_inc', { id, kind: 'idle', block: v.block });
     }
     if (!orc('has_mail', { who: id })) {
       const openNote = orc('open_items_note', { id, ctx: ctxTodosAndTasks() }), unansNote = !openNote && talkOn() ? orc('unanswered_note', { id, talkOn: true, unanswered: talk.unanswered(id) }) : '';
@@ -360,9 +365,12 @@ async function planCheck(specs, goalText, planKey, draftRoster) {
   finally { clearTimeout(timer); signal?.removeEventListener('abort', stop); }
 }
 const pendingChecks = new Set();
+let resets = 0;
 function planCheckBeside(specs, goalText, planKey, roster, startedIds) {
+  const era = resets;
   const run = planCheck(specs, goalText, planKey, roster).then((res) => {
-    if (!res || !Array.isArray(res.extra) || !res.extra.length) return;
+    // after a reset the ids belong to another team
+    if (era !== resets || !res || !Array.isArray(res.extra) || !res.extra.length) return;
     const ids = new Set(startedIds), held = [], agents = orc('snapshot', { ctx: ctxBase() });
     for (const x of res.extra) {
       const a = agents.find((s) => ids.has(s.id) && String(s.name || '').toLowerCase() === String(x.name || '').toLowerCase());
@@ -463,8 +471,8 @@ async function call(caller, rawName, args, signal, ctx) {
   if (caller === 'hook') return hookTools().some((d) => d.name === rawName) ? harness.call(caller, rawName, args, signal || mainSignal) : { error: 'The tool ' + rawName + ' is not available here.' };
   if (!cls.role) return { error: 'Unknown agent.' };
   // skill_get is get_skill's old name: old chats and user skills still call it, so it is the same tool here too
-  const name = cls.name === 'skill_get' && toolsEntry(caller).names.has('get_skill') ? 'get_skill' : cls.name;
-  args = args && typeof args === 'object' ? args : {}; if (!toolsEntry(caller).names.has(name)) return { error: caller === 'main' && TEAM_LATER.has(name) && !infoOf('main').hasTeam ? 'No agent has been started yet: ' + name + ' comes with the team (team_start or subagent_spawn).' : 'The tool ' + name + ' is not available here.' };
+  const offered = toolsEntry(caller).names, name = cls.name === 'skill_get' && offered.has('get_skill') ? 'get_skill' : cls.name;
+  args = args && typeof args === 'object' ? args : {}; if (!offered.has(name)) return { error: caller === 'main' && TEAM_LATER.has(name) && !infoOf('main').hasTeam ? 'No agent has been started yet: ' + name + ' comes with the team (team_start or subagent_spawn).' : 'The tool ' + name + ' is not available here.' };
   if (!signal) signal = caller === 'main' ? mainSignal : agentAborts.get(caller)?.signal;
   const roster = caller === 'main' && name === 'write' ? await catalog.roster().catch(() => []) : [];
   const pre = orc('pre_call', { caller, name, args, ctx: ctxBase(), gateEnabled: process.env.ZENITH_GOAL_GATE === '1' || (process.env.ZENITH_GOAL_GATE !== '0' && !harness.isScratch()), publishNudgeMs: Number(process.env.ZENITH_PUBLISH_NUDGE_MS) || 0, hasRoster: roster.length > 0 });
@@ -524,7 +532,8 @@ hooks.setAsk(async (text, { tools, signal, model, workRoot }) => {
     session: 'hook-' + Date.now().toString(36), signal, tools: tools ? hookTools() : null, priority: 900, callTool: run,
   });
 });
-engine.setTools((caller) => (roleOf(caller) ? toolsOf(caller) : caller === 'hook' ? hookTools() : orc('classify_tool', { caller: String(caller || ''), name: '' }).isDescriber ? [imageTool] : []), call);
+// one info call per listing: toolsEntry answers EMPTY_TOOLS for a caller with no role (the engine lists every round)
+engine.setTools((caller) => { const e = toolsEntry(caller); return e !== EMPTY_TOOLS ? e.defs : caller === 'hook' ? hookTools() : orc('classify_tool', { caller: String(caller || ''), name: '' }).isDescriber ? [imageTool] : []; }, call);
 const noteUsage = (who, u) => { const r = orc('note_usage', { who, usage: u }); if (r && r.by) runlog.log('queue.wait', { by: r.by, ms: r.ms, queued: sched.stats().queued }); };
 const exportAgents = () => orc('export_agents_full', { messages: Object.fromEntries(agentMsgs), cli: Object.fromEntries(agentCli), maxBytes: AGENT_HISTORY_MAX });
 function restoreAgents(list, saved) {
@@ -577,7 +586,11 @@ module.exports = {
   scheduler: sched.stats,
   stopAll: (reason = 'stopped by the user') => { for (const c of orc('children_of', { caller: 'main' })) stopAgent(c.id, reason); },
   reset() {
+    resets++;
     module.exports.stopAll();
+    // a turn of an agent that is no longer pending (a resumed one, one between steps) is stopped too, not left
+    // to send its next request into the next team under a reused id
+    for (const ab of agentAborts.values()) { try { ab.abort(); } catch {} }
     for (const a of orc('snapshot', { ctx: ctxBase() })) harness.forget(a.id); harness.forget('main'); orc('reset');
     agentMsgs.clear(); agentCli.clear(); agentModels.clear(); agentAborts.clear(); mailCbs.clear(); lastActivity.clear(); tasks.reset(); talk.reset(); plans.reset();
     for (const t of handWork.values()) clearTimeout(t); handWork.clear(); pendingHand.clear(); portionFeeds.clear();
