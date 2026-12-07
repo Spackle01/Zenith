@@ -231,7 +231,8 @@ async function run(id) {
     if (ab.signal.aborted) return;
     const inf = infoOf(id);
     const sys = orc('prompt_for', { id, ctx: {
-      ...ctxBase(), standing: userInstructions.get(), projectNotes: harness.projectNotes(), skills: library.skills(),
+      // the brief carries the bodies of this agent's own skills only (the library is ~160 KB, every turn)
+      ...ctxBase(), standing: userInstructions.get(), projectNotes: harness.projectNotes(), skills: (inf.skills || []).map((k) => library.skill(k)).filter(Boolean),
       compactSkills: inf.toolFlags && inf.toolFlags.delegate ? library.compactSkillList(mainRequest, { brain: harness.brainOn() }) : '',
       rosterText: inf.toolFlags && inf.toolFlags.delegate ? catalog.rosterText(list, inf.model, null) : '',
       environment: harness.environment(),
@@ -328,7 +329,7 @@ function portionFeed(jobId) {
             jobId, n: st.n, items: st.items,
             brief: portions.brief({ task: st.task, items: st.items, n: st.n, of: st.portionsTotal, output: st.output, goal: st.goal }),
             commands: st.commands, rawModel: st.rawModel,
-            ctx: { ...ctxBase(), presets: library.presets(), skills: library.skills(), roster },
+            ctx: { ...ctxBase(), presets: library.presets(), skills: slimSkills(), roster },
             limitedProviders: roster.filter((r) => catalog.isLimited(r.provider)).map((r) => r.provider),
           }); if (c.error) throw new Error(c.error); runlog.log('agent.create', c.log); await release();
         } catch (e) { orc('portion_spawn_error', { jobId, items: st.items, error: (e && e.message) || 'could not start' }); }
@@ -343,7 +344,7 @@ function portionFeed(jobId) {
 }
 async function ctxDraftData() {
   const roster = await catalog.roster();
-  return { ctx: { ...ctxBase(), presets: library.presets(), skills: library.skills(), roster }, limitedProviders: [...new Set(roster.map((m) => m.provider).filter((p) => catalog.isLimited(p)))] };
+  return { ctx: { ...ctxBase(), presets: library.presets(), skills: slimSkills(), roster }, limitedProviders: [...new Set(roster.map((m) => m.provider).filter((p) => catalog.isLimited(p)))] };
 }
 // The plan check holds the plan against the request with a cheap model. It never stands in front of the
 // work: the team starts at once and the check runs beside it; a manager it finds extra (made something the

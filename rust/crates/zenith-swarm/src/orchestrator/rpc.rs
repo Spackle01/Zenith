@@ -133,6 +133,7 @@ impl SwarmEngine {
                     "toolFlags": tool_flags,
                     "priority": a.map_or(0, |x| self.request_priority(x)),
                     "hasTeam": self.agents.values().any(|x| x.id != "main"),
+                    "skills": a.map_or_else(Vec::new, |x| x.skills.clone()),
                     "hookStops": a.map_or(0, |x| x.hook_stops),
                     "idleStops": a.map_or(0, |x| x.idle_stops),
                     "hasParent": a.is_some_and(|x| x.parent != "main"),
