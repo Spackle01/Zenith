@@ -82,11 +82,6 @@ function classifyRenderableSource(source, relPath) {
   return 'unknown';
 }
 
-function isRenderablePath(relPath) {
-  const ext = extensionKind(relPath);
-  return ext === 'html' || ext === 'jsx' || ext === 'tsx';
-}
-
 function findArtifactSourceReference(source) {
   const m = /<!--\s*artifact source lives in\s+([^>]+?)\s*-->/i.exec(String(source || ''));
   if (!m) return null;
@@ -631,7 +626,6 @@ function buildStandaloneDocument(userSource, opts = {}) {
 module.exports = {
   VENDOR_DIR,
   classifyRenderableSource,
-  isRenderablePath,
   findArtifactSourceReference,
   bindEditmodeTokensToRuntime,
   buildPreviewDocument,

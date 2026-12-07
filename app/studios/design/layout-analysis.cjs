@@ -4,7 +4,6 @@
  * Exact port of apps/desktop/src/main/layout-samples.ts & layout-analysis.ts.
  */
 
-const PHONE_VIEWPORT = { width: 390, height: 844 };
 const OVERFLOW_TOLERANCE_PX = 1;
 const MIN_CONTRAST_RATIO = 4.5;
 const MIN_LARGE_TEXT_CONTRAST_RATIO = 3;
@@ -273,7 +272,6 @@ function buildLayoutProbeScript(checks = { overflow: true, clipped: true, contra
 }
 
 module.exports = {
-  PHONE_VIEWPORT,
   analyzeLayoutSamples,
   selectIssues,
   measureTextContrast,
