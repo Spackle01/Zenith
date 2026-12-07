@@ -283,6 +283,10 @@ task now starts with its own goal; its `done_when` are its share of the whole.
   `goal_check` (and the wake-up note the same text): the goal, the checks, and "hold each against the reports before you
   tell the user anything; a check no report proves goes back to its owner or to the Kritik Manager". The Kritik Manager
   makes the checks part of its own checklist.
+- Agents that end together are read in one round: a `subagent_wait` that would return on the first finished agent waits
+  up to 1.2 s more (`ZENITH_WAIT_QUIET_MS`, 0 turns it off) while others are still finishing, so two managers ending
+  300 ms apart cost the lead one full-context round, not two. Everyone finished, an urgent message or Stop still returns
+  at once. Test: harness section A13.
 
 Tests: `test/harness.test.cjs` section A6: the preset and skill, the `alone` flags, the lead's words, the tool schema; a
 real run (lone lane → advice in the `team_start` result and once on the first wait → the lead starts the Cleanup Manager,
@@ -319,14 +323,18 @@ job and has a skill that is the user's own text, kept whole (`app/harness/skills
 | Preset | Skill | For | Time, level |
 |---|---|---|---|
 | `motion-designer` (Motion Designer Manager) | `film-in-code`, from "Motion Designer All-in-one" | a film made in code: brief, storyboard, style bible, audio and timing map, scene builders, a critic loop, MP4 | 30 min, high |
-| `research-god` (Research God Manager) | `deep-invention`, from "Research God" | finding out as the job itself: a hard problem, an original design, a comparison, a claim to verify | 12 min, high |
+| `research` (Research Manager) | `deep-invention`, from "Research God", as a deep skill | finding out as the job itself: a hard problem, an original design, a comparison, a claim to verify; and the fast fact-finding a build needs | 10 min, high |
 
-The Research Manager stays the fast fact-finder a build needs (3 min); the Design Manager keeps motion inside pages
-and apps. How they are used:
+`research` was `research-god` and the Research Manager in one. Its fact-finding skills (`web-research`, `fact-sheet`,
+`image-sourcing`, `source-verification`) are always in its prompt. `deep-invention` and `comparative-benchmark` are its
+`deep_skills`: they are inlined only when the manager's name, task or done_when reads as an investigation (investigate,
+compare, derive, verify, find out, why, ... in English or German). Otherwise the preset tells it to load them with
+`get_skill`, so a fact-finding lane for a deck does not carry ~11 KB of method on every round. The Design Manager keeps
+motion inside pages and apps. How they are used:
 
 - The lead reads both in its preset list (the `use` line says when) and in `TEAM`: a film is `motion-designer` from
   the brief to the MP4 with no research, design or kritik manager beside it (its critics are workers of its own), and
-  finding out as the product is `research-god`, alone or named in the `needs` of the builders who need its result.
+  finding out as the product is `research`, alone or named in the `needs` of the builders who need its result.
 - The preset body says how the skill runs in Zenith, so the skill itself needs no edits: managers run unattended
   (a ◆ is a checkpoint posted on the board; `autonomy: gated` ends the report at the first ◆ for the lead to show),
   nobody answers a question (smallest assumption, labelled), critics are fresh workers, the deliverables go to the
