@@ -287,6 +287,10 @@ pub struct PresetDoc {
     pub skills: Vec<String>,
     #[serde(default)]
     pub worker_skills: Vec<String>,
+    /// Skills inlined only when the manager's brief asks for an investigation (compare, derive, verify,
+    /// find out ...); otherwise the manager loads them with get_skill if it turns out to need them.
+    #[serde(default)]
+    pub deep_skills: Vec<String>,
     #[serde(default)]
     pub level: String,
     #[serde(default)]
@@ -720,6 +724,13 @@ pub fn load_presets(
                     .filter(|s| skill_ids.contains(s.as_str()))
                     .collect(),
             };
+            let deep_skills: Vec<String> = h
+                .get("deep_skills")
+                .map(|v| clean_ids(v))
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|s| skill_ids.contains(s.as_str()) && !own.contains(s))
+                .collect();
             let level = h
                 .get("level")
                 .filter(|s| LEVELS.contains(&s.as_str()))
@@ -758,6 +769,7 @@ pub fn load_presets(
                     body: body.chars().take(24_000).collect(),
                     skills: own,
                     worker_skills,
+                    deep_skills,
                     level,
                     effort,
                     phase,
@@ -1489,6 +1501,9 @@ pub fn serialize_preset(p: &PresetDoc) -> String {
     lines.extend(head);
     if !p.after.is_empty() {
         lines.push(format!("after: {}", p.after.join(", ")));
+    }
+    if !p.deep_skills.is_empty() {
+        lines.push(format!("deep_skills: {}", p.deep_skills.join(", ")));
     }
     lines.push("---".to_string());
     lines.push(p.body.clone());

@@ -144,6 +144,8 @@ app.whenReady().then(async () => {
   check('without a choice a worker gets the manager\'s standard set', /## Skill: Clean code/.test(wb) && !/## Skill: Slide decks/.test(wb), wb.slice(0, 400));
   check('a worker\'s brief carries the plan and the board too', first(mock.log, deck + '.w1').includes(PLAN) && /CONCEPT: a dive log/.test(first(mock.log, deck + '.w1')));
   check('a board post reaches those at work by itself', /Board #1 m1 “Idea” \[concept\]/.test(heard(mock.log, look)) && /Board #1/.test(heard(mock.log, 'lead')), heard(mock.log, look).slice(-400));
+  const factsSys = sysOf(facts);
+  check('research for a build carries the fact-finding skills; the deep method only names how to load it', /## Skill: Web research/.test(factsSys) && /## Skill: Fact sheet/.test(factsSys) && !/## Skill: Deep invention/.test(factsSys) && !/## Skill: Comparative benchmark/.test(factsSys) && /load them with get_skill/.test(factsSys), factsSys.slice(0, 400));
   const factModels = [...new Set(mock.log.filter((e) => e.who === facts).map((e) => e.model))];
   check('a failing model is replaced by Zenith itself', factModels[0] === 'bad-1' && factModels.length === 2, factModels.join(','));
   const chkBrief = first(mock.log, chk);

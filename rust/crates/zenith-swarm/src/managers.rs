@@ -1597,6 +1597,7 @@ pub fn save_graph(
         after: prev.map(|p| p.after.clone()).unwrap_or_default(),
         skills: skills_out,
         worker_skills,
+        deep_skills: prev.map(|p| p.deep_skills.clone()).unwrap_or_default(),
         body: full_body,
         plugin: None,
     };
@@ -1725,6 +1726,7 @@ pub fn create_manager(
         phase,
         skills,
         worker_skills,
+        deep_skills: Vec::new(),
         level: raw
             .and_then(|m| m.get("level"))
             .and_then(Value::as_str)

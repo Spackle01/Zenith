@@ -16,6 +16,10 @@ use std::sync::LazyLock;
 use uuid::Uuid;
 use zenith_codex::catalog::{EFFORTS, LEVELS, find_model, lift, lift_level};
 
+// A brief that asks for finding out as the job itself: a preset's deep_skills (long method skills) come with it.
+static DEPTH_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(investigat\w*|find(?:ing)? out|figure out|compar\w*|versus|vs\.?|benchmark\w*|deriv\w*|verif\w*|audit\w*|evaluat\w*|assess\w*|trade-?offs?|how best|best (?:way|approach|option|method|choice)|which (?:one|is|of)|why|prove|proof|falsif\w*|experiment\w*|original|invent\w*|novel|feasib\w*|root cause|deep\w*|hard|rigorous\w*|untersuch\w*|vergleich\w*|herausfind\w*|finde heraus|pr\x{fc}f\w*|bewert\w*|warum|beweis\w*|tief\w*)\b").expect("valid DEPTH_RE")
+});
 static INVENTED_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(contracts?|ledgers?|rulebooks?|style ?guides?|vocabular(?:y|ies)|taxonom(?:y|ies)|glossar(?:y|ies)|schemas?|frameworks?|toolkits?|tooling|harness|scaffold(?:ing)?|pipelines?|dashboards?|measurements?|validators?|linters?|registry|manifest|reconcil\w*|aggregat\w*|consolidat\w*)\b").expect("valid INVENTED_RE")
 });
@@ -282,6 +286,16 @@ impl SwarmEngine {
             }
         } else {
             let mut combined = preset.map(|p| str_vec(p.get("skills"))).unwrap_or_default();
+            if let Some(p) = preset {
+                let probe = format!(
+                    "{} {task} {}",
+                    args.get("name").and_then(Value::as_str).unwrap_or(""),
+                    split_clean_lines(args.get("done_when").unwrap_or(&Value::Null)).join(" ")
+                );
+                if DEPTH_RE.is_match(&probe) {
+                    combined.extend(str_vec(p.get("deepSkills")));
+                }
+            }
             combined.extend(asked_valid);
             known_skill_ids(&ctx.skills, &combined).0
         };
