@@ -565,9 +565,19 @@ pub(super) fn eval_wait(input: &WaitEvalInput<'_>) -> Value {
     } = input.status;
     let aborted = input.aborted;
     match input.kind {
+        // A finish wakes the waiter, but one that has just happened gets a short window for the next: agents
+        // that end together are read in one round of the lead (or manager), not one round each. Everything
+        // ended, a message, a stop, or a finish from before the wait began answers at once.
         "any" => {
-            if any_ended || urgent || aborted {
+            if all_ended || urgent || aborted {
                 json!({ "done": true, "value": Value::Null })
+            } else if any_ended {
+                let since = input.now_ms.saturating_sub(input.last_settle_at);
+                if input.quiet_ms == 0 || input.last_settle_at <= input.began_ms || since >= input.quiet_ms {
+                    json!({ "done": true, "value": Value::Null })
+                } else {
+                    json!({ "done": false, "recheckMs": input.quiet_ms - since })
+                }
             } else {
                 json!({ "done": false })
             }

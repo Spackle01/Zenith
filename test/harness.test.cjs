@@ -823,6 +823,29 @@ app.whenReady().then(async () => {
     } finally { delete process.env.ZENITH_PUBLISH_NUDGE_MS; swarm.reset(); }
   }
 
+  /* ---------- A13. agents that end together are read in one wait ---------- */
+  console.log('\nA13. agents that end together wake the lead once');
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (r.who === 'lead') {
+      if (r.step === 0) return { calls: [c('team_start', { plan: 'Two short notes.', managers: [
+        { preset: 'writing', name: 'Note A', task: 'Write note A.', files: ['a13/a.md'] },
+        { preset: 'writing', name: 'Note B', task: 'Write note B.', files: ['a13/b.md'] },
+      ] })] };
+      return waitLoop(r, 'Both notes are written.');
+    }
+    if (r.name === 'Note A') return { delay: 100, text: 'NOTE-A is written.' };
+    if (r.name === 'Note B') return { delay: 400, text: 'NOTE-B is written.' };
+    return { text: 'unexpected agent ' + r.who + ' ' + r.name };
+  };
+  const ev13 = await turn([{ role: 'user', content: 'write two short notes' }], 'session-a13');
+  const waits13 = mock.log.filter((e) => e.who === 'lead' && (e.reply.calls || []).some((x) => x.name === 'subagent_wait'));
+  const woke13 = mock.log.filter((e) => e.who === 'lead').pop();
+  check('two managers that end 300 ms apart reach the lead in one wait, not one round each',
+    !errorOf(ev13) && waits13.length === 1 && woke13 && /NOTE-A is written/.test(JSON.stringify(woke13.messages.slice(-1))) && /NOTE-B is written/.test(JSON.stringify(woke13.messages.slice(-1))),
+    errorOf(ev13) + ' | waits ' + waits13.length + ' | ' + (woke13 ? JSON.stringify(woke13.messages.slice(-1)).slice(0, 400) : ''));
+  swarm.reset();
+
   /* ---------- B. structure first: composition publishes, builders start, composition assembles ---------- */
   console.log('\nB. structure first, then builders, then assembly');
   swarm.reset(); mock.reset();

@@ -7,6 +7,8 @@ const { createScheduler } = require('./scheduler.cjs');
 const workspaceMap = require('./workspace-map.cjs'), portions = require('./portions.cjs'), rust = require('./rust-bridge.cjs');
 const { oneLine } = require('./textutil.cjs');
 const WAIT_MAX = 1800, AGENT_HISTORY_MAX = 250000, SETTLE_MS = Number(process.env.ZENITH_SETTLE_MS) || 2500;
+// subagent_wait: how long a finish that has just happened waits for the next one (see eval_wait "any")
+const WAIT_QUIET_MS = process.env.ZENITH_WAIT_QUIET_MS !== undefined ? Math.max(0, Number(process.env.ZENITH_WAIT_QUIET_MS) || 0) : 1200;
 const PLAN_CHECK_MS = Number(process.env.ZENITH_PLAN_CHECK_MS) || 12000, HAND_MS = Number(process.env.ZENITH_HAND_MS) || 1500;
 const imageTool = require('./harness/image-tools.cjs').def, talkOn = () => harness.talkOn();
 const label = (name) => '“' + name + '”', looksOnly = (name, args) => orc('looks_only', { name: String(name || ''), args: args || null, harnessLooking: Boolean(harness.isLooking(name, args)) });
@@ -165,16 +167,17 @@ function closeAsks(id, why) {
 function waitLoop(kind, targetIds, ms, who, signal, quietMs = 0, fallback = undefined) {
   return new Promise((done) => {
     const beganMs = Date.now();
-    let t = 0;
-    const end = (v) => { waiters.delete(check); clearTimeout(t); if (signal) signal.removeEventListener('abort', aborted); done(v); };
+    let t = 0, again = 0;
+    const end = (v) => { waiters.delete(check); clearTimeout(t); clearTimeout(again); if (signal) signal.removeEventListener('abort', aborted); done(v); };
     const aborted = () => end(fallback);
     const check = () => {
       const r = orc('wait_eval', { kind, targetIds, who, beganMs, quietMs: Math.max(0, Number(quietMs) || 0), aborted: Boolean(signal && signal.aborted) });
       if (r && r.done) end(r.value);
+      else if (r && r.recheckMs > 0) { clearTimeout(again); again = setTimeout(check, r.recheckMs + 5); }
     }; t = setTimeout(aborted, ms); waiters.add(check); if (signal) signal.addEventListener('abort', aborted, { once: true }); check();
   });
 }
-const waitAny = (targetIds, ms, who, signal) => waitLoop('any', targetIds, ms, who, signal, 0, null), waitFor = (targetIds, ms, who, signal) => waitLoop('for', targetIds, ms, who, signal, 0, false);
+const waitAny = (targetIds, ms, who, signal) => waitLoop('any', targetIds, ms, who, signal, WAIT_QUIET_MS, null), waitFor = (targetIds, ms, who, signal) => waitLoop('for', targetIds, ms, who, signal, 0, false);
 const waitForSettled = (list, ms, quietMs, signal) => waitLoop('settled', list.map((a) => a.id), ms, 'main', signal, quietMs, false);
 function announce() { if (announceT) return; announceT = setTimeout(() => { announceT = 0; if (orc('announce_flush') > 0) changed(); }, 300); if (announceT.unref) announceT.unref(); }
 function cleanupAgentMaps(id, abort = false) {
