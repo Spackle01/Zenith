@@ -46,11 +46,40 @@ function defsFor(role, opts = {}, baseCtx) {
   if (role !== 'main') return [];
   const nd = nativeDefs();
   const webDefs = (webToolsFor(baseCtx).defs || []).filter((d) => RESEARCH_WEB_NAMES.has(d.name));
-  if (opts.plan) return [...skillTools.readDefs, ...(nd.readDefs || []), ...webDefs, shared.TODO];
+  const smartCallDefs = Array.isArray(baseCtx && baseCtx.smartCallDefs) ? baseCtx.smartCallDefs : [];
+  const policy = rust.callSync('harness.policy.studio_tool_policy', {
+    studio: 'skillcreator',
+    role,
+    opts,
+    unlockedTools: (baseCtx && baseCtx.jevUnlocked) || [],
+  });
+  const readNative = (nd.readDefs || []).filter((d) => d.name !== 'github_search' || policy.research);
+  if (opts.plan) {
+    return [
+      ...skillTools.readDefs,
+      ...readNative,
+      ...(policy.research ? webDefs : []),
+      ...smartCallDefs,
+      shared.TODO,
+    ];
+  }
+  const coreNative = Array.isArray(nd.coreDefs) && nd.coreDefs.length
+    ? nd.coreDefs
+    : (nd.defs || []).filter((d) => ['skill_tree', 'skill_read_file', 'skill_write_file', 'skill_patch_file', 'skill_validate'].includes(d.name));
+  const groups = nd.groups || {};
+  const nativeList = opts.scoped === true
+    ? [
+        ...coreNative,
+        ...(policy.research && Array.isArray(groups.github_search) ? groups.github_search : []),
+        ...(policy.githubImport && Array.isArray(groups.github_import) ? groups.github_import : []),
+        ...(policy.manage && Array.isArray(groups.manage) ? groups.manage : []),
+      ]
+    : (nd.defs || []);
   return [
     ...skillTools.defs,
-    ...(nd.defs || []),
-    ...webDefs,
+    ...nativeList,
+    ...(policy.research ? webDefs : []),
+    ...smartCallDefs,
     shared.TODO,
     shared.GOAL_SET,
     shared.PRESENT,
@@ -89,32 +118,11 @@ async function call(agent, name, args, signal, ctx) {
     });
   }
   if (name === 'skill_tree') {
-    const res = backend.tree();
-    let skills = Array.isArray(res && res.skills) ? res.skills : [];
-    if (a.source === 'custom') skills = skills.filter((s) => s.source === 'extension' && !s.plugin);
-    if (a.source === 'builtin') skills = skills.filter((s) => s.source !== 'extension' && !s.plugin);
-    if (a.query) {
-      const q = String(a.query).trim().toLowerCase();
-      skills = skills.filter((s) =>
-        s.id.includes(q)
-        || (s.title || '').toLowerCase().includes(q)
-        || (s.tags || []).some((t) => t.toLowerCase().includes(q))
-      );
-    }
-    return {
-      ok: true,
-      count: skills.length,
-      extDir: res.extDir,
-      folders: Array.isArray(res && res.folders) ? res.folders : [],
-      skills: skills.map((s) => ({
-        id: s.id,
-        title: s.title,
-        category: s.category || 'General',
-        source: s.source === 'extension' ? 'custom' : 'built-in',
-        isFolder: s.isFolder,
-        files: (s.files || []).map((f) => f.path),
-      })),
-    };
+    return rust.callSync('studios.skillcreator.filter_tree', {
+      tree: backend.tree(),
+      source: String(a.source || ''),
+      query: String(a.query || ''),
+    });
   }
   if (name === 'skill_read_file') {
     return backend.readFile(a.id, a.path || 'SKILL.md');

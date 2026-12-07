@@ -6,6 +6,7 @@ const P = require('./harness/prompts.cjs'), userInstructions = require('./instru
 const { createScheduler } = require('./scheduler.cjs');
 const workspaceMap = require('./workspace-map.cjs'), portions = require('./portions.cjs'), rust = require('./rust-bridge.cjs');
 const { oneLine } = require('./textutil.cjs');
+const jevRouter = require('./harness/jev-router.cjs');
 const WAIT_MAX = 1800, AGENT_HISTORY_MAX = 250000, SETTLE_MS = Number(process.env.ZENITH_SETTLE_MS) || 2500;
 const PLAN_CHECK_MS = Number(process.env.ZENITH_PLAN_CHECK_MS) || 12000, HAND_MS = Number(process.env.ZENITH_HAND_MS) || 1500;
 const imageTool = require('./harness/image-tools.cjs').def, talkOn = () => harness.talkOn();
@@ -17,6 +18,12 @@ const handWork = new Map(), pendingHand = new Map(), toolsCache = new Map(), las
 let mainModel = null, mainSink = null, mainOpts = {}, mainSignal = null, mainRequest = '';
 let emitT = 0, announceT = 0, releasing = Promise.resolve(), planSeq = 0, toolsCacheRev = -1;
 const orc = (op, params = {}) => rust.callSync('swarm.orch.' + op, params), infoOf = (caller) => orc('info', { caller }), roleOf = (caller) => infoOf(caller).role || null;
+const setAgentRoute = (id, routeNote = '', unlocked = []) => orc('set_agent_route', { id: String(id || ''), routeNote: String(routeNote || ''), unlocked: Array.isArray(unlocked) ? unlocked : [] });
+harness.setAgentUnlock((agent, tools) => {
+  const r = orc('unlock_agent_tools', { id: String(agent || 'main'), tools: Array.isArray(tools) ? tools : [] });
+  if (r && r.changed) toolsCache.clear();
+});
+harness.setAgentTools((agent) => toolsOf(agent).map((d) => d.name));
 const viaCli = (caller) => {
   const m = caller === 'main' ? mainModel : agentModels.get(caller) || infoOf(caller).model;
   return Boolean(m && m.group === 'subs');
@@ -92,8 +99,9 @@ function toolsEntry(caller) {
     // Managers and workers get browser_open until a tab is open (then all browser tools, as for the lead);
     // design tools stay, since presets build pages without the user naming a design system. The page checks
     // and skill_save follow the conversation, as for the lead, or the agent's own work (harness unlockFrom).
+    const jevUnlocked = Array.isArray(f.jevUnlocked) ? f.jevUnlocked : [];
     const base = caller === 'main' ? mainOpts : { delegate: f.delegate, architect: f.architect, early: f.early, coach: f.coach, portion: f.portion, commands: f.commands, scoped: true, design: true, web: mainOpts.web, skills: mainOpts.skills, skillWriter: f.skillWriter };
-    const defs = harness.defsFor(inf.role, { ...base, decision: f.decision, grant });
+    const defs = harness.defsFor(inf.role, { ...base, decision: f.decision, grant, jevUnlocked });
     hit = { defs, names: new Set(defs.map((d) => d.name)) }; toolsCache.set(key, hit);
   }
   return hit;
@@ -285,6 +293,26 @@ function ctxBrief(id) {
   };
 }
 async function start(id) {
+  const infPre = infoOf(id);
+  const snapPre = orc('snapshot', { ctx: ctxBase() }).find((x) => x.id === id) || {};
+  if (infPre && infPre.toolFlags && !infPre.toolFlags.portion && jevRouter.ACTIVE_STUDIOS.has(harness.studio())) {
+    try {
+      const subRoute = await jevRouter.routeSubagent({
+        studio: harness.studio(),
+        role: infPre.role || 'worker',
+        task: snapPre.task || '',
+        mainRequest,
+        root: harness.root() || '',
+        brain: harness.brainOn(),
+        hasDecision: Boolean(decision.available()),
+        alreadyLoaded: Array.isArray(snapPre.skills) ? snapPre.skills : [],
+      });
+      if (subRoute && (subRoute.routeNote || (Array.isArray(subRoute.unlockedTools) && subRoute.unlockedTools.length))) {
+        setAgentRoute(id, subRoute.routeNote || '', subRoute.unlockedTools || []);
+        toolsCache.clear();
+      }
+    } catch {}
+  }
   const prep = orc('start_prep', { id, ctx: { ...ctxBrief(id), roster: await catalog.roster() } });
   if (prep.skip) return; if (prep.failNoModel) return finish(id, 'failed', 'No model is available.'); if (harness.brainOn()) tasks.begin(id); agentModels.set(id, prep.model);
   const existingFork = agentMsgs.get(id);
@@ -515,7 +543,7 @@ function restoreAgents(list, saved) {
   return n;
 }
 module.exports = {
-  call, parallel: looksOnly, toolsOf, planCheck, exportAgents, restoreAgents, noteUsage,
+  call, parallel: looksOnly, toolsOf, planCheck, exportAgents, restoreAgents, noteUsage, setAgentRoute,
   loadOf: (m) => orc('load_of', { provider: m.provider, id: m.id }),
   stateNote: () => orc('state_note', { talkOn: Boolean(talkOn()) }),
   teamSnapshot: () => orc('team_snapshot', { ctx: { ...ctxBase(), runningJobs: harness.jobs() } }),

@@ -1205,6 +1205,30 @@ impl SwarmEngine {
                 }
             }
         }
+        let track_sigs = (self.agents.contains_key(caller)
+            || (caller == "main" && !self.main_opts.plan))
+            && !matches!(name, "job_output" | "team_wait" | "subagent_wait");
+        if track_sigs {
+            let sig = format!("{name} {}", args_sig(args, 500));
+            let prev = if let Some(a) = self.agents.get(caller) {
+                a.sigs.iter().find(|(s, _)| s == &sig).map_or(0, |(_, c)| *c)
+            } else {
+                self.lead
+                    .sigs
+                    .iter()
+                    .find(|(s, _)| s == &sig)
+                    .map_or(0, |(_, c)| *c)
+            };
+            if prev >= 5 {
+                return json!({
+                    "deny": format!(
+                        "Circuit breaker: blocked identical repeat #{} of `{name}` with the same arguments. Change your approach, inspect the underlying state, or call `smart_call` for another skill/tool.",
+                        prev + 1
+                    ),
+                    "nudgeLog": nudge_log,
+                });
+            }
+        }
         if let Some(a) = self.agents.get_mut(caller) {
             a.calls += 1;
             if a.calls > HARD_CALLS {
@@ -1713,6 +1737,8 @@ impl SwarmEngine {
                 m.insert("requests".to_string(), json!(a.usage.requests));
                 m.insert("checks".to_string(), json!(a.checks));
                 m.insert("calls".to_string(), json!(a.calls));
+                m.insert("jevUnlocked".to_string(), json!(a.jev_unlocked));
+                m.insert("jevRouteNote".to_string(), json!(a.jev_route_note));
                 Value::Object(m)
             })
             .collect();
@@ -1895,6 +1921,21 @@ impl SwarmEngine {
                 checks: r.get("checks").and_then(Value::as_u64).unwrap_or(0),
                 calls: u32::try_from(r.get("calls").and_then(Value::as_u64).unwrap_or(0))
                     .unwrap_or(0),
+                jev_unlocked: r
+                    .get("jevUnlocked")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                jev_route_note: r
+                    .get("jevRouteNote")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
                 ..AgentRecord::default()
             };
             self.agents.insert(id.clone(), a);

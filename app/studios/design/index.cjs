@@ -6,6 +6,7 @@
  * headless Electron preview+layout verification, UI kit decomposition, and exporters.
  */
 const shared = require('../shared.cjs');
+const rust = require('../../rust-bridge.cjs');
 const prompt = require('./prompt.cjs');
 const tools = require('./tools.cjs');
 const runtime = require('./runtime.cjs');
@@ -15,27 +16,46 @@ const workspace = require('./workspace.cjs');
 const previewEngine = require('./preview-engine.cjs');
 const exporters = require('./exporters.cjs');
 
-function defsFor(role, opts = {}, baseCtx) {
+function defsFor(role, opts = {}, baseCtx = {}) {
   if (role !== 'main') return [];
   const { files, shell, images, web } = baseCtx;
+  const smartCallDefs = Array.isArray(baseCtx.smartCallDefs) ? baseCtx.smartCallDefs : [];
+  const policy = rust.callSync('harness.policy.studio_tool_policy', {
+    studio: 'design',
+    role,
+    opts,
+    unlockedTools: baseCtx.jevUnlocked || [],
+  });
   if (opts.plan) {
     return [
       ...files.defs.filter((d) => shared.READ_ONLY.has(d.name)),
       ...images.defs,
-      ...tools.defs.filter((d) => d.name === 'inspect_workspace' || d.name === 'skill' || d.name === 'tweaks'),
-      ...shared.designTools.lookDefs,
+      ...(tools.planDefs && tools.planDefs.length ? tools.planDefs : tools.defs.filter((d) => d.name === 'inspect_workspace' || d.name === 'skill' || d.name === 'tweaks')),
+      ...(policy.designLib ? shared.designTools.lookDefs : []),
+      ...smartCallDefs,
       shared.TODO,
       ...(!opts.report ? [shared.ASK_USER] : []),
     ];
   }
+  const grp = tools.groups || {};
+  const toolDefs = opts.scoped === true
+    ? [
+        ...(tools.coreDefs || []),
+        ...(policy.scaffold && Array.isArray(grp.scaffold) ? grp.scaffold : []),
+        ...(policy.tweaks && Array.isArray(grp.tweaks) ? grp.tweaks : []),
+        ...(policy.uiKit && Array.isArray(grp.ui_kit) ? grp.ui_kit : []),
+        ...(policy.export && Array.isArray(grp.export) ? grp.export : []),
+      ]
+    : tools.defs;
   return [
     ...files.defs,
-    ...shell.defs,
+    ...(policy.shell ? shell.defs : []),
     ...images.defs,
-    ...web.defs,
-    ...tools.defs,
-    ...shared.designTools.defs,
+    ...(policy.web ? web.defs : []),
+    ...toolDefs,
+    ...(policy.designLib ? shared.designTools.defs : []),
     ...shared.plugins.defs(),
+    ...smartCallDefs,
     shared.TODO,
     shared.PRESENT,
     shared.GOAL_SET,

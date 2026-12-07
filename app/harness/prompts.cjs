@@ -15,7 +15,7 @@ const talkOpen = (list) => rust.callSync('harness.prompts.talk_open', { list: Ar
 const todoOpen = (left) => rust.callSync('harness.prompts.todo_open', { left: Array.isArray(left) ? left : [] });
 module.exports = {
   HOOK_PROMPT: b.hookPrompt, HOOK_AGENT: b.hookAgent, REPORT_RUN: b.reportRun, SEE: b.see, BASE: b.base, WORK: b.work, PLAN: b.plan, GOAL: b.goal,
-  PLUGINS: b.plugins, DECISION: b.decision, DECISION_GRANT: b.decisionGrant, TEAM: b.team, SOLO: b.solo, PARALLEL: b.parallel,
+  PLUGINS: b.plugins, DECISION: b.decision, DECISION_GRANT: b.decisionGrant, SMART_CALL: b.smartCall, TEAM: b.team, SOLO: b.solo, PARALLEL: b.parallel,
   REPORT: b.report, RULES: b.rules, RULES_TALK: b.rulesTalk, PORTION: b.portion, PLAN_JUDGE: b.planJudge, COMPACT: b.compact,
   CHECKPOINT_PREFIX: b.checkpointPrefix, BRAIN_CHECKPOINT: b.brainCheckpoint,
   teamBack, teamLost, hookStop, standing, standingChanged, resumed, rulesFor, talkWords, goalRound, brainTodo, brainOpen, talkOpen, todoOpen,

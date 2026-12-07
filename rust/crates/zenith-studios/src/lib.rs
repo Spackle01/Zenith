@@ -2,6 +2,10 @@
 
 pub mod brand_engine;
 pub mod bridge;
+pub mod codesign;
+pub mod codesign_design_md;
+pub mod codesign_editmode;
+pub mod codesign_workspace;
 pub mod components;
 pub mod content;
 pub mod design_docs;

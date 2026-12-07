@@ -85,6 +85,11 @@ impl SwarmEngine {
                 } else {
                     a.and_then(|x| x.model.clone())
                 };
+                let dec_avail = p
+                    .get("toolCache")
+                    .and_then(|c| c.get("decisionAvailable"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
                 let tool_flags = if caller == "main" {
                     json!({
                         "delegate": self.main_opts.delegate,
@@ -99,6 +104,7 @@ impl SwarmEngine {
                         "portion": false,
                         "commands": false,
                         "skillWriter": false,
+                        "jevUnlocked": self.lead.jev_unlocked,
                     })
                 } else if let Some(x) = a {
                     // skill_save goes to the agents that make skills: the coach, the scouts it starts, and anyone
@@ -111,7 +117,7 @@ impl SwarmEngine {
                         "architect": x.architect,
                         "early": x.early && !x.architect,
                         "coach": x.coach,
-                        "decision": x.decision,
+                        "decision": x.decision && dec_avail,
                         "plan": false,
                         "solo": false,
                         "goal": false,
@@ -119,6 +125,7 @@ impl SwarmEngine {
                         "portion": x.portion,
                         "commands": x.commands,
                         "skillWriter": skill_writer,
+                        "jevUnlocked": x.jev_unlocked,
                     })
                 } else {
                     Value::Null
@@ -1209,6 +1216,67 @@ impl SwarmEngine {
                     began_ms,
                     quiet_ms,
                 }))
+            }
+            "swarm.orch.set_agent_route" => {
+                let id = opt_str(p, "id");
+                let route_note = opt_str(p, "routeNote");
+                let unlocked = str_slice_vec(p, "unlocked");
+                if id == "main" {
+                    for u in unlocked {
+                        if !u.is_empty() {
+                            self.lead.jev_unlocked.insert(u);
+                        }
+                    }
+                    Ok(json!({ "ok": true }))
+                } else if let Some(a) = self.agents.get_mut(id) {
+                    if !route_note.is_empty() {
+                        a.jev_route_note = route_note.to_string();
+                    }
+                    for u in unlocked {
+                        if !u.is_empty() {
+                            a.jev_unlocked.insert(u);
+                        }
+                    }
+                    Ok(json!({ "ok": true }))
+                } else {
+                    Ok(json!({ "ok": false }))
+                }
+            }
+            "swarm.orch.unlock_agent_tools" => {
+                let raw_id = opt_str(p, "id");
+                let id = if raw_id.is_empty() {
+                    opt_str(p, "caller")
+                } else {
+                    raw_id
+                };
+                let mut items = str_slice_vec(p, "unlocked");
+                items.extend(str_slice_vec(p, "tools"));
+                items.extend(str_slice_vec(p, "groups"));
+                if id == "main" {
+                    let mut changed = false;
+                    for item in items {
+                        if !item.is_empty() && self.lead.jev_unlocked.insert(item) {
+                            changed = true;
+                        }
+                    }
+                    Ok(json!({
+                        "changed": changed,
+                        "unlocked": self.lead.jev_unlocked,
+                    }))
+                } else if let Some(a) = self.agents.get_mut(id) {
+                    let mut changed = false;
+                    for item in items {
+                        if !item.is_empty() && a.jev_unlocked.insert(item) {
+                            changed = true;
+                        }
+                    }
+                    Ok(json!({
+                        "changed": changed,
+                        "unlocked": a.jev_unlocked,
+                    }))
+                } else {
+                    Ok(json!({ "changed": false, "unlocked": [] }))
+                }
             }
             _ => Err(format!("Unknown swarm.orch op: {op}")),
         }

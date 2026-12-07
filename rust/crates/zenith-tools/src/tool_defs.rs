@@ -2351,6 +2351,50 @@ fn group_image() -> &'static Value {
     CELL.get_or_init(|| parse(RAW_IMAGE))
 }
 
+const RAW_SMART_CALL: &str = r#"[
+  {
+    "name": "smart_call",
+    "description": "Ask Jev (with live listing visibility over available skills, tools, presets, and studio resources) to retrieve matching skills, unlock tool groups, or list capabilities immediately on demand.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "intent": {
+          "type": "string",
+          "description": "What capability, skill, tool, or studio context you need next."
+        },
+        "action": {
+          "type": "string",
+          "enum": ["route", "list", "unlock"],
+          "description": "route (default) asks Jev to pick skills & unlock tools; list returns active/unlockable capabilities; unlock enables specific tool or group names."
+        },
+        "include": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["skills", "tools", "presets", "resources", "harness"]
+          },
+          "description": "Optional inventory sections to list or inspect."
+        },
+        "unlock_tools": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Explicit tool names or group names to unlock on demand."
+        },
+        "load_skills": {
+          "type": "boolean",
+          "description": "Inline top selected skill bodies in the response (default true)."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  }
+]"#;
+fn group_smart_call() -> &'static Value {
+    static CELL: OnceLock<Value> = OnceLock::new();
+    CELL.get_or_init(|| parse(RAW_SMART_CALL))
+}
+
 /// Return the declared tool definition list for a named tool group.
 #[must_use]
 pub fn defs_for(group: &str) -> Option<Value> {
@@ -2373,6 +2417,7 @@ pub fn defs_for(group: &str) -> Option<Value> {
         "design_read" => Some(group_design_read().clone()),
         "design_look" => Some(group_design_look().clone()),
         "image" => Some(group_image().clone()),
+        "smart_call" => Some(group_smart_call().clone()),
         _ => None,
     }
 }

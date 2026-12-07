@@ -1,4 +1,4 @@
-//! Zenith Design Studio (Open CoDesign Engine) — WASM UI shell templates & HTML helpers.
+//! Zenith Design Studio (Open `CoDesign` Engine) — WASM UI shell templates & HTML helpers.
 
 use serde_json::{Value, json};
 use std::collections::HashSet;

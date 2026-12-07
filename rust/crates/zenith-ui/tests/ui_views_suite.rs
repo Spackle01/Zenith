@@ -313,13 +313,19 @@ fn managers_note_brain_panel_and_design_studio_views_dispatch() {
     let ds_shell = dispatch("ui.ds.shell", &json!({})).expect("ds shell");
     assert!(ds_shell["compBoard"].as_str().is_some_and(|s| !s.is_empty()));
 
-    let ds_def = dispatch(
-        "ui.ds.default_target",
-        &json!({ "htmlFiles": [{ "path": "kit.html" }], "pdfFiles": [], "designFiles": [], "activeTarget": null }),
+    let ds_prompt = dispatch(
+        "ui.ds.create_prompt",
+        &json!({ "name": "Nebula UI", "instr": "Clean glassmorphic kit", "files": ["tokens.css"] }),
     )
-    .expect("ds default_target");
-    assert_eq!(ds_def["action"], "open");
-    assert_eq!(ds_def["path"], "kit.html");
+    .expect("ds create_prompt");
+    assert!(ds_prompt["prompt"].as_str().is_some_and(|s| s.contains("Nebula UI")));
+
+    let ds_list = dispatch(
+        "ui.ds.mysystems_html",
+        &json!({ "designs": [{ "id": "nebula", "name": "Nebula UI", "scheme": "dark" }], "editing": null }),
+    )
+    .expect("ds mysystems_html");
+    assert!(ds_list["html"].as_str().is_some_and(|s| s.contains("Nebula UI")));
 
     let segs = dispatch("ui.panel.settings_seg_defaults", &json!({})).expect("seg defaults");
     assert!(segs.is_object());

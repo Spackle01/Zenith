@@ -5,7 +5,7 @@ const brain = require('./brain.cjs'), brainStart = require('./brain-start.cjs'),
 const changes = require('./changes.cjs'), decision = require('./decision.cjs'), plugins = require('./plugins.cjs'), hooks = require('./hooks.cjs');
 const { oneLine } = require('./textutil.cjs');
 const teamSave = require('./team-save.cjs'), P = require('./harness/prompts.cjs'), attachments = require('./attachments.cjs'), vision = require('./vision.cjs');
-const workspaceMap = require('./workspace-map.cjs'), projects = require('./projects.cjs'), studios = require('./studios/registry.cjs'), rust = require('./rust-bridge.cjs'), library = require('./harness/library.cjs');
+const workspaceMap = require('./workspace-map.cjs'), projects = require('./projects.cjs'), studios = require('./studios/registry.cjs'), rust = require('./rust-bridge.cjs'), library = require('./harness/library.cjs'), jevRouter = require('./harness/jev-router.cjs');
 const STOP_HOOK_ROUNDS = 2, AUTO_CONTINUE = 12, TEAM_WAIT_MS = 1800 * 1000, EFFORTS_TTL_MS = 60000, MEMORY_SESSIONS = 12, HISTORY_MAX_CHARS = 400000;
 const cleanMessages = (list) => rust.callSync('codex.chat.clean_messages', { messages: Array.isArray(list) ? list : [] });
 const cleanModel = (m) => rust.callSync('codex.chat.clean_model', { model: m || null }), hash = (s) => crypto.createHash('sha1').update(String(s)).digest('hex');
@@ -148,6 +148,7 @@ function send(contents, req) {
     if (job.usesSwarm && job.session && !job.solo) rememberTeam(job.session);
     finished = true; jobs.delete(id);
     if (job.callerId) engine.unregisterCaller(job.callerId);
+    if (job.hctx && typeof job.hctx.close === 'function') job.hctx.close();
     if (job.usesSwarm) { swarm.end(); if (mainJob === job) mainJob = null; }
     denyAll(id); cancelQuestions(id);
   }; job.end = () => close('done'); job.fail = (msg) => close('error', msg); jobs.set(id, job); approvalTarget = contents; questionTarget = req && req.automation ? null : contents;
@@ -209,8 +210,35 @@ function send(contents, req) {
     if (job.cancelled) return job.end();
     const files = attachments.resolve(root, messages[messages.length - 1].attachments), attachedText = attachments.inlineText(files);
     const withFiles = attachments.note(files) + (attachedText ? '\n\n' + attachedText : '');
+    let routed = null;
+    if (jevRouter.ACTIVE_STUDIOS.has(studioMod.id)) {
+      try {
+        routed = await jevRouter.routeTurn({
+          studio: studioMod.id,
+          role: 'main',
+          request: latest + (withFiles ? '\n' + withFiles.slice(0, 600) : ''),
+          root: workRoot,
+          solo,
+          plan: opts.plan,
+          brain: brainOn,
+          hasDecision: decision.available(),
+          scopeHints: opts,
+          activeTools: [],
+        });
+      } catch { routed = null; }
+    }
+    if (job.cancelled) return job.end();
+    if (routed && Array.isArray(routed.unlockedTools) && routed.unlockedTools.length) {
+      opts.jevUnlocked = routed.unlockedTools;
+      opts.jevRouted = true;
+      if (usesSwarm) harness.unlock(routed.unlockedTools);
+      else if (hctx && typeof hctx.unlock === 'function') hctx.unlock(routed.unlockedTools);
+    }
     if (usesSwarm) {
       swarm.begin(model, (text) => job.emit('step', text), opts, job.abort.signal, goal ? goal.objective : latest + withFiles);
+      if (routed && Array.isArray(routed.unlockedTools) && routed.unlockedTools.length) {
+        swarm.setAgentRoute('main', '', routed.unlockedTools);
+      }
       mainJob = job;
     }
     const sys = systemPrompt(opts, team, studioMod, hctx);
@@ -247,7 +275,7 @@ function send(contents, req) {
       meanwhile: gap && !solo && !opts.plan ? swarm.reportsMessage(swarm.childrenOf('main')) : '',
       goalRoundNote: goal ? P.goalRound(goal.objective, 1, goal.max) : '',
     });
-    const note = typeof studioMod.requestNote === 'function' ? studioMod.requestNote(opts) : '';
+    const note = (routed && routed.routeNote) || (typeof studioMod.requestNote === 'function' ? studioMod.requestNote(opts) : '');
     const userContent = await messageWithPictures(job, model, files, note ? input + '\n\n' + note : input, latest);
     if (job.cancelled) return job.end();
     const attachedImages = model.group === 'subs' && model.provider === 'codex' ? files.filter((f) => f.image && /\.(png|jpe?g|webp)$/i.test(f.abs)).map((f) => f.abs) : null;

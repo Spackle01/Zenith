@@ -38,10 +38,12 @@ pub const GOAL: &str = "Work in rounds until achieved; call goal_update(\"comple
 
 pub const PLUGINS: &str = "\"/plugin <id> <req>\": plugin_list/read/write/reload (keep package.json valid). Hosted MCP: web_search/web_fetch docs then connect_mcp (url/headers or GitHub/npm + args). Local MCP: read README, install deps via shell, connect_mcp (command, args, env, cwd). List with mcp_<id>_tools.";
 
-pub const DECISION: &str = "decision_ask uses fast TypeSafe Jev (noul, choice, score). Use only for repeated bounded judgments (sorting/routing/gating); keep rules in code, one judgment per question, Noul >0.7 yes, <0.3 no. Never use for Zenith/self questions, demos, or one-offs. See typesafe-ai.";
+pub const DECISION: &str = "decision_ask uses fast TypeSafe Jev (noul, choice, score) for repeated bounded judgements inside your task; keep rules in code, one judgement per question, Noul >0.7 yes, <0.3 no (smart_call handles skills/tools). See typesafe-ai.";
 
 pub const DECISION_GRANT: &str =
     "Use decision_grant to give or remove decision_ask for a managed agent.";
+
+pub const SMART_CALL: &str = "Relevant skills and tools are pre-routed per request. Call smart_call { intent } to fetch extra skills, unlock tool groups, or list studio capabilities mid-turn; get_skill remains available as direct fallback.";
 
 pub const PARALLEL: &str = "List pieces and dependencies first, then start all ready workers in one step (subagent_fork when deep prior context helps); use needs for dependencies. Spawns return immediately: never spawn one, wait for it, then spawn the next. Work your share while workers run, unlock downstream work on each report, and start independent side pieces beside it for slow parts.";
 
@@ -265,6 +267,7 @@ pub struct PromptsBundle {
     pub plugins: &'static str,
     pub decision: &'static str,
     pub decision_grant: &'static str,
+    pub smart_call: &'static str,
     pub parallel: &'static str,
     pub report: &'static str,
     pub checkpoint_prefix: &'static str,
@@ -292,6 +295,7 @@ pub fn bundle() -> PromptsBundle {
         plugins: PLUGINS,
         decision: DECISION,
         decision_grant: DECISION_GRANT,
+        smart_call: SMART_CALL,
         parallel: PARALLEL,
         report: REPORT,
         checkpoint_prefix: CHECKPOINT_PREFIX,

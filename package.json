@@ -1,7 +1,7 @@
 {
   "name": "zenith",
   "productName": "Zenith",
-  "version": "0.0.45-a",
+  "version": "0.0.46-a",
   "private": true,
   "description": "Zenith V2: an agent swarm desktop app. Zen is its main agent.",
   "author": "Spackle",

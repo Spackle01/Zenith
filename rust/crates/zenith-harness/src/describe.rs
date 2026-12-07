@@ -2,6 +2,7 @@
 
 use crate::prompts::squash_ws;
 use serde_json::Value;
+use zenith_studios::codesign::{describe as describe_codesign, is_looking as is_looking_codesign};
 use zenith_studios::preview::{describe_design_tool, is_looking_design_tool};
 
 fn rel(v: &Value) -> String {
@@ -37,8 +38,11 @@ fn s_arg<'a>(args: &'a Value, key: &str) -> &'a str {
 
 /// Whether `name` + `args` is a read-only inspection operation.
 pub fn is_looking(studio: &str, name: &str, args: &Value) -> bool {
+    if name == "smart_call" {
+        return true;
+    }
     if studio == "design" {
-        return is_looking_design_tool(name, args);
+        return is_looking_codesign(name, args) || is_looking_design_tool(name, args);
     }
     if studio == "trader" {
         return zenith_studios::trader::is_looking(name, args);
@@ -56,6 +60,9 @@ pub fn is_looking(studio: &str, name: &str, args: &Value) -> bool {
 #[allow(clippy::too_many_lines)]
 pub fn describe(studio: &str, name: &str, args: &Value) -> Option<String> {
     if studio == "design" {
+        if let Some(d) = describe_codesign(name, args) {
+            return Some(d);
+        }
         if let Some(d) = describe_design_tool(name, args) {
             return Some(d);
         }
@@ -472,6 +479,33 @@ pub fn base_describe(name: &str, args: &Value) -> Option<String> {
         "plugin_write" => Some(format!("Updated plugin {}", cut(s_arg(args, "id"), 30))),
         "plugin_reload" => Some(format!("Reloaded plugin {}", cut(s_arg(args, "id"), 30))),
         "connect_mcp" => Some("Connected MCP server".to_string()),
+        "smart_call" => {
+            let action = s_arg(args, "action");
+            let intent = s_arg(args, "intent");
+            if action == "list" {
+                Some("Listed capabilities".to_string())
+            } else if action == "unlock" {
+                let list = args
+                    .get("unlock_tools")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                Some(if list.is_empty() {
+                    "Unlocked capabilities".to_string()
+                } else {
+                    format!("Unlocked {}", cut(&list, 40))
+                })
+            } else if !intent.is_empty() {
+                Some(format!("Routed capabilities · {}", cut(intent, 42)))
+            } else {
+                Some("Routed capabilities via Jev".to_string())
+            }
+        }
         _ => Some(name.to_string()),
     }
 }

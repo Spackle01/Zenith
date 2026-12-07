@@ -3,5 +3,7 @@
 
 pub mod defs;
 pub mod describe;
+pub mod jev_router;
+pub mod policy;
 pub mod prompts;
 pub mod runtime;

@@ -237,7 +237,7 @@ pub struct OrbFrameIn {
     pub hover_x: Option<f64>,
     #[serde(rename = "hoverY", default)]
     pub hover_y: Option<f64>,
-    /// Latest music levels from the YouTube Music panel: loudness, bass, mids, highs, beat (0..1); absent when nothing plays.
+    /// Latest music levels from the `YouTube` Music panel: loudness, bass, mids, highs, beat (0..1); absent when nothing plays.
     /// Read leniently: anything that is not an array of numbers counts as silence, never as a bad frame.
     #[serde(default)]
     pub audio: Option<serde_json::Value>,

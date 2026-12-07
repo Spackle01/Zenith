@@ -13,7 +13,7 @@ pub mod tools;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -488,6 +488,7 @@ pub struct LeadFlags {
     pub goals_told: HashSet<String>,
     pub kinds_told: HashSet<String>,
     pub plan_told: HashSet<String>,
+    pub jev_unlocked: BTreeSet<String>,
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -618,6 +619,8 @@ pub struct AgentRecord {
     pub portion_n: usize,
     pub items: Vec<String>,
     pub portion_job: Option<PortionJobState>,
+    pub jev_unlocked: BTreeSet<String>,
+    pub jev_route_note: String,
 }
 
 impl Default for AgentRecord {
@@ -701,6 +704,8 @@ impl Default for AgentRecord {
             portion_n: 0,
             items: Vec::new(),
             portion_job: None,
+            jev_unlocked: BTreeSet::new(),
+            jev_route_note: String::new(),
         }
     }
 }

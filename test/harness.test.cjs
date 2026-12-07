@@ -286,7 +286,7 @@ app.whenReady().then(async () => {
   check('/skill-creator is a chat command: highlighted, in the slash menu, handled, with a short prompt that names the skill and the tool',
     /CHAT_CMD = [^\n]*skill-creator/.test(app_js) && /key: 'skill-creator',[\s\S]{0,60}name: '\/skill-creator'/.test(app_js) && /const cmd = [^\n]*\|skill-creator\|/.test(app_js) && /name === 'skill-creator'[\s\S]{0,80}skillCreatorPrompt\(arg\)/.test(app_js) &&
     /function skillCreatorPrompt[\s\S]*get_skill with id "skill-creator"[\s\S]*Call skill_save[\s\S]*not a build job/.test(app_js), 'renderer');
-  check('the lead and the one-agent mode are told what the command is, and every chat prompt names the tools', /\/skill-creator is the same kind of job/.test(sysOf('lead')) && /get_skill \{ id: \\?"skill-creator\\?" \}, then skill_save/.test(sysOf('lead')) && /get_skill \{ id \} reads one/.test(sysOf('lead')) && /\/skill-creator -> get_skill \{ id: "skill-creator" \} \+ skill_save/.test(require('../app/harness/prompts.cjs').SOLO), sysOf('lead').slice(-300));
+  check('the lead and the one-agent mode are told what the command is, and every chat prompt names the tools', /\/skill-creator is the same kind of job/.test(sysOf('lead')) && /get_skill \{ id: \\?"skill-creator\\?" \}, then skill_save/.test(sysOf('lead')) && /smart_call/.test(sysOf('lead')) && /get_skill/.test(sysOf('lead')) && /\/skill-creator -> get_skill \{ id: "skill-creator" \} \+ skill_save/.test(require('../app/harness/prompts.cjs').SOLO), sysOf('lead').slice(-300));
   }
 
   /* ---------- A5. the Efficiency and Quality Manager: sees what each agent works by, hands skills over while they work ---------- */
@@ -1337,7 +1337,7 @@ app.whenReady().then(async () => {
     !names('manager').includes('plugin_list') && !names('main', { plan: true }).includes('plugin_list') &&
     ['team_message', 'team_wait', 'board_post', 'board_read', 'write', 'shell', 'page_check', 'page_audit', 'web_search'].every((n) => names('manager').includes(n)) && !names('manager').includes('subagent_spawn') && !names('manager').includes('blueprint_write') && !names('manager').includes('team_start') &&
     names('manager', { delegate: true }).includes('subagent_spawn') && names('manager', { architect: true }).includes('blueprint_write') && !names('worker', { delegate: true, architect: true }).some((n) => n === 'subagent_spawn' || n === 'blueprint_write') &&
-    names('main', { plan: true }).join(',') === 'read,list,glob,grep,view_image,design_list,design_get,get_skill,manager_list,manager_get,todo_write,ask_user', names('main', { plan: true }).join(','));
+    names('main', { plan: true }).join(',') === 'read,list,glob,grep,view_image,design_list,design_get,get_skill,manager_list,manager_get,smart_call,todo_write,ask_user', names('main', { plan: true }).join(','));
 
   const searchFolder = path.join(ws, 'search-fixture');
   for (const dir of ['.git', 'dist', 'node_modules', 'src']) {
@@ -1607,7 +1607,7 @@ app.whenReady().then(async () => {
     !errorOf(evN) && file('solo.txt') === 'made by one agent\n' && /Made solo\.txt/.test(saidN) && swarm.list().length === 0,
     errorOf(evN) || file('solo.txt') + ' | ' + saidN.slice(0, 300) + ' | agents ' + swarm.list().length);
   check('the solo system prompt advertises skills and verification before completion',
-    reqN && /- test-and-verify:/.test(reqN.sys) && /- house-style \[extension\]:/.test(reqN.sys) && /real entry point/.test(reqN.sys) && /change the approach, not retry it/.test(reqN.sys) &&
+    reqN && /smart_call/.test(reqN.sys) && /get_skill/.test(reqN.sys) && /real entry point/.test(reqN.sys) && /change the approach, not retry it/.test(reqN.sys) &&
     toolTexts('lead').some((t) => /representative|request, blueprint and done-when/.test(t)), reqN && reqN.sys.slice(0, 1300));
   check('a solo turn with an open checklist gets one follow-up on the same model and a repeat-call advisory',
     evN.filter((e) => e.type === 'step' && e.text === 'Reviewing open checklist items').length === 1 &&

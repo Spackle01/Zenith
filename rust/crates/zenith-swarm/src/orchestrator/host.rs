@@ -332,6 +332,7 @@ const LOOKING_TOOLS: &[&str] = &[
     "manager_list",
     "manager_get",
     "subagent_status",
+    "smart_call",
 ];
 
 const SIMPLE_TOOLS: &[&str] = &[

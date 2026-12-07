@@ -10,7 +10,7 @@ use zenith_codex::{
     catalog as codex_catalog, chat as codex_chat, clis as codex_clis, engine as codex_engine,
     history::{
         checkpoint_cut, compact_history, history_size_chars, history_text, normalize_history,
-        prepare_checkpoint, prepare_history, transcript_text,
+        prepare_checkpoint, prepare_history, shrink_for_overflow, transcript_text,
     },
     patch::{Hunk, apply_hunks, normalize_unicode_punctuation, parse_patch, patch_targets},
     retry::{compute_retry_wait_ms, parse_retry_after_ms},
@@ -31,7 +31,8 @@ use zenith_core::{
 use zenith_harness::{
     defs::{DeclaredRoleInput, declared_for_role, design_studio_defs, shared_core_defs},
     describe::{describe as describe_tool, is_looking as is_looking_tool},
-    prompts as harness_prompts, runtime as harness_runtime,
+    jev_router as harness_jev, policy as harness_policy, prompts as harness_prompts,
+    runtime as harness_runtime,
 };
 use zenith_knowledge::{
     automations::{Cadence, next_run_ms, parse_schedule},
@@ -55,6 +56,8 @@ use zenith_studios::{
         rgb_to_hex, rgb_to_hsl, scrape_css_and_html,
     },
     bridge::inject_preview_bridge,
+    codesign as studio_codesign, codesign_design_md as studio_codesign_dm,
+    codesign_editmode as studio_codesign_em, codesign_workspace as studio_codesign_ws,
     components::{
         self as studio_components, DesignComponent, find_workspace_token_files,
         inject_workspace_tokens, list_components, read_workspace_tokens_css, save_component,
@@ -152,6 +155,7 @@ pub struct BackendState {
     cli_probes: codex_clis::probe::Probes,
     browser_sessions: Mutex<BTreeMap<u64, tools_browser::BrowserSession>>,
     vision_state: Mutex<core_vision::VisionState>,
+    session_guards: Mutex<BTreeMap<String, harness_policy::SessionGuard>>,
 }
 
 impl BackendState {
@@ -194,6 +198,7 @@ impl BackendState {
             _ if op.starts_with("vcs.") => dispatch_vcs(op, &p),
             _ if op.starts_with("studios.") => dispatch_studios(op, &p),
             _ if op.starts_with("swarm.") => self.dispatch_swarm(op, &p),
+            _ if op.starts_with("harness.policy.guard_") => self.dispatch_harness_guard(op, &p),
             _ if op.starts_with("harness.") => dispatch_harness(op, &p),
             _ if op.starts_with("plugins.acquire.") => dispatch_plugin_acquisition(op, p).await,
             _ if op.starts_with("plugins.") => dispatch_plugins(op, &p),
@@ -260,6 +265,46 @@ impl BackendState {
                 Ok(st.plan_describers_state(&models, &limited))
             }
             _ => bail!("Unknown core.vision.state RPC operation: {op}"),
+        }
+    }
+
+    fn dispatch_harness_guard(&self, op: &str, p: &Value) -> Result<Value> {
+        let mut guards = self
+            .session_guards
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Session guards mutex poisoned"))?;
+        let session = opt_str(p, "session").unwrap_or("default");
+        match op {
+            "harness.policy.guard_pre" => {
+                let agent = opt_str(p, "agent").unwrap_or("main");
+                let name = opt_str(p, "name").unwrap_or("");
+                let args = p.get("args").unwrap_or(&Value::Null);
+                Ok(guards.get(session).map_or_else(
+                    || json!({ "blocked": false }),
+                    |g| g.pre_call(agent, name, args),
+                ))
+            }
+            "harness.policy.guard_post" => {
+                if guards.len() >= 256
+                    && !guards.contains_key(session)
+                    && let Some(first_k) = guards.keys().next().cloned()
+                {
+                    guards.remove(&first_k);
+                }
+                let agent = opt_str(p, "agent").unwrap_or("main");
+                let name = opt_str(p, "name").unwrap_or("");
+                let args = p.get("args").unwrap_or(&Value::Null);
+                let err_msg = p.get("error").and_then(Value::as_str);
+                Ok(guards
+                    .entry(session.to_string())
+                    .or_default()
+                    .post_call(agent, name, args, err_msg))
+            }
+            "harness.policy.guard_drop" => {
+                guards.remove(session);
+                Ok(json!({ "ok": true }))
+            }
+            _ => bail!("Unknown harness policy guard RPC operation: {op}"),
         }
     }
 
@@ -660,6 +705,35 @@ impl BackendState {
             "codex.engine.function_schemas" => Ok(json!(codex_engine::function_schemas(
                 p["definitions"].as_array().map_or(&[], Vec::as_slice),
             ))),
+            "codex.engine.output_limit" => {
+                let max_output = opt_usize(p, "maxOutput").unwrap_or(32_768);
+                let min_output = opt_usize(p, "minOutput").unwrap_or(1_024).min(max_output.max(1));
+                let context_window = opt_usize(p, "contextWindow")
+                    .unwrap_or_else(|| opt_usize(p, "contextChars").unwrap_or(320_000) / 4);
+                let measured_input = opt_usize(p, "measuredInput")
+                    .unwrap_or_else(|| opt_usize(p, "usedChars").unwrap_or(0) / 4);
+                let estimated_input = opt_usize(p, "estimatedInput").unwrap_or(0);
+                Ok(json!(
+                    codex_engine::output_token_limit(
+                        context_window,
+                        max_output,
+                        measured_input,
+                        estimated_input
+                    )
+                    .max(min_output)
+                    .min(max_output)
+                ))
+            }
+            "codex.history.shrink_overflow" => {
+                let messages = p
+                    .get("messages")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let level = u8::try_from(p.get("level").and_then(Value::as_u64).unwrap_or(1))
+                    .unwrap_or(1);
+                Ok(Value::Array(shrink_for_overflow(messages, level)))
+            }
             "codex.history.prepare" => Ok(json!(prepare_history(
                 opt_str(p, "system").unwrap_or_default(),
                 p["messages"].as_array().map_or(&[], Vec::as_slice),
@@ -3062,6 +3136,156 @@ fn dispatch_studios(op: &str, p: &Value) -> Result<Value> {
         "studios.skillcreator.tool_defs" => {
             Ok(zenith_studios::skillcreator::tool_defs())
         }
+        "studios.skillcreator.filter_tree" => Ok(zenith_studios::skillcreator::filter_tree(
+            p.get("tree").unwrap_or(&Value::Null),
+            opt_str(p, "source").unwrap_or(""),
+            opt_str(p, "query").unwrap_or(""),
+        )),
+        "studios.codesign.prompt" => Ok(json!(studio_codesign::system_prompt(
+            p.get("plan").and_then(Value::as_bool).unwrap_or(false),
+            p.get("report").and_then(Value::as_bool).unwrap_or(false),
+            opt_str(p, "format").unwrap_or("auto"),
+            opt_str(p, "modelName").unwrap_or(""),
+            p.get("designMd").and_then(Value::as_str),
+        ))),
+        "studios.codesign.resource_manifest" => Ok(json!(studio_codesign::resource_manifest(
+            Path::new(req_str(p, "templatesDir")?),
+        ))),
+        "studios.codesign.tool_defs" => Ok(studio_codesign::tool_defs()),
+        "studios.codesign.describe" => Ok(serde_json::to_value(studio_codesign::describe(
+            req_str(p, "name")?,
+            p.get("args").unwrap_or(&Value::Null),
+        ))?),
+        "studios.codesign.is_looking" => Ok(json!(studio_codesign::is_looking(
+            req_str(p, "name")?,
+            p.get("args").unwrap_or(&Value::Null),
+        ))),
+        "studios.codesign.editmode_parse" => {
+            let val = studio_codesign_em::parse_editmode_block(opt_str(p, "source").unwrap_or(""))
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            Ok(val.unwrap_or(Value::Null))
+        }
+        "studios.codesign.editmode_replace" => Ok(json!(studio_codesign_em::replace_editmode_block(
+            opt_str(p, "source").unwrap_or(""),
+            p.get("tokens").unwrap_or(&Value::Null),
+        ))),
+        "studios.codesign.editmode_normalize" => Ok(
+            studio_codesign_em::normalize_legacy_editmode_block(
+                opt_str(p, "source").unwrap_or(""),
+            )
+            .map_or(Value::Null, Value::String),
+        ),
+        "studios.codesign.editmode_tweak_schema" => {
+            let val = studio_codesign_em::parse_tweak_schema(opt_str(p, "source").unwrap_or(""))
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            Ok(val.unwrap_or(Value::Null))
+        }
+        "studios.codesign.editmode_replace_schema" => {
+            Ok(json!(studio_codesign_em::replace_tweak_schema(
+                opt_str(p, "source").unwrap_or(""),
+                p.get("schema").unwrap_or(&Value::Null),
+            )))
+        }
+        "studios.codesign.editmode_inspect" => Ok(studio_codesign_em::inspect_tweak_source(
+            opt_str(p, "source").unwrap_or(""),
+        )),
+        "studios.codesign.editmode_apply_file" => {
+            Ok(studio_codesign_em::apply_tweak_patch_to_file(
+                Path::new(req_str(p, "absPath")?),
+                p.get("patch").unwrap_or(&Value::Null),
+            ))
+        }
+        "studios.codesign.design_md_parse" => {
+            studio_codesign_dm::parse_design_md(opt_str(p, "raw").unwrap_or(""))
+                .map_err(|e| anyhow::anyhow!("{e}"))
+        }
+        "studios.codesign.design_md_validate" => Ok(Value::Array(
+            studio_codesign_dm::validate_design_md(opt_str(p, "raw").unwrap_or("")),
+        )),
+        "studios.codesign.design_md_serialize" => Ok(json!(studio_codesign_dm::serialize_design_md(
+            p.get("frontmatter").unwrap_or(&Value::Null),
+            p.get("sections").unwrap_or(&Value::Null),
+        ))),
+        "studios.codesign.design_md_format_prompt" => {
+            Ok(json!(studio_codesign_dm::format_design_md_for_prompt(
+                opt_str(p, "raw").unwrap_or(""),
+            )))
+        }
+        "studios.codesign.design_md_summary" => Ok(
+            studio_codesign_dm::extract_summary_from_design_md(opt_str(p, "raw").unwrap_or("")),
+        ),
+        "studios.codesign.design_md_css_vars" => Ok(
+            studio_codesign_dm::extract_from_css_vars(opt_str(p, "css").unwrap_or("")),
+        ),
+        "studios.codesign.safe_inside" => Ok(studio_codesign_ws::safe_inside(
+            opt_str(p, "root").unwrap_or(""),
+            opt_str(p, "relPath").unwrap_or(""),
+        )
+        .map_or(Value::Null, |(abs, rel)| {
+            json!({ "abs": abs, "rel": rel })
+        })),
+        "studios.codesign.inspect_workspace" => Ok(studio_codesign_ws::inspect_workspace(
+            opt_str(p, "root").unwrap_or(""),
+        )),
+        "studios.codesign.summarize_workspace" => {
+            Ok(json!(studio_codesign_ws::summarize_workspace_inspection(
+                p.get("info").unwrap_or(&Value::Null),
+            )))
+        }
+        "studios.codesign.load_scaffolds" => {
+            let m = studio_codesign_ws::load_scaffold_manifest(Path::new(req_str(
+                p,
+                "templatesDir",
+            )?))
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            Ok(Value::Object(m))
+        }
+        "studios.codesign.run_scaffold" => Ok(studio_codesign_ws::run_scaffold(
+            opt_str(p, "kind").unwrap_or(""),
+            opt_str(p, "destPath").unwrap_or(""),
+            opt_str(p, "root").unwrap_or(""),
+            Path::new(req_str(p, "templatesDir")?),
+        )),
+        "studios.codesign.list_brand_refs" => Ok(Value::Array(
+            studio_codesign_ws::list_brand_refs(Path::new(req_str(p, "templatesDir")?)),
+        )),
+        "studios.codesign.read_brand_ref" => Ok(studio_codesign_ws::read_brand_ref(
+            opt_str(p, "slug").unwrap_or(""),
+            Path::new(req_str(p, "templatesDir")?),
+        )
+        .unwrap_or(Value::Null)),
+        "studios.codesign.apply_brand_ref" => {
+            Ok(studio_codesign_ws::apply_brand_ref_to_workspace(
+                opt_str(p, "slug").unwrap_or(""),
+                opt_str(p, "root").unwrap_or(""),
+                Path::new(req_str(p, "templatesDir")?),
+            ))
+        }
+        "studios.codesign.list_method_skills" => Ok(Value::Array(
+            studio_codesign_ws::list_method_skills(Path::new(req_str(p, "templatesDir")?)),
+        )),
+        "studios.codesign.list_patterns" => Ok(Value::Array(
+            studio_codesign_ws::list_patterns(Path::new(req_str(p, "templatesDir")?)),
+        )),
+        "studios.codesign.list_frames" => Ok(Value::Array(
+            studio_codesign_ws::list_frames(Path::new(req_str(p, "templatesDir")?)),
+        )),
+        "studios.codesign.list_resources" => Ok(studio_codesign_ws::list_resources(Path::new(
+            req_str(p, "templatesDir")?,
+        ))),
+        "studios.codesign.load_skill" => Ok(studio_codesign_ws::load_skill_by_name(
+            opt_str(p, "name").unwrap_or(""),
+            Path::new(req_str(p, "templatesDir")?),
+        )),
+        "studios.codesign.lint_artifact" => Ok(studio_codesign_ws::lint_artifact(
+            opt_str(p, "source").unwrap_or(""),
+            p.get("designMd").and_then(Value::as_str),
+        )),
+        "studios.codesign.decompose_ui_kit" => Ok(studio_codesign_ws::decompose_to_ui_kit(
+            p.get("args").unwrap_or(&Value::Null),
+            opt_str(p, "root").unwrap_or(""),
+            opt_str(p, "generatedAt").unwrap_or(""),
+        )),
         _ => bail!("Unknown studios RPC operation: {op}"),
     }
 }
@@ -3351,6 +3575,7 @@ fn dispatch_harness_prompts(op: &str, p: &Value) -> Result<Value> {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn dispatch_harness(op: &str, p: &Value) -> Result<Value> {
     if op.starts_with("harness.prompts.") {
         return dispatch_harness_prompts(op, p);
@@ -3430,6 +3655,37 @@ fn dispatch_harness(op: &str, p: &Value) -> Result<Value> {
             opt_str(p, "kind").unwrap_or(""),
             p.get("data").unwrap_or(&Value::Null),
         )),
+        "harness.smart_call_defs" => tools_defs::defs_for("smart_call")
+            .ok_or_else(|| anyhow::anyhow!("smart_call tool defs missing")),
+        "harness.jev.inventory" => Ok(serde_json::to_value(harness_jev::build_inventory(p))?),
+        "harness.jev.format_listing" => {
+            let inv: harness_jev::CapabilityInventory = p
+                .get("inventory")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_else(|| harness_jev::build_inventory(p));
+            let include = opt_str_vec(p, "include");
+            let active = opt_str_vec(p, "activeTools");
+            Ok(harness_jev::format_listing(&inv, &include, &active))
+        }
+        "harness.jev.build_request" => Ok(harness_jev::build_jev_request(p)),
+        "harness.jev.decode_route" => Ok(serde_json::to_value(harness_jev::decode_jev_route(p))?),
+        "harness.jev.route_offline" => Ok(serde_json::to_value(harness_jev::route_offline(p))?),
+        "harness.jev.resolve_unlocks" => {
+            let studio = opt_str(p, "studio").unwrap_or("base");
+            let role = opt_str(p, "role").unwrap_or("main");
+            let requested = opt_str_vec(p, "requested");
+            Ok(harness_jev::resolve_unlocks(studio, role, &requested))
+        }
+        "harness.jev.format_route_note" => Ok(json!(harness_jev::format_route_note(p))),
+        "harness.policy.unlock_from" => {
+            let studio = opt_str(p, "studio").unwrap_or("base");
+            let name = opt_str(p, "name").unwrap_or("");
+            let args = p.get("args").unwrap_or(&Value::Null);
+            let result = p.get("result").unwrap_or(&Value::Null);
+            Ok(json!(harness_policy::unlock_from(studio, name, args, result)))
+        }
+        "harness.policy.studio_tool_policy" => Ok(harness_policy::studio_tool_policy(p)),
         _ => bail!("Unknown harness RPC operation: {op}"),
     }
 }

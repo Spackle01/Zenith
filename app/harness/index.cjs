@@ -6,30 +6,28 @@ const { createShellTools } = require('./shell-tools.cjs');
 const { createViewTools } = require('./view-tools.cjs');
 const { createImageTools } = require('./image-tools.cjs');
 const { createWebTools } = require('./web-tools.cjs');
-const vision = require('../vision.cjs'), rust = require('../rust-bridge.cjs'), library = require('./library.cjs');
+const vision = require('../vision.cjs'), rust = require('../rust-bridge.cjs'), library = require('./library.cjs'), jevRouter = require('./jev-router.cjs');
+const SMART_CALL_DEFS = rust.callSync('harness.smart_call_defs', {});
 const {
   agentsMd, changes, browserTools, declaredTools: declared, decisionTools,
   brain, brainTools, brainPrompt, brainTasks, plugins, pluginTools, designTools, skillTools, managerTools,
   S, TODO, GOAL_SET, GOAL, PRESENT, ASK_USER, REQUEST_WORKSPACE, READ_ONLY, spillDir, attachmentsDir, rel, cut,
 } = shared;
-const state = { root: null, scratch: false, access: 'turbo', approver: null, questioner: null, sink: () => {}, brain: false, studio: 'base', work: 0, brainBase: 0, toolsRev: 0, unlocked: new Set() }, todos = new Map();
+const state = { root: null, scratch: false, access: 'turbo', approver: null, questioner: null, sink: () => {}, brain: false, studio: 'base', work: 0, brainBase: 0, toolsRev: 0, unlocked: new Set(), onAgentUnlock: null, getAgentTools: null }, todos = new Map();
 const skillTurn = { active: new Map(), misses: new Set(), tools: new Set(), mutated: false };
 const MUTATING_FS = new Set(['write', 'edit', 'apply_patch', 'delete', 'move']);
-// Tools offered only once the work needs them (assembleDefs): the conversation turns them on up front (chat.rs
-// Scope); a skill that names one, or a page or stylesheet an agent writes, turns it on for the rest of the turn.
-const GATED = ['page_check', 'page_audit', 'skill_save'];
-const WEB_FILE = /\.(?:html?|css|jsx|tsx|vue|svelte|svg)\b/i;
-const WRITES = new Set(['write', 'edit', 'apply_patch']), LOOKS = new Set(['read', 'list', 'glob', 'grep']);
-function unlockFrom(unlocked, name, args, result) {
+let sessionGuardSeq = 0;
+
+function unlockFrom(studio, unlocked, name, args, result) {
+  const added = rust.callSync('harness.policy.unlock_from', {
+    studio: String(studio || 'base'),
+    name: String(name || ''),
+    args: args || {},
+    result: result === undefined ? null : result,
+  });
+  if (!Array.isArray(added) || !added.length) return false;
   const before = unlocked.size;
-  if (WRITES.has(name) || LOOKS.has(name)) {
-    // a page written, or pages seen in the project (a game in game.js still has its index.html)
-    let text = ''; try { text = JSON.stringify(args || {}).slice(0, 4000) + (LOOKS.has(name) ? ' ' + (typeof result === 'string' ? result : JSON.stringify(result || '')).slice(0, 8000) : ''); } catch {}
-    if (WEB_FILE.test(text)) { unlocked.add('page_check'); unlocked.add('page_audit'); }
-  } else if ((name === 'get_skill' || name === 'skill_get') && result && !result.error) {
-    let text = ''; try { text = typeof result === 'string' ? result : JSON.stringify(result); } catch {}
-    for (const g of GATED) if (text.includes(g)) unlocked.add(g);
-  }
+  for (const t of added) if (t) unlocked.add(t);
   return unlocked.size !== before;
 }
 const has = (env, name) => Boolean(env.unlocked && env.unlocked.has(name));
@@ -44,50 +42,68 @@ const web = createWebTools({ getRoot: () => state.root, approve: askUser });
 // workspace and tool instances; only the global harness (team: true) serves managers, workers and the team tools.
 function assembleDefs(env, role, opts = {}) {
   const t = env.tools;
+  const combinedUnlocked = new Set(env.unlocked || []);
+  if (Array.isArray(opts.jevUnlocked)) {
+    for (const u of opts.jevUnlocked) if (u) combinedUnlocked.add(u);
+  }
+  const jevUnlocked = [...combinedUnlocked];
+  const smartCallDefs = jevRouter.ACTIVE_STUDIOS.has(env.studio) && !opts.portion ? SMART_CALL_DEFS : [];
   const studioMod = studios().get(env.studio);
   if (studioMod && typeof studioMod.defsFor === 'function') {
-    const custom = studioMod.defsFor(role, opts, { files: t.files, shell: t.shell, view: t.view, images: t.images, web: t.web, S, unlocked: (n) => has(env, n) });
+    const custom = studioMod.defsFor(role, opts, {
+      files: t.files, shell: t.shell, view: t.view, images: t.images, web: t.web, S,
+      unlocked: (n) => combinedUnlocked.has(n),
+      jevUnlocked,
+      smartCallDefs,
+    });
     if (Array.isArray(custom)) return custom;
   }
   if (role !== 'main' && !(env.team && (role === 'manager' || role === 'worker'))) return [];
   let list = t.files.defs.slice();
   if (opts.portion && role === 'worker') return list.concat(t.images.defs, skillTools.readDefs, opts.commands ? t.shell.defs.concat(t.web.defs) : []);
-  const scoped = opts.scoped === true, noFolder = env.scratch || !env.root;
+  const policy = rust.callSync('harness.policy.studio_tool_policy', {
+    studio: env.studio,
+    role,
+    opts,
+    browserOpen: browserTools.isOpen(),
+    unlockedTools: jevUnlocked,
+  });
+  const noFolder = env.scratch || !env.root;
   if (opts.plan) {
     let planList = list.filter((d) => READ_ONLY.has(d.name));
     if (env.brain) planList = planList.concat(brainTools.defsFor(false));
     return planList.concat(
       t.images.defs,
-      !scoped || opts.design ? designTools.lookDefs : [],
+      policy.design ? designTools.lookDefs : [],
       skillTools.readDefs,
-      role === 'main' && (!scoped || opts.managers) ? managerTools.readDefs : [],
+      role === 'main' && policy.managers ? managerTools.readDefs : [],
       plugins.defs({ plan: true }),
+      policy.smartCall ? SMART_CALL_DEFS : [],
       TODO,
       role === 'main' && !opts.report ? (noFolder ? [ASK_USER, REQUEST_WORKSPACE] : [ASK_USER]) : [],
     );
   }
-  const bDefs = !scoped || opts.browser || browserTools.isOpen() ? browserTools.defs : browserTools.openDef;
-  // page_check/page_audit check pages: offered for web work, or once an agent writes a page (unlockFrom)
-  const pages = !scoped || opts.web || has(env, 'page_check') ? t.view.defs : [];
-  list = list.concat(t.shell.defs, pages, t.images.defs, t.web.defs, bDefs, plugins.defs(), env.brain ? [] : [TODO]); if (env.brain) list = list.concat(brainTools.defsFor(true));
-  if (opts.decision) list = list.concat(decisionTools.defs); if (env.team && opts.grant && !opts.solo) list = list.concat(decisionTools.grant);
+  const bDefs = policy.browser ? browserTools.defs : browserTools.openDef;
+  const pages = policy.web ? t.view.defs : [];
+  list = list.concat(t.shell.defs, pages, t.images.defs, t.web.defs, bDefs, plugins.defs(), env.brain ? [] : [TODO]);
+  if (env.brain) list = list.concat(brainTools.defsFor(true));
+  if (opts.decision || (decisionTools.enabled() && combinedUnlocked.has('decision_ask'))) list = list.concat(decisionTools.defs);
+  if (env.team && opts.grant && !opts.solo) list = list.concat(decisionTools.grant);
+  if (policy.smartCall) list = list.concat(SMART_CALL_DEFS);
   list = list.concat(PRESENT);
   if (role === 'main') {
-    if (!scoped || opts.plugins) list = list.concat(pluginTools.defs);
-    if (!scoped || opts.managers) list = list.concat(managerTools.defs);
+    if (policy.plugins) list = list.concat(pluginTools.defs);
+    if (policy.managers) list = list.concat(managerTools.defs);
     list = list.concat(GOAL_SET, ASK_USER, ...(noFolder ? [REQUEST_WORKSPACE] : []));
   }
-  if (!scoped || opts.design || env.studio === 'design') {
+  if (policy.design) {
     list = list.concat(designTools.readDefs);
     if (role === 'main' || role === 'manager') list = list.concat(designTools.defs.filter((d) => d.name === 'design_save'));
   }
-  // skill_save only for agents that make skills: a conversation about skills, the coach and its scouts
-  // (skillWriter, rpc.rs), or one that read a skill telling it to save
-  list = list.concat(scoped && !opts.skills && !opts.skillWriter && !has(env, 'skill_save') ? skillTools.readDefs : skillTools.defs);
+  list = list.concat(!policy.skillSave ? skillTools.readDefs : skillTools.defs);
   if (env.team && !opts.solo) {
     const team = declared.forRole(role, { ...opts, brainTalk: env.brain && Boolean(brain.root()) });
-    // team_portions only when the conversation sounds like the same work on many items (chat.rs Scope)
-    list = list.concat(role === 'main' && scoped && !opts.portions ? team.filter((d) => d.name !== 'team_portions') : team);
+    list = list.concat(role === 'main' && !policy.portions ? team.filter((d) => d.name !== 'team_portions') : team);
   }
   if (role === 'main' && opts.goal) list.push(GOAL); return list;
 }
@@ -98,12 +114,48 @@ const isLooking = (name, args) => rust.callSync('harness.is_looking', { studio: 
 const fit = (result) => (typeof result !== 'string' || result.length <= 40000 ? result : rust.callSync('harness.fit', { text: result, spillFile: path.join(spillDir(), 'tool-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7) + '.txt') }));
 async function call(agent, name, args, signal) {
   const result = await callInner(agent, name, args, signal);
-  if (unlockFrom(state.unlocked, name, args, result)) state.toolsRev++; // the swarm's tool lists are cached by this
+  if (unlockFrom(state.studio, state.unlocked, name, args, result)) state.toolsRev++; // the swarm's tool lists are cached by this
   return result;
 }
 async function callInner(agent, name, args, signal) {
   try {
     const a = args || {}, studioMod = studios().get(state.studio);
+    if (name === 'smart_call') {
+      if (agent !== 'main') skillTurn.tools.add(name);
+      else { skillTurn.tools.add(name); }
+      const role = agent === 'main' ? 'main' : 'subagent';
+      const activeNames = typeof state.getAgentTools === 'function'
+        ? state.getAgentTools(agent)
+        : defsFor('main', { brain: state.brain }).map((d) => d.name);
+      return fit(await jevRouter.smartCall(a, {
+        studio: state.studio,
+        role,
+        root: state.root,
+        brain: state.brain,
+        alreadyLoaded: [...skillTurn.active.keys()],
+        activeTools: activeNames,
+        onSkillLoad: (k) => {
+          if (agent === 'main' && k && k.id && !skillTurn.active.has(k.id)) {
+            try { skillTurn.active.set(k.id, library.governance.extractRules(k)); } catch {}
+          }
+        },
+        onUnlock: (unlockedTools) => {
+          if (!Array.isArray(unlockedTools) || !unlockedTools.length) return;
+          if (agent !== 'main' && typeof state.onAgentUnlock === 'function') {
+            state.onAgentUnlock(agent, unlockedTools);
+            return;
+          }
+          let changed = false;
+          for (const ut of unlockedTools) {
+            if (ut && !state.unlocked.has(ut)) { state.unlocked.add(ut); changed = true; }
+          }
+          if (agent === 'main' && typeof state.onAgentUnlock === 'function') {
+            state.onAgentUnlock('main', unlockedTools);
+          }
+          if (changed) state.toolsRev++;
+        },
+      }));
+    }
     if (studioMod && typeof studioMod.call === 'function') {
       const handled = await studioMod.call(agent, name, a, signal, { root: () => state.root, access: () => state.access, approve: askUser, fit });
       if (handled !== undefined) { if (name !== 'todo_write' && !brainTools.NAMES.has(name)) state.work++; return handled; }
@@ -232,26 +284,6 @@ function createSessionContext(opts = {}) {
   };
   const sTodos = new Map();
   const sSkillTurn = { active: new Map(), misses: new Set(), tools: new Set(), mutated: false };
-  const sErrStreak = { tool: '', count: 0 };
-  const trackSessionResult = (name, res) => {
-    const isErr = Boolean(res && typeof res === 'object' && typeof res.error === 'string' && res.error);
-    if (!isErr) { sErrStreak.tool = ''; sErrStreak.count = 0; return res; }
-    sErrStreak.count = sErrStreak.tool === name ? sErrStreak.count + 1 : 1;
-    sErrStreak.tool = name;
-    if (sErrStreak.count >= 4) {
-      return {
-        ...res,
-        error: res.error + `\n\n[Zenith]: \`${name}\` has failed ${sErrStreak.count} times in a row. Stop repeating it the same way: re-read the error, check the arguments against the tool's description, and take another route (a smaller write with append: true, a targeted edit, another tool).`,
-      };
-    }
-    if (sErrStreak.count === 2) {
-      return {
-        ...res,
-        error: res.error + `\n\n[Zenith]: \`${name}\` failed twice in a row. Check the required arguments, or split large content into smaller pieces, before you retry.`,
-      };
-    }
-    return res;
-  };
   const sAskUser = async (agent, info) => (state.access === 'turbo' ? true : !s.approver ? false : Boolean(await s.approver({ agent, ...info }).catch(() => false)));
   const sFiles = createFsTools({ getRoot: () => s.root, extraReadRoots: () => [spillDir(), attachmentsDir()], approveOutside: sAskUser, beforeWrite: changes.beforeWrite });
   const sShell = createShellTools({ getRoot: () => s.root, spillDir, approve: sAskUser });
@@ -265,25 +297,35 @@ function createSessionContext(opts = {}) {
   };
   const onSkillMiss = (q) => { if (q) sSkillTurn.misses.add(String(q).slice(0, 120)); };
 
+  const guardSession = 'hctx-' + (++sessionGuardSeq);
   const sTools = { files: sFiles, shell: sShell, view: sView, images: sImages, web: sWeb };
   const sDefsFor = (role, dOpts = {}) => assembleDefs({ studio: s.studio, brain: s.brain, scratch: s.scratch, root: s.root, tools: sTools, team: false, unlocked: s.unlocked }, role, dOpts);
 
-  // The swarm's loop guard (orchestrator runtime.rs), for a turn that runs here instead: the third identical
-  // call gets a note, the fifth and later a firmer one, in the same words and result shape.
-  const sSigs = new Map();
-  const repeatNote = (agent, name, args) => {
-    if (agent !== 'main' || name === 'job_output') return '';
-    let sig; try { sig = name + ' ' + JSON.stringify(args || {}).slice(0, 500); } catch { return ''; }
-    const n = (sSigs.get(sig) || 0) + 1; sSigs.set(sig, n);
-    if (sSigs.size > 40) sSigs.delete(sSigs.keys().next().value);
-    if (n === 3) return 'Note from Zenith: third time you have made exactly this call (' + name + '). If the result is unchanged, try a different diagnostic or approach before repeating it.';
-    if (n >= 5) return 'Note from Zenith (circuit breaker): ' + n + 'th identical call to `' + name + '` with the same arguments. Do NOT repeat this call again; change your approach, inspect the underlying state, or report the blocker.';
-    return '';
-  };
   async function sCall(agent, name, args, signal) {
-    const note = repeatNote(agent, name, args), result = await sCallInner(agent, name, args, signal);
-    unlockFrom(s.unlocked, name, args, result); // the session's list is read again every round
-    return withNotes(trackSessionResult(name, result), note ? [note] : []);
+    const pre = rust.callSync('harness.policy.guard_pre', {
+      session: guardSession,
+      agent: String(agent || 'main'),
+      name: String(name || ''),
+      args: args || {},
+    });
+    if (pre && pre.blocked) {
+      return { error: pre.error || 'Blocked repeated identical tool call.' };
+    }
+    const result = await sCallInner(agent, name, args, signal);
+    unlockFrom(s.studio, s.unlocked, name, args, result);
+    const errMsg = result && typeof result === 'object' && typeof result.error === 'string' ? result.error : null;
+    const post = rust.callSync('harness.policy.guard_post', {
+      session: guardSession,
+      agent: String(agent || 'main'),
+      name: String(name || ''),
+      args: args || {},
+      error: errMsg,
+    });
+    let out = result;
+    if (errMsg && post && post.errorSuffix) {
+      out = { ...result, error: result.error + post.errorSuffix };
+    }
+    return withNotes(out, post && Array.isArray(post.notes) ? post.notes : []);
   }
 
   async function sCallInner(agent, name, args, signal) {
@@ -292,6 +334,24 @@ function createSessionContext(opts = {}) {
       if (agent === 'main') {
         sSkillTurn.tools.add(name);
         if (MUTATING_FS.has(name)) sSkillTurn.mutated = true;
+      }
+      if (name === 'smart_call') {
+        s.work++;
+        const activeNames = sDefsFor('main', { brain: s.brain }).map((d) => d.name);
+        return fit(await jevRouter.smartCall(a, {
+          studio: s.studio,
+          role: 'main',
+          root: s.root,
+          brain: s.brain,
+          alreadyLoaded: [...sSkillTurn.active.keys()],
+          activeTools: activeNames,
+          onSkillLoad,
+          onUnlock: (unlockedTools) => {
+            if (Array.isArray(unlockedTools)) {
+              for (const ut of unlockedTools) if (ut) s.unlocked.add(ut);
+            }
+          },
+        }));
       }
       if (studioMod && typeof studioMod.call === 'function') {
         const handled = await studioMod.call(agent, name, a, signal, {
@@ -411,6 +471,9 @@ function createSessionContext(opts = {}) {
     brainPrompt: (bOpts) => (s.brain ? brainPrompt.text(bOpts) : ''),
     brainStats: () => ({ work: s.work, wrote: brain.writeCount() - s.brainBase }),
     skillTracking: () => ({ active: [...sSkillTurn.active.values()], misses: [...sSkillTurn.misses], tools: [...sSkillTurn.tools], mutated: sSkillTurn.mutated }),
+    loadedSkills: () => [...sSkillTurn.active.keys()],
+    unlock: (list) => { if (Array.isArray(list)) for (const t of list) if (t) s.unlocked.add(t); },
+    close: () => { try { rust.callSync('harness.policy.guard_drop', { session: guardSession }); } catch {} },
     todosOf: (agent) => sTodos.get(agent) || [],
     killJobs: () => sShell.killAll(),
   };
@@ -429,6 +492,9 @@ module.exports = {
   root: () => state.root,
   isScratch: () => state.scratch,
   toolsRevision: () => state.toolsRev,
+  unlock: (list) => { let changed = false; if (Array.isArray(list)) for (const t of list) if (t && !state.unlocked.has(t)) { state.unlocked.add(t); changed = true; } if (changed) state.toolsRev++; return changed; },
+  setAgentUnlock: (fn) => { state.onAgentUnlock = typeof fn === 'function' ? fn : null; },
+  setAgentTools: (fn) => { state.getAgentTools = typeof fn === 'function' ? fn : null; },
   setBrain: (on) => { state.brain = on === true; state.work = 0; state.brainBase = brain.writeCount(); },
   // once per team turn (chat.cjs): also forget the tools the last turn turned on
   resetSkillTracking: () => { skillTurn.active.clear(); skillTurn.misses.clear(); skillTurn.tools.clear(); skillTurn.mutated = false; if (state.unlocked.size) { state.unlocked.clear(); state.toolsRev++; } },

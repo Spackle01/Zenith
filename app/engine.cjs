@@ -143,9 +143,11 @@ const USER_AGENT = () => 'zenith/' + shownVersion(app.getVersion());
 const apiMaxOut = new Map();
 async function request(o, make, wire, msgs, hadText, chars) {
   const effKey = o.model.provider + '/' + o.model.id + '/' + (o.effort || ''), effTries = o.effort ? (apiEffort.has(effKey) ? [apiEffort.get(effKey)] : effortLadder(o.effort)) : [null];
+  const dynMax = Math.max(4096, Math.min(MAX_OUT, Number(rust.callSync('codex.engine.output_limit', { contextChars: CONTEXT_CHARS, usedChars: Number(chars) || 0, maxOutput: MAX_OUT, minOutput: 4096 })) || MAX_OUT));
   const outKey = o.model.provider + '/' + o.model.id;
-  const outTries = apiMaxOut.has(outKey) ? [apiMaxOut.get(outKey)] : MAX_OUT_LADDER;
-  let effIdx = 0, outIdx = 0, squeezed = false, summed = false, empty = 0, blinded = false;
+  const baseOutTries = apiMaxOut.has(outKey) ? [apiMaxOut.get(outKey)] : MAX_OUT_LADDER;
+  const outTries = [...new Set(baseOutTries.map((n) => Math.max(4096, Math.min(dynMax, n))))];
+  let effIdx = 0, outIdx = 0, squeezed = false, summed = false, shrinkLevel = 0, empty = 0, blinded = false;
   for (let attempt = 0; ; attempt++) {
     if (o.signal.aborted) throw new Aborted();
     const req = make(outTries[outIdx]);
@@ -181,6 +183,18 @@ async function request(o, make, wire, msgs, hadText, chars) {
         if (cls.contextLimit) {
           if (!squeezed && compact(msgs, true)) { squeezed = true; attempt--; continue; }
           if (!summed && await checkpoint(o, msgs, true)) { summed = true; attempt--; continue; }
+          if (shrinkLevel < 3) {
+            shrinkLevel++;
+            const shrunk = rust.callSync('codex.history.shrink_overflow', { messages: msgs, level: shrinkLevel });
+            if (Array.isArray(shrunk) && shrunk.length >= 2) {
+              const before = sizeOf(msgs), after = sizeOf(shrunk);
+              if (after < before || shrunk.length < msgs.length) {
+                msgs.splice(0, msgs.length, ...shrunk);
+                attempt--;
+                continue;
+              }
+            }
+          }
         }
         if (!cls.transient) throw fatal(failure);
       }
@@ -213,7 +227,8 @@ async function runApi(o, exchange) {
   const target = exchange ? null : providers.chatTarget(o.model.provider);
   if (!exchange && !target) throw new Error('This provider is not connected.');
   const wire = exchange ? null : wires.of(target.api);
-  let definitions = o.tools, toolsSig = plugins.revision() + ':' + (definitions ? definitions.length : 0);
+  const sigOf = (defs) => plugins.revision() + ':' + (Array.isArray(defs) ? defs.map((d) => d.name).join(',') : '');
+  let definitions = o.tools, toolsSig = sigOf(definitions);
   const schemas = () => !exchange && definitions?.length ? rust.callSync('codex.engine.function_schemas', { definitions }) : null;
   const withInstructions = (sys) => { const inst = plugins.instructions(); return sys + (inst ? '\n\n' + inst : ''); };
   let tools = schemas(), system = withInstructions(o.sys);
@@ -221,7 +236,7 @@ async function runApi(o, exchange) {
   let out = '', summaryFailed = false;
   for (let round = 0; round < rounds; round++) {
     const nextDefs = round > 0 && definitions ? listToolsFor(o.caller) : definitions;
-    const sig = plugins.revision() + ':' + (nextDefs ? nextDefs.length : 0);
+    const sig = sigOf(nextDefs);
     if (sig !== toolsSig) { toolsSig = sig; definitions = nextDefs; tools = schemas(); system = withInstructions(o.sys); }
     if (msgs[0].content !== system) msgs[0].content = system; if (round > 0 && o.inbox) for (const m of o.inbox()) msgs.push({ role: 'user', content: m });
     const last = round === rounds - 1;
@@ -231,7 +246,7 @@ async function runApi(o, exchange) {
     if (chars >= checkpointChars() && !summaryFailed) { if (await checkpoint(o, msgs, false)) chars = sizeOf(msgs); else summaryFailed = true; }
     const make = exchange ? null : (maxOut = MAX_OUT) => {
       const req = wire.build({ target, model: o.model.id, system: msgs[0].content, messages: msgs.slice(1), tools: last ? null : tools, maxTokens: maxOut });
-      if (o.model.provider === 'opencode-go') req.headers['x-opencode-session'] = String(o.session || ('zenith-' + (o.caller || 'main'))); return req;
+      if (o.model.provider === 'opencode-go' || o.model.provider === 'opencode') req.headers['x-opencode-session'] = String(o.session || ('zenith-' + (o.caller || 'main'))); return req;
     };
     const r = exchange ? await exchange(o, { msgs, system: msgs[0].content, tools: last ? null : definitions, chars }) : await request(o, make, wire, msgs, Boolean(out), chars);
     if (r.text) out += (out ? '\n\n' : '') + r.text;

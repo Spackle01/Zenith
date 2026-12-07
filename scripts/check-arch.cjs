@@ -41,7 +41,7 @@ for (const f of walk(root)) {
   const m = machine(f);
   if (m === null) continue;
   n++;
-  const small32 = m === X86 && /^resources\\elevate\.exe$/i.test(path.relative(root, f));
+  const small32 = m === X86 && /^resources\/elevate\.exe$/i.test(path.relative(root, f).replace(/\\/g, '/'));
   if (m !== WANT && !small32) wrong.push(path.relative(root, f) + ' (0x' + m.toString(16).toUpperCase() + ')');
 }
 if (wrong.length) {
