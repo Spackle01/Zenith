@@ -33,6 +33,10 @@ function skillSetFor(agent) {
   if (!s) { s = new Set(); loadedSkillsByAgent.set(k, s); }
   return s;
 }
+function markLoaded(agent, name) {
+  if (!name) return;
+  skillSetFor(agent).add(String(name).trim());
+}
 
 const describe = (name, args) => rust.callSync('studios.codesign.describe', {
   name: String(name || ''),
@@ -216,6 +220,7 @@ module.exports = {
   describe,
   isLooking,
   call,
+  markLoaded,
   onPreview(fn) { previewListeners.add(fn); return () => previewListeners.delete(fn); },
   onFilesChanged(fn) { filesListeners.add(fn); return () => filesListeners.delete(fn); },
   emitPreview,

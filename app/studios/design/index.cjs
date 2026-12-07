@@ -20,19 +20,21 @@ function defsFor(role, opts = {}, baseCtx = {}) {
   if (role !== 'main') return [];
   const { files, shell, images, web } = baseCtx;
   const smartCallDefs = Array.isArray(baseCtx.smartCallDefs) ? baseCtx.smartCallDefs : [];
+  const hasJobs = Boolean(shell && typeof shell.jobs === 'function' && shell.jobs().length > 0);
   const policy = rust.callSync('harness.policy.studio_tool_policy', {
     studio: 'design',
     role,
     opts,
+    hasJobs,
     unlockedTools: baseCtx.jevUnlocked || [],
   });
   if (opts.plan) {
     return [
+      ...smartCallDefs,
       ...files.defs.filter((d) => shared.READ_ONLY.has(d.name)),
       ...images.defs,
       ...(tools.planDefs && tools.planDefs.length ? tools.planDefs : tools.defs.filter((d) => d.name === 'inspect_workspace' || d.name === 'skill' || d.name === 'tweaks')),
       ...(policy.designLib ? shared.designTools.lookDefs : []),
-      ...smartCallDefs,
       shared.TODO,
       ...(!opts.report ? [shared.ASK_USER] : []),
     ];
@@ -47,15 +49,18 @@ function defsFor(role, opts = {}, baseCtx = {}) {
         ...(policy.export && Array.isArray(grp.export) ? grp.export : []),
       ]
     : tools.defs;
+  const shellDefs = policy.shell
+    ? (policy.jobs ? shell.defs : shell.defs.filter((d) => d.name === 'shell'))
+    : [];
   return [
+    ...smartCallDefs,
     ...files.defs,
-    ...(policy.shell ? shell.defs : []),
+    ...shellDefs,
     ...images.defs,
     ...(policy.web ? web.defs : []),
     ...toolDefs,
     ...(policy.designLib ? shared.designTools.defs : []),
     ...shared.plugins.defs(),
-    ...smartCallDefs,
     shared.TODO,
     shared.PRESENT,
     shared.GOAL_SET,

@@ -3,6 +3,7 @@
 
 pub mod defs;
 pub mod describe;
+pub mod handoff;
 pub mod jev_router;
 pub mod policy;
 pub mod prompts;

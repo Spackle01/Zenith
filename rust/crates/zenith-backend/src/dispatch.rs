@@ -3677,6 +3677,8 @@ fn dispatch_harness(op: &str, p: &Value) -> Result<Value> {
             let requested = opt_str_vec(p, "requested");
             Ok(harness_jev::resolve_unlocks(studio, role, &requested))
         }
+        "harness.jev.parse_smart_call" => Ok(harness_jev::parse_smart_call(p)),
+        "harness.jev.format_smart_call_result" => Ok(harness_jev::format_smart_call_result(p)),
         "harness.jev.format_route_note" => Ok(json!(harness_jev::format_route_note(p))),
         "harness.policy.unlock_from" => {
             let studio = opt_str(p, "studio").unwrap_or("base");
@@ -3686,6 +3688,47 @@ fn dispatch_harness(op: &str, p: &Value) -> Result<Value> {
             Ok(json!(harness_policy::unlock_from(studio, name, args, result)))
         }
         "harness.policy.studio_tool_policy" => Ok(harness_policy::studio_tool_policy(p)),
+        "harness.policy.can_auto_unlock" => Ok(harness_policy::can_auto_unlock(p)),
+        "harness.handoff.save" => {
+            let dir = opt_str(p, "dir").unwrap_or("");
+            let root = opt_str(p, "root").unwrap_or("");
+            if dir.is_empty() {
+                return Ok(json!({ "ok": false, "error": "Missing handoff dir." }));
+            }
+            Ok(zenith_harness::handoff::save_handoff(
+                std::path::Path::new(dir),
+                root,
+                p,
+            ))
+        }
+        "harness.handoff.load" => {
+            let dir = opt_str(p, "dir").unwrap_or("");
+            let root = opt_str(p, "root").unwrap_or("");
+            if dir.is_empty() || root.is_empty() {
+                return Ok(Value::Null);
+            }
+            let max_age = p
+                .get("maxAgeSecs")
+                .and_then(Value::as_u64)
+                .unwrap_or(zenith_harness::handoff::DEFAULT_MAX_AGE_SECS);
+            let loaded = zenith_harness::handoff::load_handoff(
+                std::path::Path::new(dir),
+                root,
+                max_age,
+            );
+            Ok(loaded
+                .and_then(|h| serde_json::to_value(h).ok())
+                .unwrap_or(Value::Null))
+        }
+        "harness.handoff.format_note" => {
+            let Some(raw) = p.get("handoff").filter(|v| v.is_object()) else {
+                return Ok(json!(""));
+            };
+            let Ok(h) = serde_json::from_value::<zenith_harness::handoff::SessionHandoff>(raw.clone()) else {
+                return Ok(json!(""));
+            };
+            Ok(json!(zenith_harness::handoff::format_handoff_note(&h)))
+        }
         _ => bail!("Unknown harness RPC operation: {op}"),
     }
 }

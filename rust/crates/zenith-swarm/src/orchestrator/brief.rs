@@ -602,6 +602,10 @@ impl SwarmEngine {
                 a.id
             ));
         }
+        if !a.portion {
+            head.push("# On-demand capabilities (Jev + smart_call)".to_string());
+            head.push("Jev automatically injects relevant tools and skills for your piece in your brief. Call `smart_call({ need: \"...\" })` FIRST whenever you need ANY extra tool, skill, or capability (`get_skill` remains as fallback).".to_string());
+        }
         let sk_text = Self::skill_text_from_ctx(&a.skills, &ctx.skills);
         if !sk_text.is_empty() {
             head.push(format!("# Your skills\n{}", tw(ctx.talk_on, &sk_text)));
@@ -630,10 +634,6 @@ impl SwarmEngine {
         } else if a.decision && ctx.decision_available {
             head.push("# Decision model".to_string());
             head.push("You have decision_ask (noul/choice/score, no text generation) for bounded judgements in your piece (sorting, gates, yes/no). One judgement per question, batch in one call, keep rules in code; noul >0.7 yes, <0.3 no, handle the middle band explicitly.".to_string());
-        }
-        if !a.portion {
-            head.push("# On-demand capabilities".to_string());
-            head.push("Relevant skills and tools for your piece are pre-routed in your brief via Jev. If you hit a task outside your current tools/skills, call `smart_call { intent }` to retrieve skills or unlock extra tool groups (`get_skill` as fallback).".to_string());
         }
         let mut out = vec![head.join("\n")];
         if a.delegate && !ctx.roster_text.is_empty() {

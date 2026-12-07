@@ -156,16 +156,16 @@ fn tg(
 
 fn base_core_tools(role: &str, plan: bool, brain: bool, solo: bool) -> Vec<String> {
     let mut tools = vec![
+        "smart_call",
         "read",
         "list",
         "glob",
         "grep",
         "view_image",
         "get_skill",
-        "smart_call",
     ];
     if !plan {
-        tools.extend(["write", "edit", "apply_patch", "shell", "job_output", "job_input", "job_kill", "web_search", "web_fetch", "image_search", "browser_open", "present"]);
+        tools.extend(["write", "edit", "apply_patch", "shell", "present"]);
         if role == "main" {
             tools.extend(["goal_set", "ask_user", "request_workspace"]);
             if !solo {
@@ -189,11 +189,11 @@ fn base_core_tools(role: &str, plan: bool, brain: bool, solo: bool) -> Vec<Strin
 fn design_core_tools(plan: bool) -> Vec<String> {
     if plan {
         vec![
-            "read", "list", "glob", "grep", "view_image", "inspect_workspace", "skill", "tweaks", "smart_call", "todo_write", "ask_user",
+            "smart_call", "read", "list", "glob", "grep", "view_image", "inspect_workspace", "skill", "tweaks", "todo_write", "ask_user",
         ]
     } else {
         vec![
-            "read", "write", "edit", "apply_patch", "list", "glob", "grep", "view_image", "inspect_workspace", "skill", "preview", "done", "smart_call", "todo_write", "goal_set", "present", "ask_user",
+            "smart_call", "read", "write", "edit", "apply_patch", "list", "glob", "grep", "view_image", "inspect_workspace", "skill", "preview", "done", "todo_write", "goal_set", "present", "ask_user",
         ]
     }
     .into_iter()
@@ -204,11 +204,11 @@ fn design_core_tools(plan: bool) -> Vec<String> {
 fn skillcreator_core_tools(plan: bool) -> Vec<String> {
     if plan {
         vec![
-            "get_skill", "skill_tree", "skill_read_file", "skill_validate", "smart_call", "todo_write",
+            "smart_call", "get_skill", "skill_tree", "skill_read_file", "skill_validate", "todo_write",
         ]
     } else {
         vec![
-            "get_skill", "skill_save", "skill_tree", "skill_read_file", "skill_validate", "skill_write_file", "skill_patch_file", "smart_call", "todo_write", "goal_set", "present", "ask_user",
+            "smart_call", "get_skill", "skill_save", "skill_tree", "skill_read_file", "skill_validate", "skill_write_file", "skill_patch_file", "todo_write", "goal_set", "present", "ask_user",
         ]
     }
     .into_iter()
@@ -249,10 +249,26 @@ fn studio_tool_groups(
                 }
             } else {
                 groups.push(tg(
+                    "web_research",
+                    "need_web_research",
+                    "Search the web, fetch remote documentation/URLs, or find reference images.",
+                    &["web_search", "web_fetch", "image_search"],
+                    false,
+                    active_set,
+                ));
+                groups.push(tg(
                     "web",
                     "need_web_check",
                     "Inspect or audit rendered web pages, HTML/CSS UI, slides, charts, or apps.",
                     &["page_check", "page_audit"],
+                    false,
+                    active_set,
+                ));
+                groups.push(tg(
+                    "jobs",
+                    "need_jobs",
+                    "Inspect, send input to, or stop running background shell jobs.",
+                    &["job_output", "job_input", "job_kill"],
                     false,
                     active_set,
                 ));
@@ -817,6 +833,8 @@ struct JevStatePayload<'a> {
     role: &'a str,
     request: &'a str,
     workspace: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    prior_handoff: &'a str,
     harness: &'a Value,
     available_tool_groups: &'a [String],
     available_presets: &'a [String],
@@ -842,12 +860,13 @@ fn fit_prefix_len(total: usize, fits: impl Fn(usize) -> bool) -> usize {
 }
 
 fn serialize_jev_state(payload: &JevStatePayload<'_>) -> String {
-    let render = |req: &str, pr: &[String], res: &[String], sk: &[String]| {
+    let render = |req: &str, handoff: &str, pr: &[String], res: &[String], sk: &[String]| {
         serde_json::to_string(&JevStatePayload {
             studio: payload.studio,
             role: payload.role,
             request: req,
             workspace: payload.workspace,
+            prior_handoff: handoff,
             harness: payload.harness,
             available_tool_groups: payload.available_tool_groups,
             available_presets: pr,
@@ -859,6 +878,7 @@ fn serialize_jev_state(payload: &JevStatePayload<'_>) -> String {
 
     let full = render(
         payload.request,
+        payload.prior_handoff,
         payload.available_presets,
         payload.available_resources,
         payload.available_skills,
@@ -870,6 +890,7 @@ fn serialize_jev_state(payload: &JevStatePayload<'_>) -> String {
     let skill_cap = fit_prefix_len(payload.available_skills.len(), |n| {
         render(
             payload.request,
+            payload.prior_handoff,
             payload.available_presets,
             payload.available_resources,
             &payload.available_skills[..n],
@@ -880,6 +901,7 @@ fn serialize_jev_state(payload: &JevStatePayload<'_>) -> String {
     });
     let with_skills = render(
         payload.request,
+        payload.prior_handoff,
         payload.available_presets,
         payload.available_resources,
         &payload.available_skills[..skill_cap],
@@ -891,6 +913,7 @@ fn serialize_jev_state(payload: &JevStatePayload<'_>) -> String {
     let res_cap = fit_prefix_len(payload.available_resources.len(), |n| {
         render(
             payload.request,
+            payload.prior_handoff,
             payload.available_presets,
             &payload.available_resources[..n],
             &[],
@@ -901,6 +924,7 @@ fn serialize_jev_state(payload: &JevStatePayload<'_>) -> String {
     });
     let with_res = render(
         payload.request,
+        payload.prior_handoff,
         payload.available_presets,
         &payload.available_resources[..res_cap],
         &[],
@@ -910,18 +934,18 @@ fn serialize_jev_state(payload: &JevStatePayload<'_>) -> String {
     }
 
     let preset_cap = fit_prefix_len(payload.available_presets.len(), |n| {
-        render(payload.request, &payload.available_presets[..n], &[], &[])
+        render(payload.request, "", &payload.available_presets[..n], &[], &[])
             .chars()
             .count()
             <= MAX_STATE_CHARS
     });
-    let with_presets = render(payload.request, &payload.available_presets[..preset_cap], &[], &[]);
+    let with_presets = render(payload.request, "", &payload.available_presets[..preset_cap], &[], &[]);
     if with_presets.chars().count() <= MAX_STATE_CHARS {
         return with_presets;
     }
 
     let shorter_req = clip(payload.request, 800);
-    render(&shorter_req, &payload.available_presets[..preset_cap], &[], &[])
+    render(&shorter_req, "", &payload.available_presets[..preset_cap], &[], &[])
 }
 
 /// Build the `TypeSafe` Jev `/v1/systemone` request (`state`, `questions`, `candidateMap`).
@@ -938,6 +962,7 @@ pub fn build_jev_request(params: &Value) -> Value {
     }
     let request = clip(&s_field(params, "request"), 2400);
     let workspace_hint = clip(&s_field(params, "workspaceHint"), 300);
+    let prior_handoff = clip(&s_field(params, "priorHandoff"), 500);
     let scope_hints = params.get("scopeHints").cloned().unwrap_or_else(|| json!({}));
     let supplied_cands = params
         .get("candidateSkills")
@@ -978,6 +1003,7 @@ pub fn build_jev_request(params: &Value) -> Value {
         role: &inv.role,
         request: &request,
         workspace: &workspace_hint,
+        prior_handoff: &prior_handoff,
         harness: &inv.harness_modes,
         available_tool_groups: &group_lines,
         available_presets: &preset_lines,
@@ -1171,6 +1197,38 @@ pub fn build_jev_request(params: &Value) -> Value {
     })
 }
 
+fn explicit_command_groups(studio: &str, scope_hints: &Value) -> BTreeSet<String> {
+    let mut set = BTreeSet::new();
+    let Some(cmds) = scope_hints.get("explicitCommands").and_then(Value::as_array) else {
+        return set;
+    };
+    for c in cmds {
+        let low = c.as_str().map(str::trim).unwrap_or("").to_ascii_lowercase();
+        match (studio, low.as_str()) {
+            ("base", "/design" | "/brand" | "/component") => {
+                set.insert("design".to_string());
+            }
+            ("base", "/plugin") => {
+                set.insert("plugins".to_string());
+            }
+            ("base", "/managers" | "/manager") => {
+                set.insert("managers".to_string());
+            }
+            ("base", "/skill-creator") => {
+                set.insert("skills".to_string());
+            }
+            ("design", "/design" | "/brand") => {
+                set.insert("design_lib".to_string());
+            }
+            ("design", "/font") => {
+                set.insert("scaffold".to_string());
+            }
+            _ => {}
+        }
+    }
+    set
+}
+
 fn scope_unlocked_groups(studio: &str, scope_hints: &Value) -> BTreeSet<String> {
     let mut set = BTreeSet::new();
     let flag = |k: &str| scope_hints.get(k).and_then(Value::as_bool) == Some(true);
@@ -1180,6 +1238,9 @@ fn scope_unlocked_groups(studio: &str, scope_hints: &Value) -> BTreeSet<String> 
                 if flag(k) {
                     set.insert(k.to_string());
                 }
+            }
+            if flag("webResearch") {
+                set.insert("web_research".to_string());
             }
         }
         "design" => {
@@ -1257,10 +1318,11 @@ pub fn decode_jev_route(params: &Value) -> RoutePlan {
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
 
-    let mut unlocked_groups = scope_unlocked_groups(&inv.studio, &scope_hints);
+    // Let Jev decide gated tool groups cleanly; only explicit slash commands pre-seed groups.
+    let mut unlocked_groups = explicit_command_groups(&inv.studio, &scope_hints);
     for g in &inv.tool_groups {
         if let Some(p) = noul_prob(answers.get(&g.question_name))
-            && p >= 0.60
+            && p >= 0.55
         {
             unlocked_groups.insert(g.id.clone());
         }
@@ -1393,6 +1455,23 @@ pub fn decode_jev_route(params: &Value) -> RoutePlan {
     }
 }
 
+fn is_short_continuation(req_lower: &str) -> bool {
+    let norm = req_lower
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    matches!(
+        norm.as_str(),
+        "continue"
+            | "keep going"
+            | "resume"
+            | "pick up"
+            | "pick up where we left off"
+            | "where we left off"
+            | "next step"
+    )
+}
+
 /// Deterministic offline route fallback when `TypeSafe` Jev is disconnected, disabled, or times out.
 #[must_use]
 #[allow(clippy::too_many_lines)]
@@ -1414,11 +1493,26 @@ pub fn route_offline(params: &Value) -> RoutePlan {
         .map_or(&[][..], Vec::as_slice);
 
     let mut unlocked_groups = scope_unlocked_groups(&inv.studio, &scope_hints);
+    unlocked_groups.extend(explicit_command_groups(&inv.studio, &scope_hints));
+
+    if is_short_continuation(&req_lower)
+        && let Some(arr) = params.get("priorHandoffGroups").and_then(Value::as_array)
+    {
+        for g_val in arr {
+            if let Some(gid) = g_val.as_str().map(str::trim)
+                && inv.tool_groups.iter().any(|g| g.id == gid)
+            {
+                unlocked_groups.insert(gid.to_string());
+            }
+        }
+    }
 
     // Lexical fallback triggers for tool groups across the 3 studios
     for g in &inv.tool_groups {
         let matched = match (inv.studio.as_str(), g.id.as_str()) {
+            ("base", "web_research") => contains_any(&req_lower, &["search", "lookup", "research", "scout", "github", "docs", "documentation", "latest", "best practices", "http://", "https://", "fetch", "url", "image", "photo", "wikimedia", "web", "online", "api docs"]),
             ("base", "web") => contains_any(&req_lower, &["html", "css", "web", "page", "ui", "landing", "dashboard", "component", "layout", "contrast", "audit", "dom", "frontend", "react", "svg", "slide", "chart"]),
+            ("base", "jobs") => contains_any(&req_lower, &["background job", "job_output", "job_kill", "job_input", "running job"]),
             ("base", "browser") => contains_any(&req_lower, &["browser", "http://", "https://", "localhost", "navigate", "click", "scrape", "screenshot", "login", "form", "dom"]),
             ("base", "design") => contains_any(&req_lower, &["design system", "design.md", "brand", "palette", "slide deck", "typography"]),
             ("base", "skills") => contains_any(&req_lower, &["save skill", "skill_save", "create skill", "make a skill", "skill.md"]),
@@ -1641,6 +1735,289 @@ pub fn resolve_unlocks(studio: &str, role: &str, requested: &[String]) -> Value 
     })
 }
 
+fn is_list_request(norm: &str) -> bool {
+    matches!(
+        norm,
+        "list"
+            | "list all"
+            | "list tools"
+            | "list skills"
+            | "list presets"
+            | "list resources"
+            | "list capabilities"
+            | "what tools"
+            | "what skills"
+            | "show capabilities"
+            | "capabilities"
+    ) || norm.starts_with("list all ")
+        || norm.starts_with("show all ")
+        || norm.starts_with("what tools ")
+        || norm.starts_with("what skills ")
+}
+
+fn infer_list_include(norm: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (kw, sec) in [
+        ("skill", "skills"),
+        ("tool", "tools"),
+        ("preset", "presets"),
+        ("resource", "resources"),
+        ("brand", "resources"),
+        ("harness", "harness"),
+    ] {
+        if norm.contains(kw) && !out.iter().any(|s| s == sec) {
+            out.push(sec.to_string());
+        }
+    }
+    out
+}
+
+/// Normalize simplified `{ need }` or legacy `{ action, intent, unlock_tools, include }` `smart_call` args.
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn parse_smart_call(params: &Value) -> Value {
+    let args = params.get("args").unwrap_or(&Value::Null);
+    let inv: CapabilityInventory = serde_json::from_value(
+        params.get("inventory").cloned().unwrap_or_else(|| json!({})),
+    )
+    .unwrap_or_else(|_| build_inventory(params));
+
+    let raw_need = ["need", "intent", "query", "request"]
+        .iter()
+        .find_map(|k| {
+            args.get(*k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("");
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let mut explicit_unlock: Vec<String> = Vec::new();
+    for k in ["unlock_tools", "unlock"] {
+        if let Some(arr) = args.get(k).and_then(Value::as_array) {
+            for v in arr {
+                if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty())
+                    && !explicit_unlock.contains(&s.to_string())
+                {
+                    explicit_unlock.push(s.to_string());
+                }
+            }
+        }
+    }
+
+    let need_norm = raw_need
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+
+    let mode = if action == "list"
+        || (raw_need.is_empty() && explicit_unlock.is_empty())
+        || is_list_request(&need_norm)
+    {
+        "list"
+    } else if action == "unlock" {
+        "unlock"
+    } else {
+        "route"
+    };
+
+    let mut include = str_vec(args.get("include"));
+    if mode == "list" && include.is_empty() && !need_norm.is_empty() && need_norm != "list" && need_norm != "list all" {
+        include = infer_list_include(&need_norm);
+    }
+
+    let load_skills = args.get("load_skills").and_then(Value::as_bool) != Some(false)
+        && args.get("include_bodies").and_then(Value::as_bool) != Some(false);
+    let max_skills = args
+        .get("max_skills")
+        .and_then(Value::as_u64)
+        .map_or(2, |n| n.min(3));
+
+    let wants_handoff = contains_any(
+        &need_norm,
+        &["handoff", "previous session", "last session", "session state"],
+    );
+
+    let mut direct_skill_ids: Vec<String> = Vec::new();
+    let mut direct_resource_ids: Vec<String> = Vec::new();
+    if mode == "route" && !raw_need.is_empty() {
+        for raw_tok in raw_need.split_whitespace() {
+            let clean = raw_tok.trim_matches(|c: char| {
+                matches!(
+                    c,
+                    ',' | ';' | '`' | '\'' | '"' | '(' | ')' | '[' | ']' | '{' | '}' | '.' | '!' | '?'
+                )
+            });
+            if clean.is_empty() {
+                continue;
+            }
+            for g in &inv.tool_groups {
+                if (g.id.eq_ignore_ascii_case(clean)
+                    || g.tools.iter().any(|t| t.eq_ignore_ascii_case(clean)))
+                    && !explicit_unlock.iter().any(|x| x.eq_ignore_ascii_case(clean))
+                {
+                    explicit_unlock.push(clean.to_string());
+                }
+            }
+            if let Some(sk) = inv.skills.iter().find(|s| s.id.eq_ignore_ascii_case(clean))
+                && !direct_skill_ids.contains(&sk.id)
+            {
+                direct_skill_ids.push(sk.id.clone());
+            }
+            if let Some(res) = inv.resources.iter().find(|r| r.id.eq_ignore_ascii_case(clean))
+                && !direct_resource_ids.contains(&res.id)
+            {
+                direct_resource_ids.push(res.id.clone());
+            }
+        }
+    }
+
+    json!({
+        "mode": mode,
+        "need": raw_need,
+        "include": include,
+        "explicitUnlock": explicit_unlock,
+        "directSkillIds": direct_skill_ids,
+        "directResourceIds": direct_resource_ids,
+        "loadSkills": load_skills,
+        "maxSkills": max_skills,
+        "wantsHandoff": wants_handoff,
+    })
+}
+
+/// Format a compact, zero-duplication response object for `smart_call`.
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn format_smart_call_result(params: &Value) -> Value {
+    let mut out = Map::new();
+    out.insert("ok".into(), json!(true));
+    let source = s_field(params, "source");
+    out.insert(
+        "source".into(),
+        json!(if source.is_empty() { "jev" } else { &source }),
+    );
+
+    let unlocked_tools = str_vec(params.get("unlockedTools"));
+    let unlocked_groups = str_vec(params.get("unlockedGroups"));
+    if !unlocked_tools.is_empty() {
+        out.insert("injectedTools".into(), json!(unlocked_tools));
+    }
+    if !unlocked_groups.is_empty() {
+        out.insert("injectedGroups".into(), json!(unlocked_groups));
+    }
+
+    let mut budget = MAX_TOTAL_ROUTE_CHARS;
+    if let Some(skills_arr) = params.get("loadedSkills").and_then(Value::as_array) {
+        let mut compacted = Vec::new();
+        for sk in skills_arr.iter().take(3) {
+            let id = s_field(sk, "id");
+            if id.is_empty() {
+                continue;
+            }
+            let title = s_field(sk, "title");
+            let body_raw = sk.get("body").and_then(Value::as_str).unwrap_or("").trim();
+            if body_raw.is_empty() {
+                compacted.push(json!({ "id": id, "title": title }));
+                continue;
+            }
+            if budget < 200 {
+                continue;
+            }
+            let take_cap = MAX_INLINE_SKILL_CHARS.min(budget);
+            let clipped = clip(body_raw, take_cap);
+            budget = budget.saturating_sub(clipped.chars().count());
+            compacted.push(json!({ "id": id, "title": title, "body": clipped }));
+        }
+        if !compacted.is_empty() {
+            out.insert("skills".into(), Value::Array(compacted));
+        }
+    }
+
+    if let Some(res_arr) = params.get("loadedResources").and_then(Value::as_array) {
+        let mut compacted = Vec::new();
+        for r in res_arr.iter().take(2) {
+            let id = s_field(r, "id");
+            if id.is_empty() || budget < 200 {
+                continue;
+            }
+            let body_raw = r.get("body").and_then(Value::as_str).unwrap_or("").trim();
+            if body_raw.is_empty() {
+                continue;
+            }
+            let take_cap = MAX_INLINE_SKILL_CHARS.min(budget);
+            let clipped = clip(body_raw, take_cap);
+            budget = budget.saturating_sub(clipped.chars().count());
+            compacted.push(json!({ "id": id, "body": clipped }));
+        }
+        if !compacted.is_empty() {
+            out.insert("resources".into(), Value::Array(compacted));
+        }
+    } else {
+        let res_ids = str_vec(params.get("selectedResources"));
+        if !res_ids.is_empty() {
+            out.insert("resources".into(), json!(res_ids));
+        }
+    }
+
+    let presets = str_vec(params.get("presets"));
+    if !presets.is_empty() {
+        out.insert("presets".into(), json!(presets));
+    }
+
+    if let Some(sugs) = params.get("suggestedSkills").and_then(Value::as_array) {
+        let lines: Vec<Value> = sugs
+            .iter()
+            .take(4)
+            .filter_map(|s| {
+                let id = s_field(s, "id");
+                if id.is_empty() {
+                    return None;
+                }
+                let u = s_field(s, "use");
+                Some(json!(if u.is_empty() { id } else { format!("{id}: {}", clip(&u, 80)) }))
+            })
+            .collect();
+        if !lines.is_empty() {
+            out.insert("suggestedSkills".into(), Value::Array(lines));
+        }
+    }
+
+    if let Some(handoff) = params.get("handoff").filter(|v| v.is_object()) {
+        out.insert("handoff".into(), handoff.clone());
+    }
+
+    let mut summary_parts = Vec::new();
+    if !unlocked_tools.is_empty() {
+        summary_parts.push(format!(
+            "Injected tools (active next step): {}",
+            unlocked_tools.join(", ")
+        ));
+    }
+    if out.contains_key("skills") {
+        summary_parts.push("matching skills loaded above".to_string());
+    }
+    if out.contains_key("resources") {
+        summary_parts.push("studio resources loaded above".to_string());
+    }
+    if out.contains_key("handoff") {
+        summary_parts.push("previous session handoff included".to_string());
+    }
+    let note = if summary_parts.is_empty() {
+        "No extra gated tools or skills were needed for this request.".to_string()
+    } else {
+        format!("{}.", summary_parts.join("; "))
+    };
+    out.insert("note".into(), json!(note));
+    Value::Object(out)
+}
+
 /// Format a compact `[Zenith Jev Route]` context block injected into the turn user message or subagent brief.
 #[must_use]
 pub fn format_route_note(params: &Value) -> String {
@@ -1655,10 +2032,15 @@ pub fn format_route_note(params: &Value) -> String {
         .get("loadedSkills")
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
+    let loaded_resources = params
+        .get("loadedResources")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
     let has_payload = !plan.unlocked_groups.is_empty()
         || !plan.selected_presets.is_empty()
         || !plan.selected_resources.is_empty()
         || !loaded.is_empty()
+        || !loaded_resources.is_empty()
         || !plan.suggested_skills.is_empty()
         || plan.execution_tier.is_some()
         || plan.workflow_kind.is_some()
@@ -1685,7 +2067,7 @@ pub fn format_route_note(params: &Value) -> String {
 
     if !plan.unlocked_groups.is_empty() {
         lines.push(format!(
-            "Unlocked tool groups: {} ({})",
+            "Auto-injected tools: {} ({})",
             plan.unlocked_groups.join(", "),
             plan.unlocked_tools.join(", ")
         ));
@@ -1693,7 +2075,7 @@ pub fn format_route_note(params: &Value) -> String {
     if !plan.selected_presets.is_empty() {
         lines.push(format!("Recommended presets: {}", plan.selected_presets.join(", ")));
     }
-    if !plan.selected_resources.is_empty() {
+    if !plan.selected_resources.is_empty() && loaded_resources.is_empty() {
         lines.push(format!("Matched resources: {}", plan.selected_resources.join(", ")));
     }
 
@@ -1716,6 +2098,23 @@ pub fn format_route_note(params: &Value) -> String {
         }
     }
 
+    if !loaded_resources.is_empty() {
+        lines.push("Pre-loaded studio resources (already active):".to_string());
+        for r in loaded_resources.iter().take(2) {
+            let id = s_field(r, "id");
+            let body = r.get("body").and_then(Value::as_str).unwrap_or("").trim();
+            if id.is_empty() || body.is_empty() || budget < 200 {
+                continue;
+            }
+            let take_cap = MAX_INLINE_SKILL_CHARS.min(budget);
+            let clipped = clip(body, take_cap);
+            budget = budget.saturating_sub(clipped.chars().count());
+            let mut block = String::new();
+            let _ = writeln!(block, "### Resource: {id}\n{clipped}");
+            lines.push(block.trim_end().to_string());
+        }
+    }
+
     if !plan.suggested_skills.is_empty() {
         let sugs: Vec<String> = plan
             .suggested_skills
@@ -1727,7 +2126,7 @@ pub fn format_route_note(params: &Value) -> String {
 
     let fallback_tool = if plan.studio == "design" { "skill" } else { "get_skill" };
     lines.push(format!(
-        "Need more skills, tools, or studio resources? Call smart_call {{ intent }} (or {fallback_tool} directly)."
+        "Need another tool, skill, or resource? Call smart_call({{ need: \"...\" }}) FIRST (or {fallback_tool} directly)."
     ));
 
     lines.join("\n")
@@ -1748,6 +2147,24 @@ mod tests {
     }
 
     #[test]
+    fn core_tools_place_smart_call_first_across_all_three_studios() {
+        for studio in ["base", "design", "skillcreator"] {
+            let inv = build_inventory(&json!({ "studio": studio, "role": "main" }));
+            assert_eq!(
+                inv.core_tools.first().map(String::as_str),
+                Some("smart_call"),
+                "{studio} must place smart_call at index 0"
+            );
+            let inv_plan = build_inventory(&json!({ "studio": studio, "role": "main", "plan": true }));
+            assert_eq!(
+                inv_plan.core_tools.first().map(String::as_str),
+                Some("smart_call"),
+                "{studio} plan mode must place smart_call at index 0"
+            );
+        }
+    }
+
+    #[test]
     fn jev_request_respects_32_question_cap_and_valid_names() {
         let skills: Vec<Value> = (0..30)
             .map(|i| json!({ "id": format!("skill-{i}"), "title": format!("Skill {i}"), "use": "Use when testing." }))
@@ -1762,10 +2179,12 @@ mod tests {
         let req = build_jev_request(&json!({
             "inventory": inv,
             "request": "Build an API endpoint and check the landing page",
+            "priorHandoff": "Last goal: build auth API",
         }));
         let qs = req["questions"].as_array().expect("questions array");
         assert!(!qs.is_empty() && qs.len() <= 32);
         assert!(req["state"].as_str().unwrap_or("").contains("availableSkills"));
+        assert!(req["state"].as_str().unwrap_or("").contains("priorHandoff"));
     }
 
     #[test]
@@ -1779,6 +2198,7 @@ mod tests {
         let decoded = decode_jev_route(&json!({
             "inventory": inv,
             "candidateMap": [{ "question": "cand_skill_0", "id": "pitch-deck", "title": "Pitch Deck", "use": "Use when building slides." }],
+            "scopeHints": { "web": true, "explicitCommands": ["/design"] },
             "answers": {
                 "need_export": { "type": "noul", "noul": 0.91 },
                 "cand_skill_0": { "type": "noul", "noul": 0.88 },
@@ -1788,6 +2208,8 @@ mod tests {
         }));
         assert_eq!(decoded.source, "jev");
         assert!(decoded.unlocked_groups.contains(&"export".to_string()));
+        assert!(decoded.unlocked_groups.contains(&"design_lib".to_string()));
+        assert!(!decoded.unlocked_groups.contains(&"web".to_string()), "loose regex scopeHints.web must not override Jev");
         assert!(decoded.unlocked_tools.contains(&"export_artifact".to_string()));
         assert_eq!(decoded.selected_skills[0].id, "pitch-deck");
         assert_eq!(decoded.selected_resources, vec!["brand:linear"]);
@@ -1798,6 +2220,57 @@ mod tests {
         }));
         assert_eq!(offline.source, "offline");
         assert!(offline.unlocked_groups.contains(&"export".to_string()));
+    }
+
+    #[test]
+    fn parse_smart_call_and_compact_result_work_across_plain_and_legacy_inputs() {
+        let inv = build_inventory(&json!({
+            "studio": "design",
+            "role": "main",
+            "skills": [{ "id": "pitch-deck", "title": "Pitch Deck", "use": "Build slides." }],
+            "resources": [{ "id": "brand:linear", "kind": "brand", "label": "Linear" }],
+        }));
+        let list_all = parse_smart_call(&json!({ "inventory": inv, "args": { "need": "list" } }));
+        assert_eq!(list_all["mode"], "list");
+        assert_eq!(list_all["include"].as_array().map(Vec::len), Some(0));
+
+        let list_sk = parse_smart_call(&json!({ "inventory": inv, "args": { "need": "list skills" } }));
+        assert_eq!(list_sk["mode"], "list");
+        assert_eq!(list_sk["include"], json!(["skills"]));
+
+        let direct = parse_smart_call(&json!({
+            "inventory": inv,
+            "args": { "need": "unlock export_artifact and brand:linear for pitch-deck." }
+        }));
+        assert_eq!(direct["mode"], "route");
+        assert_eq!(direct["explicitUnlock"], json!(["export_artifact"]));
+        assert_eq!(direct["directSkillIds"], json!(["pitch-deck"]));
+        assert_eq!(direct["directResourceIds"], json!(["brand:linear"]));
+
+        let handoff = parse_smart_call(&json!({
+            "inventory": inv,
+            "args": { "need": "get previous session handoff" }
+        }));
+        assert_eq!(handoff["wantsHandoff"], true);
+
+        let legacy = parse_smart_call(&json!({
+            "inventory": inv,
+            "args": { "action": "unlock", "unlock_tools": ["export_artifact"] }
+        }));
+        assert_eq!(legacy["mode"], "unlock");
+        assert_eq!(legacy["explicitUnlock"], json!(["export_artifact"]));
+
+        let formatted = format_smart_call_result(&json!({
+            "source": "jev",
+            "unlockedGroups": ["export"],
+            "unlockedTools": ["export_artifact"],
+            "loadedSkills": [{ "id": "pitch-deck", "title": "Pitch Deck", "body": "Slide rules." }],
+            "loadedResources": [{ "id": "brand:linear", "body": "# Linear\nDark precision." }],
+        }));
+        assert_eq!(formatted["ok"], true);
+        assert_eq!(formatted["injectedTools"], json!(["export_artifact"]));
+        assert!(formatted.get("routeNote").is_none());
+        assert_eq!(formatted["resources"][0]["id"], "brand:linear");
     }
 
     #[test]
@@ -1838,7 +2311,7 @@ mod tests {
     }
 
     #[test]
-    fn format_route_note_skips_empty_offline_and_renders_routed() {
+    fn format_route_note_skips_empty_offline_and_renders_resources() {
         let inv = build_inventory(&json!({
             "studio": "base",
             "role": "main",
@@ -1856,11 +2329,17 @@ mod tests {
         let jev_empty = RoutePlan {
             enabled: true,
             source: "jev".to_string(),
-            studio: "base".to_string(),
+            studio: "design".to_string(),
             ..RoutePlan::default()
         };
-        let jev_note = format_route_note(&json!({ "plan": jev_empty, "loadedSkills": [] }));
+        let jev_note = format_route_note(&json!({
+            "plan": jev_empty,
+            "loadedSkills": [],
+            "loadedResources": [{ "id": "brand:linear", "body": "# Linear tokens" }]
+        }));
         assert!(jev_note.contains("[Zenith Jev Route"));
+        assert!(jev_note.contains("### Resource: brand:linear"));
+        assert!(jev_note.contains("smart_call({ need: \"...\" }) FIRST"));
     }
 
     #[test]

@@ -1005,14 +1005,10 @@ pub fn build_claude_spec(p: &Value) -> Value {
             p.get("bridgeScript").and_then(Value::as_str),
             p.get("bridgeRun").and_then(Value::as_str),
         ) {
-        let allowed: Vec<String> = tool_names
-            .iter()
-            .map(|n| format!("mcp__zenith__{n}"))
-            .collect();
         args.push("--mcp-config".to_string());
         args.push(cfg_path.to_string());
         args.push("--allowedTools".to_string());
-        args.push(allowed.join(","));
+        args.push("mcp__zenith__*".to_string());
         Value::String(
             json!({
                 "mcpServers": {

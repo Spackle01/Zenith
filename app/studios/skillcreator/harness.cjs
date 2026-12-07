@@ -56,10 +56,10 @@ function defsFor(role, opts = {}, baseCtx) {
   const readNative = (nd.readDefs || []).filter((d) => d.name !== 'github_search' || policy.research);
   if (opts.plan) {
     return [
+      ...smartCallDefs,
       ...skillTools.readDefs,
       ...readNative,
       ...(policy.research ? webDefs : []),
-      ...smartCallDefs,
       shared.TODO,
     ];
   }
@@ -76,10 +76,10 @@ function defsFor(role, opts = {}, baseCtx) {
       ]
     : (nd.defs || []);
   return [
+    ...smartCallDefs,
     ...skillTools.defs,
     ...nativeList,
     ...(policy.research ? webDefs : []),
-    ...smartCallDefs,
     shared.TODO,
     shared.GOAL_SET,
     shared.PRESENT,

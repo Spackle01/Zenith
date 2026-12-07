@@ -4,9 +4,22 @@ use serde_json::{Value, json};
 use std::collections::{BTreeSet, VecDeque};
 
 const MAX_SIGS: usize = 40;
-const GATED_BASE: &[&str] = &["page_check", "page_audit", "skill_save"];
+const GATED_BASE: &[&str] = &[
+    "page_check",
+    "page_audit",
+    "skill_save",
+    "web_search",
+    "web_fetch",
+    "image_search",
+    "job_output",
+    "job_input",
+    "job_kill",
+];
 const GATED_DESIGN: &[&str] = &[
     "shell",
+    "job_output",
+    "job_input",
+    "job_kill",
     "web_search",
     "web_fetch",
     "image_search",
@@ -71,6 +84,19 @@ pub fn unlock_from(studio: &str, name: &str, args: &Value, result: &Value) -> Ve
         if is_web_file_mention(&text) {
             out.push("page_check".to_string());
             out.push("page_audit".to_string());
+        }
+    } else if name == "shell" && matches!(studio, "base" | "design") {
+        let r_low = match result {
+            Value::String(s) => s.to_ascii_lowercase(),
+            other => other.to_string().to_ascii_lowercase(),
+        };
+        if r_low.contains("job_output")
+            || r_low.contains("background job")
+            || r_low.contains("started job ")
+        {
+            out.push("job_output".to_string());
+            out.push("job_input".to_string());
+            out.push("job_kill".to_string());
         }
     } else if matches!(name, "get_skill" | "skill_get" | "skill")
         && result.get("error").is_none()
@@ -195,6 +221,49 @@ impl SessionGuard {
     }
 }
 
+/// Check if an unlisted tool belongs to an allowed gated group for `(studio, role, plan, solo)`.
+#[must_use]
+pub fn can_auto_unlock(params: &Value) -> Value {
+    let studio = params
+        .get("studio")
+        .and_then(Value::as_str)
+        .unwrap_or("base")
+        .trim()
+        .to_ascii_lowercase();
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if !crate::jev_router::is_active_studio(&studio) || name.is_empty() {
+        return json!({ "allowed": false });
+    }
+    let role = params.get("role").and_then(Value::as_str).unwrap_or("main");
+    let plan = params.get("plan").and_then(Value::as_bool).unwrap_or(false);
+    let solo = params.get("solo").and_then(Value::as_bool).unwrap_or(false);
+    let has_decision = params
+        .get("hasDecision")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let inv = crate::jev_router::build_inventory(&json!({
+        "studio": studio,
+        "role": role,
+        "plan": plan,
+        "solo": solo,
+        "hasDecision": has_decision,
+    }));
+    for g in &inv.tool_groups {
+        if g.tools.iter().any(|t| t.eq_ignore_ascii_case(name)) {
+            return json!({
+                "allowed": true,
+                "group": g.id,
+                "tools": g.tools,
+            });
+        }
+    }
+    json!({ "allowed": false })
+}
+
 /// Compute active tool-group flags across `base`, `design`, and `skillcreator`.
 #[must_use]
 #[allow(clippy::too_many_lines)]
@@ -212,8 +281,13 @@ pub fn studio_tool_policy(params: &Value) -> Value {
     let plan = opts.get("plan").and_then(Value::as_bool) == Some(true);
     let solo = opts.get("solo").and_then(Value::as_bool) == Some(true);
     let portion = opts.get("portion").and_then(Value::as_bool) == Some(true);
+    let jev_routed = opts.get("jevRouted").and_then(Value::as_bool) == Some(true);
     let browser_open = params
         .get("browserOpen")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let has_jobs = params
+        .get("hasJobs")
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
@@ -235,25 +309,50 @@ pub fn studio_tool_policy(params: &Value) -> Value {
         }
     }
 
+    let mut explicit_cmds: BTreeSet<String> = BTreeSet::new();
+    if let Some(arr) = opts.get("explicitCommands").and_then(Value::as_array) {
+        for v in arr {
+            if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                explicit_cmds.insert(s.to_ascii_lowercase());
+            }
+        }
+    }
+
     let opt_flag = |k: &str| opts.get(k).and_then(Value::as_bool) == Some(true);
+    let regex_flag = |k: &str| !jev_routed && opt_flag(k);
     let has_tool = |t: &str| unlocked.contains(&t.to_ascii_lowercase());
     let has_any = |tools: &[&str]| tools.iter().any(|t| has_tool(t));
 
     let smart_call = matches!(studio, "base" | "design" | "skillcreator") && !portion;
+    let jobs = !scoped || has_jobs || has_any(&["job_output", "job_input", "job_kill"]);
 
     match studio {
         "design" => {
-            let shell = !scoped || opt_flag("shell") || has_any(&["shell", "job_output", "job_input", "job_kill"]);
-            let web = !scoped || opt_flag("web") || has_any(&["web_search", "web_fetch", "image_search"]);
-            let design_lib = !scoped || opt_flag("design_lib") || opt_flag("design") || has_any(&["design_list", "design_get", "design_use", "design_save"]);
-            let scaffold = !scoped || opt_flag("scaffold") || has_tool("scaffold");
-            let tweaks = !scoped || opt_flag("tweaks") || has_tool("tweaks");
-            let ui_kit = !scoped || opt_flag("ui_kit") || has_tool("decompose_to_ui_kit");
-            let export = !scoped || opt_flag("export") || has_tool("export_artifact");
+            let shell = !scoped
+                || regex_flag("shell")
+                || has_any(&["shell", "job_output", "job_input", "job_kill"]);
+            let web = !scoped
+                || regex_flag("web")
+                || has_any(&["web_search", "web_fetch", "image_search"]);
+            let design_lib = !scoped
+                || regex_flag("design_lib")
+                || regex_flag("design")
+                || explicit_cmds.contains("/design")
+                || explicit_cmds.contains("/brand")
+                || has_any(&["design_list", "design_get", "design_use", "design_save"]);
+            let scaffold = !scoped
+                || regex_flag("scaffold")
+                || explicit_cmds.contains("/font")
+                || has_tool("scaffold");
+            let tweaks = !scoped || regex_flag("tweaks") || has_tool("tweaks");
+            let ui_kit =
+                !scoped || regex_flag("ui_kit") || has_tool("decompose_to_ui_kit");
+            let export = !scoped || regex_flag("export") || has_tool("export_artifact");
             json!({
                 "studio": "design",
                 "smartCall": smart_call,
                 "shell": shell && !plan,
+                "jobs": jobs && !plan,
                 "web": web && !plan,
                 "designLib": design_lib,
                 "scaffold": scaffold && !plan,
@@ -263,9 +362,14 @@ pub fn studio_tool_policy(params: &Value) -> Value {
             })
         }
         "skillcreator" => {
-            let research = !scoped || opt_flag("research") || has_any(&["web_search", "web_fetch", "github_search"]);
-            let github_import = !scoped || opt_flag("github_import") || has_tool("skill_import_github");
-            let manage = !scoped || opt_flag("manage") || has_any(&["skill_rename", "skill_delete"]);
+            let research = !scoped
+                || regex_flag("research")
+                || has_any(&["web_search", "web_fetch", "github_search"]);
+            let github_import =
+                !scoped || regex_flag("github_import") || has_tool("skill_import_github");
+            let manage = !scoped
+                || regex_flag("manage")
+                || has_any(&["skill_rename", "skill_delete"]);
             json!({
                 "studio": "skillcreator",
                 "smartCall": smart_call,
@@ -275,20 +379,78 @@ pub fn studio_tool_policy(params: &Value) -> Value {
             })
         }
         _ => {
-            let web = !scoped || opt_flag("web") || has_any(&["page_check", "page_audit"]);
-            let browser = !scoped || opt_flag("browser") || browser_open || has_tool("browser_snapshot");
-            let design = !scoped || opt_flag("design") || has_any(&["design_list", "design_get", "design_use", "design_save"]);
-            let plugins = !scoped || opt_flag("plugins") || has_any(&["plugin_list", "plugin_read", "plugin_write", "plugin_reload", "connect_mcp"]);
-            let managers = !scoped || opt_flag("managers") || has_any(&["manager_list", "manager_get", "manager_save"]);
-            let skill_save = !scoped || opt_flag("skills") || opt_flag("skillWriter") || has_tool("skill_save");
-            let portions = !scoped || opt_flag("portions") || has_tool("team_portions");
-            let decision = opt_flag("decision") || (!plan && has_tool("decision_ask") && opt_flag("hasDecision"));
+            let web = !scoped || regex_flag("web") || has_any(&["page_check", "page_audit"]);
+            let web_research = !scoped
+                || regex_flag("webResearch")
+                || has_any(&["web_search", "web_fetch", "image_search"]);
+            let browser = !scoped
+                || regex_flag("browser")
+                || browser_open
+                || has_any(&[
+                    "browser_open",
+                    "browser_snapshot",
+                    "browser_click",
+                    "browser_type",
+                    "browser_key",
+                    "browser_scroll",
+                    "browser_select",
+                    "browser_eval",
+                    "browser_screenshot",
+                    "browser_tabs",
+                    "browser_close",
+                ]);
+            let browser_open_tool = !scoped || browser;
+            let design = !scoped
+                || regex_flag("design")
+                || explicit_cmds.contains("/design")
+                || explicit_cmds.contains("/brand")
+                || explicit_cmds.contains("/component")
+                || has_any(&["design_list", "design_get", "design_use", "design_save"]);
+            let plugins = !scoped
+                || regex_flag("plugins")
+                || explicit_cmds.contains("/plugin")
+                || has_any(&[
+                    "plugin_list",
+                    "plugin_read",
+                    "plugin_write",
+                    "plugin_reload",
+                    "connect_mcp",
+                ]);
+            let managers = !scoped
+                || regex_flag("managers")
+                || explicit_cmds.contains("/managers")
+                || explicit_cmds.contains("/manager")
+                || has_any(&[
+                    "manager_list",
+                    "manager_get",
+                    "manager_save",
+                    "manager_node",
+                    "manager_section",
+                    "manager_delete",
+                    "manager_open",
+                ]);
+            let skill_save = !scoped
+                || regex_flag("skills")
+                || opt_flag("skillWriter")
+                || explicit_cmds.contains("/skill-creator")
+                || has_tool("skill_save");
+            let portions = !scoped || regex_flag("portions") || has_tool("team_portions");
+            let decision = (if role == "main" {
+                !jev_routed && opt_flag("decision")
+            } else {
+                opt_flag("decision")
+            }) || (!plan
+                && has_tool("decision_ask")
+                && (opt_flag("hasDecision") || opt_flag("decision")));
             json!({
                 "studio": "base",
                 "role": role,
                 "smartCall": smart_call,
                 "web": web && !plan,
+                "webResearch": web_research && !plan,
+                "jobs": jobs && !plan,
                 "browser": browser && !plan,
+                "browserOpenTool": browser_open_tool && !plan,
                 "design": design,
                 "plugins": plugins && role == "main" && !plan,
                 "managers": managers && role == "main",
@@ -305,10 +467,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unlock_from_detects_web_files_and_skill_mentions() {
+    fn unlock_from_detects_web_files_jobs_and_skill_mentions() {
         let unlocked = unlock_from("base", "write", &json!({ "path": "index.html" }), &json!("ok"));
         assert!(unlocked.contains(&"page_check".to_string()));
         assert!(unlocked.contains(&"page_audit".to_string()));
+
+        let jobs_unlocked = unlock_from(
+            "base",
+            "shell",
+            &json!({ "command": "npm run dev", "background": true }),
+            &json!("Started background job j1; poll with job_output."),
+        );
+        assert!(jobs_unlocked.contains(&"job_output".to_string()));
+        assert!(jobs_unlocked.contains(&"job_kill".to_string()));
 
         let design_unlocked = unlock_from(
             "design",
@@ -317,6 +488,42 @@ mod tests {
             &json!("Use export_artifact to write PDF"),
         );
         assert!(design_unlocked.contains(&"export_artifact".to_string()));
+    }
+
+    #[test]
+    fn jev_routed_suppresses_loose_regex_flags_and_can_auto_unlock_gates_safely() {
+        let pol = studio_tool_policy(&json!({
+            "studio": "base",
+            "role": "main",
+            "opts": {
+                "scoped": true,
+                "jevRouted": true,
+                "web": true,
+                "browser": true,
+                "decision": true,
+                "explicitCommands": ["/design"]
+            },
+            "jevUnlocked": ["web_search"]
+        }));
+        assert_eq!(pol["web"], false, "loose regex web suppressed when jevRouted");
+        assert_eq!(pol["browser"], false);
+        assert_eq!(pol["browserOpenTool"], false);
+        assert_eq!(pol["webResearch"], true, "jevUnlocked enables webResearch");
+        assert_eq!(pol["design"], true, "explicit /design honors slash command");
+        assert_eq!(pol["decision"], false, "decision gated by Jev when jevRouted");
+
+        let ok = can_auto_unlock(&json!({ "studio": "base", "role": "main", "plan": false, "name": "web_search" }));
+        assert_eq!(ok["allowed"], true);
+        assert_eq!(ok["group"], "web_research");
+
+        let plan_block = can_auto_unlock(&json!({ "studio": "base", "role": "main", "plan": true, "name": "browser_open" }));
+        assert_eq!(plan_block["allowed"], false);
+
+        let worker_block = can_auto_unlock(&json!({ "studio": "base", "role": "worker", "plan": false, "name": "plugin_list" }));
+        assert_eq!(worker_block["allowed"], false);
+
+        let trader_block = can_auto_unlock(&json!({ "studio": "trader", "role": "main", "plan": false, "name": "web_search" }));
+        assert_eq!(trader_block["allowed"], false);
     }
 
     #[test]

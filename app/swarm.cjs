@@ -18,7 +18,7 @@ const handWork = new Map(), pendingHand = new Map(), toolsCache = new Map(), las
 let mainModel = null, mainSink = null, mainOpts = {}, mainSignal = null, mainRequest = '';
 let emitT = 0, announceT = 0, releasing = Promise.resolve(), planSeq = 0, toolsCacheRev = -1;
 const orc = (op, params = {}) => rust.callSync('swarm.orch.' + op, params), infoOf = (caller) => orc('info', { caller }), roleOf = (caller) => infoOf(caller).role || null;
-const setAgentRoute = (id, routeNote = '', unlocked = []) => orc('set_agent_route', { id: String(id || ''), routeNote: String(routeNote || ''), unlocked: Array.isArray(unlocked) ? unlocked : [] });
+const setAgentRoute = (id, routeNote = '', unlocked = [], jevRouted = null) => orc('set_agent_route', { id: String(id || ''), routeNote: String(routeNote || ''), unlocked: Array.isArray(unlocked) ? unlocked : [], ...(jevRouted === null ? {} : { jevRouted: Boolean(jevRouted) }) });
 harness.setAgentUnlock((agent, tools) => {
   const r = orc('unlock_agent_tools', { id: String(agent || 'main'), tools: Array.isArray(tools) ? tools : [] });
   if (r && r.changed) toolsCache.clear();
@@ -82,7 +82,7 @@ function mail(who, text, fyi = false, read = null, allModes = false) {
   if (hasCb && r && r.callbackId != null) mailCbs.set(r.callbackId, read); changed();
 }
 const EMPTY_TOOLS = { defs: [], names: new Set() };
-const SCOPE_KEYS = ['scoped', 'plugins', 'managers', 'design', 'browser', 'skills', 'portions', 'web', 'fonts', 'video'];
+const SCOPE_KEYS = ['scoped', 'plugins', 'managers', 'design', 'browser', 'skills', 'portions', 'web', 'webResearch', 'fonts', 'video'];
 function toolsEntry(caller) {
   const inf = orc('info', { caller, toolCache: {
     studio: harness.studio(), decisionAvailable: Boolean(decision.available()),
@@ -96,11 +96,10 @@ function toolsEntry(caller) {
   const key = inf.toolCache.key + '|' + SCOPE_KEYS.map((k) => (mainOpts[k] ? 1 : 0)).join('');
   let hit = toolsCache.get(key);
   if (!hit) {
-    // Managers and workers get browser_open until a tab is open (then all browser tools, as for the lead);
-    // design tools stay, since presets build pages without the user naming a design system. The page checks
-    // and skill_save follow the conversation, as for the lead, or the agent's own work (harness unlockFrom).
+    // Subagents inherit Jev routing (`jevRouted`) or fallback scope flags.
     const jevUnlocked = Array.isArray(f.jevUnlocked) ? f.jevUnlocked : [];
-    const base = caller === 'main' ? mainOpts : { delegate: f.delegate, architect: f.architect, early: f.early, coach: f.coach, portion: f.portion, commands: f.commands, scoped: true, design: true, web: mainOpts.web, skills: mainOpts.skills, skillWriter: f.skillWriter };
+    const jevRouted = Boolean(f.jevRouted);
+    const base = caller === 'main' ? mainOpts : { delegate: f.delegate, architect: f.architect, early: f.early, coach: f.coach, portion: f.portion, commands: f.commands, scoped: true, jevRouted, design: !jevRouted, web: !jevRouted && mainOpts.web, skills: !jevRouted && mainOpts.skills, skillWriter: f.skillWriter, hasDecision: Boolean(decision.available()) };
     const defs = harness.defsFor(inf.role, { ...base, decision: f.decision, grant, jevUnlocked });
     hit = { defs, names: new Set(defs.map((d) => d.name)) }; toolsCache.set(key, hit);
   }
@@ -307,8 +306,8 @@ async function start(id) {
         hasDecision: Boolean(decision.available()),
         alreadyLoaded: Array.isArray(snapPre.skills) ? snapPre.skills : [],
       });
-      if (subRoute && (subRoute.routeNote || (Array.isArray(subRoute.unlockedTools) && subRoute.unlockedTools.length))) {
-        setAgentRoute(id, subRoute.routeNote || '', subRoute.unlockedTools || []);
+      if (subRoute && (subRoute.source === 'jev' || subRoute.routeNote || (Array.isArray(subRoute.unlockedTools) && subRoute.unlockedTools.length))) {
+        setAgentRoute(id, subRoute.routeNote || '', subRoute.unlockedTools || [], subRoute.source === 'jev');
         toolsCache.clear();
       }
     } catch {}
@@ -467,7 +466,27 @@ async function call(caller, rawName, args, signal, ctx) {
   if (!cls.role) return { error: 'Unknown agent.' };
   // skill_get is get_skill's old name: old chats and user skills still call it, so it is the same tool here too
   const name = cls.name === 'skill_get' && toolsEntry(caller).names.has('get_skill') ? 'get_skill' : cls.name;
-  args = args && typeof args === 'object' ? args : {}; if (!toolsEntry(caller).names.has(name)) return { error: 'The tool ' + name + ' is not available here.' };
+  args = args && typeof args === 'object' ? args : {};
+  if (!toolsEntry(caller).names.has(name)) {
+    const auto = rust.callSync('harness.policy.can_auto_unlock', {
+      studio: harness.studio(),
+      role: cls.role,
+      plan: Boolean(mainOpts.plan && caller === 'main'),
+      solo: Boolean(mainOpts.solo && caller === 'main'),
+      hasDecision: Boolean(decision.available()),
+      name,
+    });
+    if (auto && auto.allowed && Array.isArray(auto.tools) && auto.tools.length) {
+      orc('unlock_agent_tools', { id: caller, tools: auto.tools });
+      if (caller === 'main') harness.unlock(auto.tools);
+      toolsCache.clear();
+    } else {
+      return {
+        error: 'The tool ' + name + ' is not available here.' +
+          (jevRouter.ACTIVE_STUDIOS.has(harness.studio()) ? ' Call smart_call({ need: "..." }) if you need another capability.' : ''),
+      };
+    }
+  }
   if (!signal) signal = caller === 'main' ? mainSignal : agentAborts.get(caller)?.signal;
   const roster = caller === 'main' && name === 'write' ? await catalog.roster().catch(() => []) : [];
   const pre = orc('pre_call', { caller, name, args, ctx: ctxBase(), gateEnabled: process.env.ZENITH_GOAL_GATE === '1' || (process.env.ZENITH_GOAL_GATE !== '0' && !harness.isScratch()), publishNudgeMs: Number(process.env.ZENITH_PUBLISH_NUDGE_MS) || 0, hasRoster: roster.length > 0 });

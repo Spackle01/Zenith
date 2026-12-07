@@ -1337,7 +1337,7 @@ app.whenReady().then(async () => {
     !names('manager').includes('plugin_list') && !names('main', { plan: true }).includes('plugin_list') &&
     ['team_message', 'team_wait', 'board_post', 'board_read', 'write', 'shell', 'page_check', 'page_audit', 'web_search'].every((n) => names('manager').includes(n)) && !names('manager').includes('subagent_spawn') && !names('manager').includes('blueprint_write') && !names('manager').includes('team_start') &&
     names('manager', { delegate: true }).includes('subagent_spawn') && names('manager', { architect: true }).includes('blueprint_write') && !names('worker', { delegate: true, architect: true }).some((n) => n === 'subagent_spawn' || n === 'blueprint_write') &&
-    names('main', { plan: true }).join(',') === 'read,list,glob,grep,view_image,design_list,design_get,get_skill,manager_list,manager_get,smart_call,todo_write,ask_user', names('main', { plan: true }).join(','));
+    names('main', { plan: true }).join(',') === 'smart_call,read,list,glob,grep,view_image,design_list,design_get,get_skill,manager_list,manager_get,todo_write,ask_user', names('main', { plan: true }).join(','));
 
   const searchFolder = path.join(ws, 'search-fixture');
   for (const dir of ['.git', 'dist', 'node_modules', 'src']) {
@@ -1577,15 +1577,16 @@ app.whenReady().then(async () => {
   check('seeing a page in the project (a list, glob, grep or read that shows one) turns the page checks on too', afterLook.includes('page_check'), afterLook.join(','));
   fs.rmSync(path.join(ws, 'gate'), { recursive: true, force: true });
   const dctx = harness.createSessionContext({ studio: 'design', root: ws });
-  const dNames = (o) => dctx.defsFor('main', o).map((d) => d.name).filter((n) => /^design_(font|remotion)$|^skill_save$/.test(n));
-  const dPlain = dNames({ scoped: true, design: true, web: true }), dFont = dNames({ scoped: true, design: true, web: true, fonts: true });
-  const dVideo = dNames({ scoped: true, video: true }), dAnim = dNames({ scoped: true, format: 'animation' });
-  await dctx.call('main', 'get_skill', { id: 'custom-font-foundry' });
-  const dAfterSkill = dNames({ scoped: true, design: true, web: true });
-  check('the Design Studio offers the font foundry and the Remotion workflow for font or video work, or once a skill that uses one is read',
-    dPlain.length === 0 && dFont.join() === 'design_font' && dVideo.join() === 'design_remotion' && dAnim.join() === 'design_remotion'
-      && dAfterSkill.join() === 'design_font' && dNames({}).length === 3,
-    JSON.stringify({ dPlain, dFont, dVideo, dAnim, dAfterSkill, all: dNames({}) }));
+  const dNames = (o) => dctx.defsFor('main', o).map((d) => d.name).filter((n) => /^(scaffold|tweaks|decompose_to_ui_kit|export_artifact)$/.test(n));
+  const dPlain = dNames({ scoped: true }), dScaffold = dNames({ scoped: true, scaffold: true });
+  const dTweaks = dNames({ scoped: true, tweaks: true }), dKit = dNames({ scoped: true, ui_kit: true }), dExport = dNames({ scoped: true, export: true });
+  await dctx.call('main', 'skill', { name: 'artifact-composition' });
+  const dAfterSkill = dNames({ scoped: true });
+  check('the Design Studio gates scaffold, tweaks, ui_kit, and export until scoped flags or a skill unlocks them',
+    dPlain.length === 0 && dScaffold.join() === 'scaffold' && dTweaks.join() === 'tweaks'
+      && dKit.join() === 'decompose_to_ui_kit' && dExport.join() === 'export_artifact'
+      && dAfterSkill.includes('scaffold') && dNames({}).length === 4,
+    JSON.stringify({ dPlain, dScaffold, dTweaks, dKit, dExport, dAfterSkill, all: dNames({}) }));
   fs.rmSync(path.join(ws, 'solo.txt'), { force: true });
   const soloTodo = (status) => c('todo_write', { todos: [{ content: 'Verify solo.txt', status }] });
   mock.brain = (r) => {

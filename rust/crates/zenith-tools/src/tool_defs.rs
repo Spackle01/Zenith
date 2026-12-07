@@ -2354,35 +2354,13 @@ fn group_image() -> &'static Value {
 const RAW_SMART_CALL: &str = r#"[
   {
     "name": "smart_call",
-    "description": "Ask Jev (with live listing visibility over available skills, tools, presets, and studio resources) to retrieve matching skills, unlock tool groups, or list capabilities immediately on demand.",
+    "description": "FIRST tool to call whenever you want any extra tool, skill, design resource, or studio capability not currently shown. Describe what you need in plain words (e.g. \"open browser and test login\", \"export PDF\", \"brand:linear\", \"skill-creator\"), or pass \"list\" to see everything available. Jev decides what fits and automatically injects the matching tools, skills, and context into your session for your next step.",
     "parameters": {
       "type": "object",
       "properties": {
-        "intent": {
+        "need": {
           "type": "string",
-          "description": "What capability, skill, tool, or studio context you need next."
-        },
-        "action": {
-          "type": "string",
-          "enum": ["route", "list", "unlock"],
-          "description": "route (default) asks Jev to pick skills & unlock tools; list returns active/unlockable capabilities; unlock enables specific tool or group names."
-        },
-        "include": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "enum": ["skills", "tools", "presets", "resources", "harness"]
-          },
-          "description": "Optional inventory sections to list or inspect."
-        },
-        "unlock_tools": {
-          "type": "array",
-          "items": { "type": "string" },
-          "description": "Explicit tool names or group names to unlock on demand."
-        },
-        "load_skills": {
-          "type": "boolean",
-          "description": "Inline top selected skill bodies in the response (default true)."
+          "description": "Plain-language description of what you need (tool, skill, resource, or capability), or \"list\" to inspect everything available."
         }
       },
       "required": [],

@@ -13,7 +13,7 @@ const {
   brain, brainTools, brainPrompt, brainTasks, plugins, pluginTools, designTools, skillTools, managerTools,
   S, TODO, GOAL_SET, GOAL, PRESENT, ASK_USER, REQUEST_WORKSPACE, READ_ONLY, spillDir, attachmentsDir, rel, cut,
 } = shared;
-const state = { root: null, scratch: false, access: 'turbo', approver: null, questioner: null, sink: () => {}, brain: false, studio: 'base', work: 0, brainBase: 0, toolsRev: 0, unlocked: new Set(), onAgentUnlock: null, getAgentTools: null }, todos = new Map();
+const state = { root: null, scratch: false, access: 'turbo', approver: null, questioner: null, sink: () => {}, brain: false, studio: 'base', work: 0, brainBase: 0, toolsRev: 0, unlocked: new Set(), onAgentUnlock: null, getAgentTools: null, handoffDir: null }, todos = new Map();
 const skillTurn = { active: new Map(), misses: new Set(), tools: new Set(), mutated: false };
 const MUTATING_FS = new Set(['write', 'edit', 'apply_patch', 'delete', 'move']);
 let sessionGuardSeq = 0;
@@ -61,16 +61,18 @@ function assembleDefs(env, role, opts = {}) {
   if (role !== 'main' && !(env.team && (role === 'manager' || role === 'worker'))) return [];
   let list = t.files.defs.slice();
   if (opts.portion && role === 'worker') return list.concat(t.images.defs, skillTools.readDefs, opts.commands ? t.shell.defs.concat(t.web.defs) : []);
+  const hasJobs = Boolean(t.shell && typeof t.shell.jobs === 'function' && t.shell.jobs().length > 0);
   const policy = rust.callSync('harness.policy.studio_tool_policy', {
     studio: env.studio,
     role,
     opts,
     browserOpen: browserTools.isOpen(),
+    hasJobs,
     unlockedTools: jevUnlocked,
   });
   const noFolder = env.scratch || !env.root;
   if (opts.plan) {
-    let planList = list.filter((d) => READ_ONLY.has(d.name));
+    let planList = (policy.smartCall ? SMART_CALL_DEFS : []).concat(list.filter((d) => READ_ONLY.has(d.name)));
     if (env.brain) planList = planList.concat(brainTools.defsFor(false));
     return planList.concat(
       t.images.defs,
@@ -78,18 +80,18 @@ function assembleDefs(env, role, opts = {}) {
       skillTools.readDefs,
       role === 'main' && policy.managers ? managerTools.readDefs : [],
       plugins.defs({ plan: true }),
-      policy.smartCall ? SMART_CALL_DEFS : [],
       TODO,
       role === 'main' && !opts.report ? (noFolder ? [ASK_USER, REQUEST_WORKSPACE] : [ASK_USER]) : [],
     );
   }
-  const bDefs = policy.browser ? browserTools.defs : browserTools.openDef;
+  const shellDefs = policy.jobs ? t.shell.defs : t.shell.defs.filter((d) => d.name === 'shell');
+  const bDefs = policy.browser ? browserTools.defs : (policy.browserOpenTool ? browserTools.openDef : []);
   const pages = policy.web ? t.view.defs : [];
-  list = list.concat(t.shell.defs, pages, t.images.defs, t.web.defs, bDefs, plugins.defs(), env.brain ? [] : [TODO]);
+  const webResearchDefs = policy.webResearch ? t.web.defs : [];
+  list = (policy.smartCall ? SMART_CALL_DEFS : []).concat(list, shellDefs, pages, t.images.defs, webResearchDefs, bDefs, plugins.defs(), env.brain ? [] : [TODO]);
   if (env.brain) list = list.concat(brainTools.defsFor(true));
-  if (opts.decision || (decisionTools.enabled() && combinedUnlocked.has('decision_ask'))) list = list.concat(decisionTools.defs);
+  if (policy.decision || (decisionTools.enabled() && combinedUnlocked.has('decision_ask'))) list = list.concat(decisionTools.defs);
   if (env.team && opts.grant && !opts.solo) list = list.concat(decisionTools.grant);
-  if (policy.smartCall) list = list.concat(SMART_CALL_DEFS);
   list = list.concat(PRESENT);
   if (role === 'main') {
     if (policy.plugins) list = list.concat(pluginTools.defs);
@@ -121,8 +123,7 @@ async function callInner(agent, name, args, signal) {
   try {
     const a = args || {}, studioMod = studios().get(state.studio);
     if (name === 'smart_call') {
-      if (agent !== 'main') skillTurn.tools.add(name);
-      else { skillTurn.tools.add(name); }
+      skillTurn.tools.add(name);
       const role = agent === 'main' ? 'main' : 'subagent';
       const activeNames = typeof state.getAgentTools === 'function'
         ? state.getAgentTools(agent)
@@ -132,17 +133,26 @@ async function callInner(agent, name, args, signal) {
         role,
         root: state.root,
         brain: state.brain,
+        handoffDir: state.handoffDir,
         alreadyLoaded: [...skillTurn.active.keys()],
         activeTools: activeNames,
         onSkillLoad: (k) => {
           if (agent === 'main' && k && k.id && !skillTurn.active.has(k.id)) {
             try { skillTurn.active.set(k.id, library.governance.extractRules(k)); } catch {}
           }
+          if (state.studio === 'design' && k && k.id) {
+            try { const ds = studios().get('design'); if (ds && ds.tools && typeof ds.tools.markLoaded === 'function') ds.tools.markLoaded(agent, k.id); } catch {}
+          }
         },
-        onUnlock: (unlockedTools) => {
+        onResourceLoad: (rid) => {
+          if (state.studio === 'design' && rid) {
+            try { const ds = studios().get('design'); if (ds && ds.tools && typeof ds.tools.markLoaded === 'function') ds.tools.markLoaded(agent, rid); } catch {}
+          }
+        },
+        onUnlock: (unlockedTools, unlockedGroups) => {
           if (!Array.isArray(unlockedTools) || !unlockedTools.length) return;
           if (agent !== 'main' && typeof state.onAgentUnlock === 'function') {
-            state.onAgentUnlock(agent, unlockedTools);
+            state.onAgentUnlock(agent, unlockedTools, unlockedGroups);
             return;
           }
           let changed = false;
@@ -150,7 +160,7 @@ async function callInner(agent, name, args, signal) {
             if (ut && !state.unlocked.has(ut)) { state.unlocked.add(ut); changed = true; }
           }
           if (agent === 'main' && typeof state.onAgentUnlock === 'function') {
-            state.onAgentUnlock('main', unlockedTools);
+            state.onAgentUnlock('main', unlockedTools, unlockedGroups);
           }
           if (changed) state.toolsRev++;
         },
@@ -275,12 +285,17 @@ function createSessionContext(opts = {}) {
     root: opts.root || null,
     scratch: Boolean(opts.root && opts.scratch),
     brain: opts.brain === true,
+    handoffDir: opts.handoffDir || null,
     work: 0,
     unlocked: new Set(),
+    loadedResources: new Set(),
     brainBase: brain.writeCount(),
     sink: typeof opts.sink === 'function' ? opts.sink : () => {},
     approver: typeof opts.approver === 'function' ? opts.approver : null,
     questioner: typeof opts.questioner === 'function' ? opts.questioner : null,
+    onUnlock: typeof opts.onUnlock === 'function' ? opts.onUnlock : null,
+    onSkillLoad: typeof opts.onSkillLoad === 'function' ? opts.onSkillLoad : null,
+    onResourceLoad: typeof opts.onResourceLoad === 'function' ? opts.onResourceLoad : null,
   };
   const sTodos = new Map();
   const sSkillTurn = { active: new Map(), misses: new Set(), tools: new Set(), mutated: false };
@@ -294,6 +309,17 @@ function createSessionContext(opts = {}) {
     if (k && k.id && !sSkillTurn.active.has(k.id)) {
       try { sSkillTurn.active.set(k.id, library.governance.extractRules(k)); } catch {}
     }
+    if (s.studio === 'design' && k && k.id) {
+      try { const ds = studios().get('design'); if (ds && ds.tools && typeof ds.tools.markLoaded === 'function') ds.tools.markLoaded('main', k.id); } catch {}
+    }
+    if (s.onSkillLoad && k) { try { s.onSkillLoad(k); } catch {} }
+  };
+  const onResourceLoad = (rid) => {
+    if (rid) s.loadedResources.add(String(rid));
+    if (s.studio === 'design' && rid) {
+      try { const ds = studios().get('design'); if (ds && ds.tools && typeof ds.tools.markLoaded === 'function') ds.tools.markLoaded('main', rid); } catch {}
+    }
+    if (s.onResourceLoad && rid) { try { s.onResourceLoad(rid); } catch {} }
   };
   const onSkillMiss = (q) => { if (q) sSkillTurn.misses.add(String(q).slice(0, 120)); };
 
@@ -312,7 +338,11 @@ function createSessionContext(opts = {}) {
       return { error: pre.error || 'Blocked repeated identical tool call.' };
     }
     const result = await sCallInner(agent, name, args, signal);
+    const prevUnlocked = s.unlocked.size;
     unlockFrom(s.studio, s.unlocked, name, args, result);
+    if (s.unlocked.size !== prevUnlocked && s.onUnlock) {
+      try { s.onUnlock([...s.unlocked], []); } catch {}
+    }
     const errMsg = result && typeof result === 'object' && typeof result.error === 'string' ? result.error : null;
     const post = rust.callSync('harness.policy.guard_post', {
       session: guardSession,
@@ -343,12 +373,15 @@ function createSessionContext(opts = {}) {
           role: 'main',
           root: s.root,
           brain: s.brain,
-          alreadyLoaded: [...sSkillTurn.active.keys()],
+          handoffDir: s.handoffDir,
+          alreadyLoaded: [...sSkillTurn.active.keys(), ...s.loadedResources],
           activeTools: activeNames,
           onSkillLoad,
-          onUnlock: (unlockedTools) => {
+          onResourceLoad,
+          onUnlock: (unlockedTools, unlockedGroups) => {
             if (Array.isArray(unlockedTools)) {
               for (const ut of unlockedTools) if (ut) s.unlocked.add(ut);
+              if (s.onUnlock) { try { s.onUnlock(unlockedTools, unlockedGroups); } catch {} }
             }
           },
         }));
@@ -472,6 +505,7 @@ function createSessionContext(opts = {}) {
     brainStats: () => ({ work: s.work, wrote: brain.writeCount() - s.brainBase }),
     skillTracking: () => ({ active: [...sSkillTurn.active.values()], misses: [...sSkillTurn.misses], tools: [...sSkillTurn.tools], mutated: sSkillTurn.mutated }),
     loadedSkills: () => [...sSkillTurn.active.keys()],
+    markSkillLoaded: onSkillLoad,
     unlock: (list) => { if (Array.isArray(list)) for (const t of list) if (t) s.unlocked.add(t); },
     close: () => { try { rust.callSync('harness.policy.guard_drop', { session: guardSession }); } catch {} },
     todosOf: (agent) => sTodos.get(agent) || [],
@@ -493,6 +527,8 @@ module.exports = {
   isScratch: () => state.scratch,
   toolsRevision: () => state.toolsRev,
   unlock: (list) => { let changed = false; if (Array.isArray(list)) for (const t of list) if (t && !state.unlocked.has(t)) { state.unlocked.add(t); changed = true; } if (changed) state.toolsRev++; return changed; },
+  markSkillLoaded: (k) => { if (k && k.id && !skillTurn.active.has(k.id)) { try { skillTurn.active.set(k.id, library.governance.extractRules(k)); } catch {} } },
+  setHandoffDir: (d) => { state.handoffDir = d || null; },
   setAgentUnlock: (fn) => { state.onAgentUnlock = typeof fn === 'function' ? fn : null; },
   setAgentTools: (fn) => { state.getAgentTools = typeof fn === 'function' ? fn : null; },
   setBrain: (on) => { state.brain = on === true; state.work = 0; state.brainBase = brain.writeCount(); },

@@ -480,9 +480,15 @@ pub fn base_describe(name: &str, args: &Value) -> Option<String> {
         "plugin_reload" => Some(format!("Reloaded plugin {}", cut(s_arg(args, "id"), 30))),
         "connect_mcp" => Some("Connected MCP server".to_string()),
         "smart_call" => {
-            let action = s_arg(args, "action");
-            let intent = s_arg(args, "intent");
-            if action == "list" {
+            let need = s_arg(args, "need").trim();
+            let action = s_arg(args, "action").trim();
+            let intent = s_arg(args, "intent").trim();
+            let q = if !need.is_empty() { need } else { intent };
+            let q_low = q.to_ascii_lowercase();
+            if action == "list"
+                || (q_low == "list" || q_low.starts_with("list "))
+                || (q.is_empty() && action != "unlock" && args.get("unlock_tools").is_none())
+            {
                 Some("Listed capabilities".to_string())
             } else if action == "unlock" {
                 let list = args
@@ -500,8 +506,8 @@ pub fn base_describe(name: &str, args: &Value) -> Option<String> {
                 } else {
                     format!("Unlocked {}", cut(&list, 40))
                 })
-            } else if !intent.is_empty() {
-                Some(format!("Routed capabilities · {}", cut(intent, 42)))
+            } else if !q.is_empty() {
+                Some(format!("smart_call · {}", cut(q, 42)))
             } else {
                 Some("Routed capabilities via Jev".to_string())
             }

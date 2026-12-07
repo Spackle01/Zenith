@@ -450,6 +450,285 @@ app.whenReady().then(async () => {
     blockedTrader.enabled === false && blockedContent.enabled === false && blockedAuto.enabled === false,
     JSON.stringify({ em: emInsp.status, dm: dmSum.name, sc: scRes, kit: kitOut && kitOut.ok }));
 
+  /* ---------- G. smart_call #1, Jev authority, auto-unlock, MCP list_changed, handoff & pickup docs ---------- */
+  console.log('\nG. smart_call #1 contract, Jev authority, auto-unlock, live MCP list_changed, handoff & pickup docs');
+  process.env.ZENITH_JEV_URL = jev.url;
+  decision.setPrefs({ enabled: true, model: 'jev-latest' });
+
+  // 1. smart_call at index 0 with { need } single-parameter schema across all 3 active studios
+  const bctx0 = harness.createSessionContext({ studio: 'base', root: ws });
+  const dctx0 = harness.createSessionContext({ studio: 'design', root: ws });
+  const sctx0 = harness.createSessionContext({ studio: 'skillcreator', root: ws });
+  const toolLists0 = [
+    bctx0.defsFor('main', { scoped: true }),
+    bctx0.defsFor('main', { scoped: true, solo: true }),
+    bctx0.defsFor('main', { plan: true }),
+    harness.defsFor('manager', { scoped: true }),
+    harness.defsFor('worker', { scoped: true }),
+    dctx0.defsFor('main', { scoped: true }),
+    dctx0.defsFor('main', { plan: true }),
+    sctx0.defsFor('main', { scoped: true }),
+    sctx0.defsFor('main', { plan: true }),
+  ];
+  const allSmartFirst = toolLists0.every((list) => {
+    const first = list[0];
+    const props = first && first.parameters && first.parameters.properties ? Object.keys(first.parameters.properties) : [];
+    return first && first.name === 'smart_call' && props.length === 1 && props[0] === 'need';
+  });
+  check('smart_call is index 0 with single { need } property across base, design, and skillcreator (normal/plan/subagent)',
+    allSmartFirst,
+    JSON.stringify(toolLists0.map((l) => ({ first: l[0] && l[0].name, props: Object.keys((l[0] && l[0].parameters && l[0].parameters.properties) || {}) }))));
+
+  // 2. Live Jev authority (jevRouted: true) suppresses loose regex overrides & gates web_research/jobs/browser
+  const bctxGated = harness.createSessionContext({ studio: 'base', root: ws });
+  const jevLockedNames = bctxGated.defsFor('main', { scoped: true, jevRouted: true, web: true, webResearch: true, browser: true, design: true }).map((d) => d.name);
+  bctxGated.unlock(['web_search', 'web_fetch', 'image_search']);
+  const jevUnlockedNames = bctxGated.defsFor('main', { scoped: true, jevRouted: true, web: true, design: true }).map((d) => d.name);
+  const offlineFallbackNames = harness.createSessionContext({ studio: 'base', root: ws })
+    .defsFor('main', { scoped: true, jevRouted: false, webResearch: true }).map((d) => d.name);
+  check('jevRouted: true suppresses loose regex unlocks while explicit unlocks & offline fallback work cleanly',
+    !jevLockedNames.includes('page_check') && !jevLockedNames.includes('web_search') &&
+    !jevLockedNames.includes('browser_open') && !jevLockedNames.includes('design_list') && !jevLockedNames.includes('job_output') &&
+    jevUnlockedNames.includes('web_search') && !jevUnlockedNames.includes('page_check') && !jevUnlockedNames.includes('design_list') &&
+    offlineFallbackNames.includes('web_search'),
+    JSON.stringify({ jevLockedNames: jevLockedNames.filter((n) => /page_|web_|browser_|design_|job_/.test(n)), hasWebAfterUnlock: jevUnlockedNames.includes('web_search') }));
+
+  // 3. smart_call({ need }) plain-English, mixed exact tokens, list/list skills, legacy compat & zero duplication
+  const scPlain = await jevRouter.smartCall({ need: 'export my design artifact to html' }, { studio: 'design', root: ws });
+  const scMixed = await jevRouter.smartCall({ need: 'export_artifact and brand:linear' }, { studio: 'design', root: ws });
+  const scList = await jevRouter.smartCall({ need: 'list' }, { studio: 'base', root: ws });
+  const scListSkills = await jevRouter.smartCall({ need: 'list skills' }, { studio: 'base', root: ws });
+  const scLegacy = await jevRouter.smartCall({ action: 'unlock', unlock_tools: ['browser_open'] }, { studio: 'base', root: ws });
+  check('smart_call handles plain English, exact tool+resource tokens, list/list skills, legacy params, and zero routeNote duplication',
+    scPlain && scPlain.ok === true && Array.isArray(scPlain.injectedTools) && scPlain.injectedTools.includes('export_artifact') && scPlain.routeNote === undefined &&
+    scMixed && scMixed.ok === true && Array.isArray(scMixed.injectedTools) && scMixed.injectedTools.includes('export_artifact') &&
+    Array.isArray(scMixed.resources) && scMixed.resources.some((r) => r && r.id === 'brand:linear' && typeof r.body === 'string' && r.body.length > 50) &&
+    scList && Array.isArray(scList.toolGroups) && scList.toolGroups.length > 0 &&
+    scListSkills && Array.isArray(scListSkills.skills) && scListSkills.skills.length > 0 &&
+    scLegacy && scLegacy.ok === true && Array.isArray(scLegacy.injectedTools) && scLegacy.injectedTools.includes('browser_open'),
+    JSON.stringify({ scPlainTools: scPlain && scPlain.injectedTools, scMixedRes: scMixed && scMixed.resources && scMixed.resources.map((r) => r.id), scLegacyTools: scLegacy && scLegacy.injectedTools }));
+
+  // 4. CoDesign resource auto-injection & markLoaded dedup on subsequent skill({ name })
+  const prevJevRouteEnv = process.env.ZENITH_JEV_ROUTE;
+  process.env.ZENITH_JEV_ROUTE = '0';
+  let coRoute, dedupSkillOut;
+  try {
+    coRoute = await jevRouter.routeTurn({
+      studio: 'design',
+      request: 'Use brand:linear tokens for this app',
+      root: ws,
+      onResourceLoad: (rid) => studios.get('design').tools.markLoaded('main', rid),
+    });
+    dedupSkillOut = await studios.get('design').tools.call('main', 'skill', { name: 'brand:linear' }, null, { root: () => ws });
+  } finally {
+    if (prevJevRouteEnv === undefined) delete process.env.ZENITH_JEV_ROUTE;
+    else process.env.ZENITH_JEV_ROUTE = prevJevRouteEnv;
+  }
+  check('CoDesign auto-injects brand:linear into [Zenith Jev Route] and marks it loaded to prevent duplicate reads',
+    coRoute && Array.isArray(coRoute.loadedResources) && coRoute.loadedResources.some((r) => r && r.id === 'brand:linear') &&
+    typeof coRoute.routeNote === 'string' && coRoute.routeNote.includes('brand:linear') &&
+    typeof dedupSkillOut === 'string' && /already loaded/i.test(dedupSkillOut),
+    JSON.stringify({ loadedRes: coRoute && coRoute.loadedResources && coRoute.loadedResources.map((r) => r.id), dedupSkillOut }));
+
+  // 5. Multi-turn continuity (unlocks + alreadyLoaded dedup)
+  mock.reset();
+  mock.brain = (r) => {
+    if (r.step === 0) {
+      return { calls: [{ name: 'smart_call', args: { need: 'web_research' } }, { name: 'get_skill', args: { id: 'api-design' } }] };
+    }
+    return { text: 'Loaded capability and guideline.' };
+  };
+  const jevCountBeforeMt1 = jev.requests.length;
+  await sendTurn([{ role: 'user', content: 'Follow api-design skill' }], { studio: 'base', work: 'agent', session: 'mt-cont-1' });
+  const jevStateMt1 = String((jev.requests[jevCountBeforeMt1] && jev.requests[jevCountBeforeMt1].state) || '');
+  mock.reset();
+  mock.brain = () => ({ text: 'Turn 2 finished.' });
+  const jevCountBeforeMt2 = jev.requests.length;
+  await sendTurn([
+    { role: 'user', content: 'Follow api-design skill' },
+    { role: 'assistant', content: 'Loaded capability and guideline.' },
+    { role: 'user', content: 'Continue with api-design' },
+  ], { studio: 'base', work: 'agent', session: 'mt-cont-1' });
+  const toolsMt2 = (mock.log[0] && mock.log[0].tools) || [];
+  const jevStateMt2 = String((jev.requests[jevCountBeforeMt2] && jev.requests[jevCountBeforeMt2].state) || '');
+  const skillsMt1 = (json(jevStateMt1) && json(jevStateMt1).availableSkills) || [];
+  const skillsMt2 = (json(jevStateMt2) && json(jevStateMt2).availableSkills) || [];
+  const hasApiMt1 = skillsMt1.some((s) => String(s).startsWith('api-design:'));
+  const hasApiMt2 = skillsMt2.some((s) => String(s).startsWith('api-design:'));
+  check('Multi-turn session keeps smart_call unlocks and excludes alreadyLoaded skills from Jev on turn 2',
+    toolsMt2.includes('web_search') && hasApiMt1 && !hasApiMt2,
+    JSON.stringify({ hasWebSearch: toolsMt2.includes('web_search'), hasApiMt1, hasApiMt2 }));
+  mock.reset();
+
+  // 6. Transparent auto-unlock (can_auto_unlock) & strict plan/worker blocking
+  const autoLegal = rust.callSync('harness.policy.can_auto_unlock', { studio: 'base', role: 'main', plan: false, solo: true, hasDecision: true, name: 'design_list' });
+  const autoPlanDenied = rust.callSync('harness.policy.can_auto_unlock', { studio: 'base', role: 'main', plan: true, solo: true, hasDecision: true, name: 'write' });
+  const autoWorkerDenied = rust.callSync('harness.policy.can_auto_unlock', { studio: 'base', role: 'worker', plan: false, solo: false, hasDecision: true, name: 'plugin_list' });
+  let soloAutoSaw = '', teamAutoSaw = '', planDeniedSaw = '';
+  mock.brain = (r) => {
+    if (r.step === 0) return { calls: [{ name: 'design_list', args: {} }] };
+    soloAutoSaw = r.last;
+    return { text: 'Solo auto-unlock ok.' };
+  };
+  await sendTurn([{ role: 'user', content: 'Simple helper request' }], { studio: 'base', work: 'agent', session: 'auto-solo-1' });
+  mock.reset();
+  mock.brain = (r) => {
+    if (r.step === 0) return { calls: [{ name: 'design_list', args: {} }] };
+    teamAutoSaw = r.last;
+    return { text: 'Team auto-unlock ok.' };
+  };
+  await sendTurn([{ role: 'user', content: 'Simple team helper request' }], { studio: 'base', work: 'team', session: 'auto-team-1' });
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (r.step === 0) return { calls: [{ name: 'write', args: { path: 'blocked.txt', content: 'no' } }] };
+    planDeniedSaw = r.last;
+    return { text: 'Plan blocked write.' };
+  };
+  await sendTurn([{ role: 'user', content: 'Plan only check' }], { studio: 'base', mode: 'plan', work: 'agent', session: 'auto-plan-1' });
+  mock.reset();
+  check('Transparent can_auto_unlock succeeds in solo callStudioTool and swarm.call while plan/worker remain blocked',
+    autoLegal && autoLegal.allowed === true &&
+    autoPlanDenied && autoPlanDenied.allowed === false &&
+    autoWorkerDenied && autoWorkerDenied.allowed === false &&
+    soloAutoSaw && !soloAutoSaw.includes('not available here') &&
+    teamAutoSaw && !teamAutoSaw.includes('not available here') &&
+    planDeniedSaw && planDeniedSaw.includes('smart_call'),
+    JSON.stringify({ autoLegal, autoPlanDenied, autoWorkerDenied, soloErr: /not available/.test(soloAutoSaw), teamErr: /not available/.test(teamAutoSaw), planDeniedSaw: planDeniedSaw.slice(0, 140) }));
+
+  // 7. Background shell job auto-unlock (unlock_from)
+  const bgUnlocked = rust.callSync('harness.policy.unlock_from', {
+    studio: 'base',
+    name: 'shell',
+    args: { command: 'sleep 1', background: true },
+    result: 'Started background job j1. Use job_output to inspect.',
+  });
+  const bctxJobs = harness.createSessionContext({ studio: 'base', root: ws });
+  const beforeJobs = bctxJobs.defsFor('main', { scoped: true, jevRouted: true }).map((d) => d.name);
+  bctxJobs.unlock(bgUnlocked);
+  const afterJobs = bctxJobs.defsFor('main', { scoped: true, jevRouted: true }).map((d) => d.name);
+  check('Background shell output triggers unlock_from for job_output, job_input, and job_kill',
+    Array.isArray(bgUnlocked) && bgUnlocked.includes('job_output') && bgUnlocked.includes('job_input') && bgUnlocked.includes('job_kill') &&
+    !beforeJobs.includes('job_output') && afterJobs.includes('job_output') && afterJobs.includes('job_input') && afterJobs.includes('job_kill'),
+    JSON.stringify({ bgUnlocked, hasBefore: beforeJobs.includes('job_output'), hasAfter: afterJobs.includes('job_output') }));
+
+  // 8. Live MCP stdio bridge (capabilities.tools.listChanged + notifications/tools/list_changed) & Claude CLI --allowedTools
+  const { spawn } = require('node:child_process');
+  let mcpUnlocked = false;
+  const smartDef = bctx0.defsFor('main', { scoped: true })[0];
+  const webDef = { name: 'web_search', description: 'Search the web', parameters: { type: 'object', properties: { query: { type: 'string' } } } };
+  engine.registerCaller('mcp-live-test', {
+    list: () => (mcpUnlocked ? [smartDef, webDef] : [smartDef]),
+    call: async (name) => {
+      if (name === 'smart_call') mcpUnlocked = true;
+      return { ok: true, injectedTools: ['web_search'] };
+    },
+  });
+  let br = null, mcpMsgs = [];
+  try {
+    br = await engine.bridgeRun('mcp-live-test');
+    mcpMsgs = await new Promise((resolve, reject) => {
+      const child = spawn(br.node, [br.script, br.run], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      });
+      const msgs = [];
+      let buf = '';
+      const timer = setTimeout(() => { try { child.kill(); } catch {} reject(new Error('MCP bridge timeout: ' + JSON.stringify(msgs))); }, 6000);
+      const sendReq = (obj) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...obj }) + '\n');
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => {
+        buf += chunk;
+        let idx;
+        while ((idx = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (!line) continue;
+          let m; try { m = JSON.parse(line); } catch { continue; }
+          msgs.push(m);
+          if (m.id === 1) sendReq({ id: 2, method: 'tools/list', params: {} });
+          else if (m.id === 2) sendReq({ id: 3, method: 'tools/call', params: { name: 'smart_call', arguments: { need: 'web_search' } } });
+          else if (m.method === 'notifications/tools/list_changed') sendReq({ id: 4, method: 'tools/list', params: {} });
+          else if (m.id === 4) { clearTimeout(timer); child.stdin.end(); resolve(msgs); }
+        }
+      });
+      child.on('error', (err) => { clearTimeout(timer); reject(err); });
+      sendReq({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {} } });
+    });
+  } finally {
+    engine.unregisterCaller('mcp-live-test');
+    if (br && typeof br.cleanup === 'function') br.cleanup();
+  }
+  const initMsg = mcpMsgs.find((m) => m.id === 1);
+  const listBefore = mcpMsgs.find((m) => m.id === 2);
+  const changedNote = mcpMsgs.find((m) => m.method === 'notifications/tools/list_changed');
+  const listAfter = mcpMsgs.find((m) => m.id === 4);
+  const claudeSpec = rust.callSync('codex.engine.build_claude_spec', {
+    modelId: 'claude-sonnet-4-5',
+    sys: 'test',
+    cfgPath: '/tmp/mcp.json',
+    toolNames: ['smart_call'],
+    bridgeNode: 'node',
+    bridgeScript: 'app/harness/mcp-bridge.cjs',
+    bridgeRun: '/tmp/bridge.json',
+  });
+  const claudeArgs = (claudeSpec && claudeSpec.args) || [];
+  const allowedIdx = claudeArgs.indexOf('--allowedTools');
+  check('MCP bridge advertises listChanged, emits notifications/tools/list_changed after smart_call, and Claude CLI uses mcp__zenith__*',
+    initMsg && initMsg.result && initMsg.result.capabilities && initMsg.result.capabilities.tools && initMsg.result.capabilities.tools.listChanged === true &&
+    listBefore && listBefore.result && Array.isArray(listBefore.result.tools) && listBefore.result.tools.some((t) => t.name === 'smart_call') && !listBefore.result.tools.some((t) => t.name === 'web_search') &&
+    Boolean(changedNote) &&
+    listAfter && listAfter.result && Array.isArray(listAfter.result.tools) && listAfter.result.tools.some((t) => t.name === 'web_search') &&
+    allowedIdx >= 0 && claudeArgs[allowedIdx + 1] === 'mcp__zenith__*',
+    JSON.stringify({ initCaps: initMsg && initMsg.result && initMsg.result.capabilities, hasChangedNote: Boolean(changedNote), allowedArg: allowedIdx >= 0 ? claudeArgs[allowedIdx + 1] : null }));
+
+  // 9. Workspace session handoff persistence, injection, KV-cache invariance & incognito bypass
+  const handoffWs = path.join(tmp, 'ws-handoff');
+  fs.mkdirSync(handoffWs, { recursive: true });
+  const handoffDir = path.join(app.getPath('userData'), 'handoffs');
+  let sysHo1 = '', sysHo2 = '', msgHo2 = '', msgHo3 = '', loadedHo = null, scHo = null;
+  try {
+    chat.configure({ root: () => handoffWs });
+    mock.brain = () => ({ text: 'Implemented feature X in src/app.js; next run tests.' });
+    await sendTurn([{ role: 'user', content: 'Implement feature X' }], { studio: 'base', work: 'agent', session: 'ho-1' });
+    sysHo1 = (mock.log[0] && mock.log[0].sys) || '';
+    loadedHo = rust.callSync('harness.handoff.load', { dir: handoffDir, root: handoffWs, maxAgeSecs: 604800 });
+    mock.reset();
+
+    await sendTurn([{ role: 'user', content: 'Continue work on feature X' }], { studio: 'base', work: 'agent', session: 'ho-2' });
+    sysHo2 = (mock.log[0] && mock.log[0].sys) || '';
+    msgHo2 = String((mock.log[0] && mock.log[0].messages[0] && mock.log[0].messages[0].content) || '');
+    mock.reset();
+
+    await sendTurn([{ role: 'user', content: 'Private scratch question' }], { studio: 'base', work: 'agent', incognito: true, session: 'ho-3' });
+    msgHo3 = String((mock.log[0] && mock.log[0].messages[0] && mock.log[0].messages[0].content) || '');
+    mock.reset();
+
+    scHo = await jevRouter.smartCall({ need: 'previous session handoff' }, { studio: 'base', root: handoffWs, handoffDir });
+  } finally {
+    chat.configure({ root: () => ws });
+  }
+  check('Workspace session handoff saves across sessions, injects into user prompt (KV-invariant), skips incognito, and answers smart_call',
+    loadedHo && typeof loadedHo.summary === 'string' && loadedHo.summary.includes('feature X') &&
+    msgHo2.includes('[Zenith Previous Session Handoff') && msgHo2.includes('feature X') &&
+    sysHo1.length > 100 && sysHo1 === sysHo2 &&
+    !msgHo3.includes('[Zenith Previous Session Handoff') &&
+    scHo && scHo.handoff && typeof scHo.handoff.summary === 'string' && scHo.handoff.summary.includes('feature X'),
+    JSON.stringify({ hasLoaded: Boolean(loadedHo), hasBanner: msgHo2.includes('[Zenith Previous Session Handoff'), sameSys: sysHo1 === sysHo2, incognitoClean: !msgHo3.includes('[Zenith Previous Session Handoff'), scHasHandoff: Boolean(scHo && scHo.handoff) }));
+
+  // 10. Pickup documentation exists & AGENTS.md stays concise (<= 200 lines)
+  const repoRoot = path.join(__dirname, '..');
+  const agentsPath = path.join(repoRoot, 'AGENTS.md');
+  const claudePath = path.join(repoRoot, 'CLAUDE.md');
+  const docPath = path.join(repoRoot, 'docs', 'jev-harness.md');
+  const agentsMd = fs.existsSync(agentsPath) ? fs.readFileSync(agentsPath, 'utf8') : '';
+  const claudeMd = fs.existsSync(claudePath) ? fs.readFileSync(claudePath, 'utf8') : '';
+  const jevDoc = fs.existsSync(docPath) ? fs.readFileSync(docPath, 'utf8') : '';
+  check('Pickup docs (AGENTS.md <= 200 lines, CLAUDE.md, docs/jev-harness.md) exist and document smart_call & zenith-backend',
+    agentsMd.includes('smart_call') && agentsMd.includes('zenith-backend') && agentsMd.split('\n').length <= 200 &&
+    claudeMd.includes('AGENTS.md') && claudeMd.includes('jev-harness.md') &&
+    jevDoc.includes('smart_call') && jevDoc.includes('harness.handoff.save'),
+    JSON.stringify({ agentsLines: agentsMd.split('\n').length, hasClaude: claudeMd.length > 0, hasDoc: jevDoc.length > 0 }));
+
   if (savedJevUrl) process.env.ZENITH_JEV_URL = savedJevUrl; else delete process.env.ZENITH_JEV_URL;
   await Promise.all([mock.close(), jev.close()]);
   console.log('\n' + passed + ' passed, ' + failed + ' failed');

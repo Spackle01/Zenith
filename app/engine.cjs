@@ -103,7 +103,7 @@ function spawnCli(bin, args, env, cwd) {
 }
 const providerOf = (o) => (o && o.model && o.model.provider) || 'unknown';
 const estUsage = (chars, msgs, r) => rust.callSync('codex.engine.estimate_usage', { ...(chars === undefined ? { messages: msgs } : { chars }), text: r.text || '', calls: r.calls || [] });
-const busy = new Map(), lastCall = new Map(), cliModels = new Map(), apiEffort = new Map();
+const busy = new Map(), lastCall = new Map(), cliModels = new Map(), apiEffort = new Map(), bridgeToolSigs = new Map();
 function ensureBridge() {
   if (bridge) return bridge;
   const token = crypto.randomBytes(24).toString('hex'), tokenBuf = Buffer.from(token);
@@ -118,13 +118,27 @@ function ensureBridge() {
         const t = Buffer.from(String((j && j.token) || ''));
         if (t.length !== tokenBuf.length || !crypto.timingSafeEqual(t, tokenBuf)) return reply(403);
         try {
-          if (req.url === '/tools') return reply(200, { tools: listToolsFor(String(j.agent || '')) }); if (req.url !== '/call') return reply(404);
+          if (req.url === '/tools') {
+            const who = String(j.agent || '');
+            const list = listToolsFor(who);
+            bridgeToolSigs.set(who, (Array.isArray(list) ? list : []).map((tl) => tl.name).join(','));
+            return reply(200, { tools: list });
+          }
+          if (req.url !== '/call') return reply(404);
           const who = String(j.agent || '');
+          const beforeSig = bridgeToolSigs.has(who)
+            ? bridgeToolSigs.get(who)
+            : (Array.isArray(listToolsFor(who)) ? listToolsFor(who).map((tl) => tl.name).join(',') : '');
           busy.set(who, (busy.get(who) || 0) + 1); lastCall.set(who, Date.now());
           try {
             const result = await callToolFor(who, String(j.name || ''), j.args && typeof j.args === 'object' ? j.args : {}), shown = vision.take(who);
             const words = shown.length && cliModels.has(who) && !(await vision.sees(cliModels.get(who))) ? await lookedAt(shown) : null;
-            return reply(200, rust.callSync('codex.engine.format_bridge_call', { result, shown, words }));
+            const afterList = listToolsFor(who);
+            const afterSig = Array.isArray(afterList) ? afterList.map((tl) => tl.name).join(',') : beforeSig;
+            const toolsChanged = afterSig !== beforeSig;
+            if (toolsChanged) bridgeToolSigs.set(who, afterSig);
+            const payload = rust.callSync('codex.engine.format_bridge_call', { result, shown, words });
+            return reply(200, toolsChanged ? { ...payload, toolsChanged: true } : payload);
           } finally { busy.set(who, Math.max(0, (busy.get(who) || 1) - 1)); lastCall.set(who, Date.now()); }
         } catch (e) { return reply(200, { result: { error: short(e && e.message) || 'Tool failed.' } }); }
       });
@@ -425,4 +439,4 @@ function turn(o) {
   if (m.group === 'subs' && m.provider === 'codex') return withSession(runCodex, full); if (m.group === 'subs' && m.provider === 'agy') return withSession(runAgy, full);
   return Promise.reject(new Error('Unknown model.'));
 }
-module.exports = { turn, setRetry, setTools, registerCaller, unregisterCaller, setScheduler, compact, sizeOf, normalizeHistory, parseRetryAfterMs, safeTruncateHead, safeTruncateTail, asarUnpacked: rust.asarUnpacked, codexFeatureArgs, configRefused, CODEX_AGENTS_OFF };
+module.exports = { turn, setRetry, setTools, registerCaller, unregisterCaller, bridgeRun, setScheduler, compact, sizeOf, normalizeHistory, parseRetryAfterMs, safeTruncateHead, safeTruncateTail, asarUnpacked: rust.asarUnpacked, codexFeatureArgs, configRefused, CODEX_AGENTS_OFF };

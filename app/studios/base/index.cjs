@@ -2,7 +2,7 @@
 const shared = require('../shared.cjs'), P = shared.prompts, library = shared.library;
 // Skills every list shows already; a request hint names the others.
 const ALWAYS_LISTED = new Set(['test-and-verify', 'visual-qa', 'clean-code']);
-const SKILL_NOTE = 'Skills: relevant skills are pre-routed per request; call smart_call { intent } or get_skill { query } for additional domains.';
+const SKILL_NOTE = 'Skills: relevant skills are auto-injected per request; call smart_call({ need }) first for extra skills or tools (get_skill as fallback).';
 const libraryText = () => {
   const presets = library.presetList();
   return (presets ? 'Available Managers (preset id — name: short selection instruction):\n' + presets + '\n\n' : '') + SKILL_NOTE;
@@ -14,19 +14,18 @@ function systemPrompt(opts, team, ctx) {
   const parts = [P.standing(shared.userInstructions.get())].filter(Boolean);
   const dynamic = [];
   if (opts.plan) {
-    parts.push(opts.report ? P.REPORT_RUN : P.PLAN, 'Read project instructions and relevant files first; call smart_call { intent } or get_skill { query } whenever a task matches a domain or workflow.');
+    parts.push(opts.report ? P.REPORT_RUN : P.PLAN, 'Read project instructions and relevant files first; call smart_call({ need }) first for any needed domain skill or tool (get_skill as fallback).');
   } else {
     if (opts.solo) {
       parts.push(P.SOLO.replace(/\{\{model\}\}/g, () => opts.soloModel || 'the selected'));
-      dynamic.push(SKILL_NOTE);
     } else {
       // Without team_portions (see harness assembleDefs) its job kind is left out too.
       parts.push(opts.scoped && !opts.portions ? P.TEAM.split('\n').filter((l) => !/^- The same work on many existing items/.test(l)).join('\n') : P.TEAM);
       dynamic.push(libraryText());
       if (team) dynamic.push(team);
     }
-    parts.push(opts.brain ? P.brainTodo(P.WORK) : P.WORK);
     if (P.SMART_CALL) parts.push(P.SMART_CALL);
+    parts.push(opts.brain ? P.brainTodo(P.WORK) : P.WORK);
     if (opts.plugins) parts.push(P.PLUGINS); if (opts.decision) parts.push(P.DECISION); if (opts.grant) parts.push(P.DECISION_GRANT);
   }
   parts.push(P.BASE);

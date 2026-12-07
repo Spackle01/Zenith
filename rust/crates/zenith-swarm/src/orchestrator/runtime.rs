@@ -1739,6 +1739,7 @@ impl SwarmEngine {
                 m.insert("calls".to_string(), json!(a.calls));
                 m.insert("jevUnlocked".to_string(), json!(a.jev_unlocked));
                 m.insert("jevRouteNote".to_string(), json!(a.jev_route_note));
+                m.insert("jevRouted".to_string(), json!(a.jev_routed));
                 Value::Object(m)
             })
             .collect();
@@ -1936,6 +1937,7 @@ impl SwarmEngine {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string(),
+                jev_routed: r.get("jevRouted").and_then(Value::as_bool).unwrap_or(false),
                 ..AgentRecord::default()
             };
             self.agents.insert(id.clone(), a);

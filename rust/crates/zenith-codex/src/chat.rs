@@ -185,9 +185,27 @@ struct Scope {
     skills: bool,
     portions: bool,
     web: bool,
+    web_research: bool,
     fonts: bool,
     video: bool,
     query: String,
+}
+
+fn extract_explicit_commands(latest: &str) -> Vec<String> {
+    let re_cmd = regex::Regex::new(
+        r"(?i)(?:^|\s)(/(?:design|brand|component|plugin|managers?|skill-creator|font))\b",
+    )
+    .expect("explicit cmd re");
+    let mut out = Vec::new();
+    for cap in re_cmd.captures_iter(latest) {
+        if let Some(m) = cap.get(1) {
+            let cmd = m.as_str().to_ascii_lowercase();
+            if !out.contains(&cmd) {
+                out.push(cmd);
+            }
+        }
+    }
+    out
 }
 
 fn build_skill_query(design_format: &str, msgs: &[Value]) -> Scope {
@@ -198,7 +216,7 @@ fn build_skill_query(design_format: &str, msgs: &[Value]) -> Scope {
         regex::Regex::new(r"(?i)/design\b|/brand\b|/component\b|\bdesign\s+(?:system|guide|tokens?|style)\b|\bstyle\s+guide\b")
             .expect("design re");
     // The browser_* set is for using real pages (open, click, fill, read). Building a website, form or login page
-    // is not that: page_check/page_audit verify a build, and browser_open stays offered, bringing the rest with it.
+    // is not that: page_check/page_audit verify a build, and browser_open stays gated unless browser work is needed.
     let re_browser = regex::Regex::new(
         r"(?i)https?://|\b(?:www\.|localhost|127\.0\.0\.1|browser|click|navigate|scrape|screenshot)\b|\b(?:log|sign)\s*in\s*to\b|\bfill\s+(?:in|out)\b",
     )
@@ -224,6 +242,11 @@ fn build_skill_query(design_format: &str, msgs: &[Value]) -> Scope {
     )
     .expect("web re");
     let mut wants_web = !design_format.is_empty();
+    let re_web_research = regex::Regex::new(
+        r"(?i)https?://|\b(?:web\s*search|search\s+the\s+web|research|lookup|look\s+up|fetch|github|docs|documentation|best\s+practices|wikimedia|reference\s+image|scout)\b",
+    )
+    .expect("web research re");
+    let mut wants_web_research = false;
     // design_font (1,095 tokens) and design_remotion (767) are Design Studio specialists; reading a skill that
     // names one also turns it on (harness unlock), so a poster that ends up needing a font still gets it.
     let re_fonts = regex::Regex::new(
@@ -259,6 +282,9 @@ fn build_skill_query(design_format: &str, msgs: &[Value]) -> Scope {
             if !wants_web && re_web.is_match(s) {
                 wants_web = true;
             }
+            if !wants_web_research && re_web_research.is_match(s) {
+                wants_web_research = true;
+            }
             if !wants_fonts && re_fonts.is_match(s) {
                 wants_fonts = true;
             }
@@ -286,6 +312,7 @@ fn build_skill_query(design_format: &str, msgs: &[Value]) -> Scope {
         skills: wants_skills,
         portions: wants_portions,
         web: wants_web,
+        web_research: wants_web_research,
         fonts: wants_fonts,
         video: wants_video,
         query: q_parts.join(" ").chars().take(800).collect(),
@@ -328,6 +355,7 @@ pub fn prep_send(params: &Value) -> Value {
         None
     };
     let scope = build_skill_query(&design_format, msgs);
+    let explicit_commands = extract_explicit_commands(latest);
     let session = req.get("session").and_then(Value::as_str).filter(|s| is_valid_session_id(s)).unwrap_or(req_id).to_string();
     let effort_want = map_effort(req.get("effort").and_then(Value::as_str).unwrap_or("high"));
 
@@ -351,16 +379,19 @@ pub fn prep_send(params: &Value) -> Value {
             "solo": solo,
             "soloModel": model_name,
             "decision": has_decision && !planning,
+            "hasDecision": has_decision,
             "grant": has_decision && !solo && !planning,
             "brain": brain_on,
             "scoped": true,
+            "explicitCommands": explicit_commands,
             "plugins": scope.plugins,
             "managers": scope.managers,
-            "design": scope.design || studio_id == "design",
+            "design": scope.design,
             "browser": scope.browser,
             "skills": scope.skills,
             "portions": scope.portions,
-            "web": scope.web || studio_id == "design",
+            "web": scope.web,
+            "webResearch": scope.web_research,
             "fonts": scope.fonts,
             "video": scope.video,
             "skillQuery": scope.query,

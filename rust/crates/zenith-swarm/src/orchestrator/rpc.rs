@@ -105,6 +105,7 @@ impl SwarmEngine {
                         "commands": false,
                         "skillWriter": false,
                         "jevUnlocked": self.lead.jev_unlocked,
+                        "jevRouted": self.lead.jev_routed,
                     })
                 } else if let Some(x) = a {
                     // skill_save goes to the agents that make skills: the coach, the scouts it starts, and anyone
@@ -126,6 +127,7 @@ impl SwarmEngine {
                         "commands": x.commands,
                         "skillWriter": skill_writer,
                         "jevUnlocked": x.jev_unlocked,
+                        "jevRouted": x.jev_routed,
                     })
                 } else {
                     Value::Null
@@ -1221,7 +1223,11 @@ impl SwarmEngine {
                 let id = opt_str(p, "id");
                 let route_note = opt_str(p, "routeNote");
                 let unlocked = str_slice_vec(p, "unlocked");
+                let jev_routed = p.get("jevRouted").and_then(Value::as_bool);
                 if id == "main" {
+                    if let Some(jr) = jev_routed {
+                        self.lead.jev_routed = jr;
+                    }
                     for u in unlocked {
                         if !u.is_empty() {
                             self.lead.jev_unlocked.insert(u);
@@ -1229,6 +1235,9 @@ impl SwarmEngine {
                     }
                     Ok(json!({ "ok": true }))
                 } else if let Some(a) = self.agents.get_mut(id) {
+                    if let Some(jr) = jev_routed {
+                        a.jev_routed = jr;
+                    }
                     if !route_note.is_empty() {
                         a.jev_route_note = route_note.to_string();
                     }

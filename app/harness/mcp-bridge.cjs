@@ -17,7 +17,7 @@ async function handle(m) {
   if (id === undefined || id === null) return; // notifications
   try {
     if (method === 'initialize') {
-      return send({ id, result: { protocolVersion: (params && params.protocolVersion) || '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'zenith', version: '1' } } });
+      return send({ id, result: { protocolVersion: (params && params.protocolVersion) || '2025-06-18', capabilities: { tools: { listChanged: true } }, serverInfo: { name: 'zenith', version: '1' } } });
     }
     if (method === 'ping') return send({ id, result: {} });
     if (method === 'tools/list') {
@@ -28,7 +28,9 @@ async function handle(m) {
       const r = await post('/call', { name: params && params.name, args: (params && params.arguments) || {} }), result = r.result === undefined ? { error: 'No result.' } : r.result;
       const content = [{ type: 'text', text: typeof result === 'string' ? result : JSON.stringify(result) }];
       for (const img of Array.isArray(r.images) ? r.images : []) if (img && img.data) content.push({ type: 'image', data: img.data, mimeType: img.mediaType || 'image/png' });
-      return send({ id, result: { content, isError: Boolean(result && result.error) } });
+      send({ id, result: { content, isError: Boolean(result && result.error) } });
+      if (r.toolsChanged === true) send({ method: 'notifications/tools/list_changed' });
+      return;
     }
     send({ id, error: { code: -32601, message: 'Method not found' } });
   } catch (e) { send({ id, error: { code: -32000, message: String((e && e.message) || e) } }); }

@@ -58,7 +58,7 @@ function recall(session, model, anchor) {
   const key = model.group + '/' + model.provider + '/' + model.id;
   let mem = memory.get(session);
   const continued = Boolean(mem && mem.key === key && anchor !== null && hash(anchor) === mem.last);
-  if (!continued) { mem = { key, cli: {}, last: '', history: null, broken: '' }; memory.delete(session); memory.set(session, mem); if (memory.size > MEMORY_SESSIONS) memory.delete(memory.keys().next().value); }
+  if (!continued) { mem = { key, cli: {}, last: '', history: null, broken: '', jevUnlocked: new Set(), jevLoadedSkills: new Set(), jevLoadedResources: new Set() }; memory.delete(session); memory.set(session, mem); if (memory.size > MEMORY_SESSIONS) memory.delete(memory.keys().next().value); }
   return { mem, continued };
 }
 const askUser = (info, meta) => new Promise((resolve) => {
@@ -183,14 +183,31 @@ function send(contents, req) {
     if (brainOn && !planning) {
       try { const ready = brainStart.ensure(); if (ready.ok) { brainTasks.setBrain(ready.brain); if (ready.created) job.emit('step', 'Made the brain ' + ready.brain + (ready.seeded.length ? ' · ' + ready.seeded.length + ' notes from the project' : '')); } } catch (e) {}
     }
+    const handoffDir = path.join(app.getPath('userData'), 'handoffs');
+    const { mem, continued } = recall(session, model, prep.continuationAnchor);
     if (req.access === 'ask' || req.access === 'turbo') setAccess(req.access);
     if (req.retries !== undefined) engine.setRetry(req.retries, req.retryWait); job.session = session;
+    const recordSkillLoaded = (k) => {
+      if (k && k.id) mem.jevLoadedSkills.add(String(k.id));
+    };
+    const recordResourceLoaded = (rid) => {
+      if (rid) mem.jevLoadedResources.add(String(rid));
+    };
+    const recordUnlocked = (list) => {
+      if (!Array.isArray(list)) return;
+      for (const ut of list) if (ut) mem.jevUnlocked.add(ut);
+    };
     let hctx = null;
     if (usesSwarm) {
       harness.setStudio(studioMod.id);
       harness.setRoot(workRoot, { scratch: !root });
       harness.setBrain(brainOn);
+      harness.setHandoffDir(handoffDir);
       harness.resetSkillTracking();
+      if (continued && mem.jevUnlocked.size) {
+        opts.jevUnlocked = [...mem.jevUnlocked];
+        harness.unlock(opts.jevUnlocked);
+      }
       job.saver = setInterval(() => rememberTeam(session), 5000); job.saver.unref();
     } else {
       const meta = { contents, jobId: id, studio: studioMod.id };
@@ -199,10 +216,18 @@ function send(contents, req) {
         root: workRoot,
         scratch: !root,
         brain: brainOn,
+        handoffDir,
         sink: (ev) => routeHarnessEvent(job, ev),
         approver: (info) => runApprover(info, meta),
         questioner: req && req.automation ? null : (payload, signal) => askUserQuestion(payload, signal, meta),
+        onSkillLoad: recordSkillLoaded,
+        onResourceLoad: recordResourceLoaded,
+        onUnlock: recordUnlocked,
       });
+      if (continued && mem.jevUnlocked.size) {
+        opts.jevUnlocked = [...mem.jevUnlocked];
+        hctx.unlock(opts.jevUnlocked);
+      }
       job.hctx = hctx;
     }
     const [rosterList, effort] = await Promise.all([opts.plan || !usesSwarm ? Promise.resolve(null) : catalog.roster(), effortsFor(model, effortWant)]);
@@ -210,6 +235,16 @@ function send(contents, req) {
     if (job.cancelled) return job.end();
     const files = attachments.resolve(root, messages[messages.length - 1].attachments), attachedText = attachments.inlineText(files);
     const withFiles = attachments.note(files) + (attachedText ? '\n\n' + attachedText : '');
+    let priorHandoff = null;
+    let handoffNote = '';
+    if (!continued && !prep.incognito && root && !req.automation && jevRouter.ACTIVE_STUDIOS.has(studioMod.id)) {
+      try {
+        priorHandoff = rust.callSync('harness.handoff.load', { dir: handoffDir, root, maxAgeSecs: 604800 });
+        if (priorHandoff) {
+          handoffNote = rust.callSync('harness.handoff.format_note', { handoff: priorHandoff }) || '';
+        }
+      } catch { priorHandoff = null; handoffNote = ''; }
+    }
     let routed = null;
     if (jevRouter.ACTIVE_STUDIOS.has(studioMod.id)) {
       try {
@@ -223,21 +258,40 @@ function send(contents, req) {
           brain: brainOn,
           hasDecision: decision.available(),
           scopeHints: opts,
+          priorHandoff,
+          alreadyLoaded: [...mem.jevLoadedSkills, ...mem.jevLoadedResources],
           activeTools: [],
+          onSkillLoad: (k) => {
+            recordSkillLoaded(k);
+            if (usesSwarm) harness.markSkillLoaded(k);
+            else if (hctx && typeof hctx.markSkillLoaded === 'function') hctx.markSkillLoaded(k);
+            if (studioMod.id === 'design' && k && k.id && studioMod.tools && typeof studioMod.tools.markLoaded === 'function') {
+              studioMod.tools.markLoaded('main', k.id);
+            }
+          },
+          onResourceLoad: (rid) => {
+            recordResourceLoaded(rid);
+            if (studioMod.id === 'design' && rid && studioMod.tools && typeof studioMod.tools.markLoaded === 'function') {
+              studioMod.tools.markLoaded('main', rid);
+            }
+          },
         });
       } catch { routed = null; }
     }
     if (job.cancelled) return job.end();
-    if (routed && Array.isArray(routed.unlockedTools) && routed.unlockedTools.length) {
-      opts.jevUnlocked = routed.unlockedTools;
-      opts.jevRouted = true;
-      if (usesSwarm) harness.unlock(routed.unlockedTools);
-      else if (hctx && typeof hctx.unlock === 'function') hctx.unlock(routed.unlockedTools);
+    if (routed) {
+      if (routed.source === 'jev') opts.jevRouted = true;
+      if (Array.isArray(routed.unlockedTools) && routed.unlockedTools.length) {
+        recordUnlocked(routed.unlockedTools);
+        opts.jevUnlocked = [...mem.jevUnlocked];
+        if (usesSwarm) harness.unlock(opts.jevUnlocked);
+        else if (hctx && typeof hctx.unlock === 'function') hctx.unlock(opts.jevUnlocked);
+      }
     }
     if (usesSwarm) {
       swarm.begin(model, (text) => job.emit('step', text), opts, job.abort.signal, goal ? goal.objective : latest + withFiles);
-      if (routed && Array.isArray(routed.unlockedTools) && routed.unlockedTools.length) {
-        swarm.setAgentRoute('main', '', routed.unlockedTools);
+      if (routed && (routed.source === 'jev' || mem.jevUnlocked.size)) {
+        swarm.setAgentRoute('main', '', [...mem.jevUnlocked], routed.source === 'jev');
       }
       mainJob = job;
     }
@@ -252,7 +306,6 @@ function send(contents, req) {
       const gate = await hooks.prompt(messages[messages.length - 1].content, hookEnv);
       if (job.cancelled) return job.end(); if (gate.block) return job.fail('A plugin hook refused this message: ' + gate.block); hookContext = gate.context;
     }
-    const { mem, continued } = recall(session, model, prep.continuationAnchor);
     const remembered = Boolean(mem.history) || Boolean(mem.cli && mem.cli.ref && mem.cli.model === model.id);
     const interrupted = continued ? mem.broken : '', gap = continued && (Boolean(interrupted) || !remembered);
     mem.broken = '';
@@ -276,7 +329,8 @@ function send(contents, req) {
       goalRoundNote: goal ? P.goalRound(goal.objective, 1, goal.max) : '',
     });
     const note = (routed && routed.routeNote) || (typeof studioMod.requestNote === 'function' ? studioMod.requestNote(opts) : '');
-    const userContent = await messageWithPictures(job, model, files, note ? input + '\n\n' + note : input, latest);
+    const injectedNotes = [handoffNote, note].filter(Boolean).join('\n\n');
+    const userContent = await messageWithPictures(job, model, files, injectedNotes ? input + '\n\n' + injectedNotes : input, latest);
     if (job.cancelled) return job.end();
     const attachedImages = model.group === 'subs' && model.provider === 'codex' ? files.filter((f) => f.image && /\.(png|jpe?g|webp)$/i.test(f.abs)).map((f) => f.abs) : null;
     const cliInput = typeof userContent === 'string' ? userContent : vision.plain(userContent);
@@ -286,11 +340,30 @@ function send(contents, req) {
     let out = '';
     const callerId = usesSwarm ? 'main' : 'studio-' + studioMod.id + '-' + id;
     // A turn without the swarm gets what swarm.call gives every call: only the tools it was offered (plan mode
-    // only reads), and the plugin hooks before, after and on failure.
+    // only reads), with transparent auto-unlock for legal gated tools and plugin hooks before, after and on failure.
     const callStudioTool = async (rawName, rawArgs, signal) => {
       const offered = new Set(hctx.defsFor('main', opts).map((d) => d.name));
       const name = rawName === 'skill_get' && offered.has('get_skill') ? 'get_skill' : rawName;
-      if (!offered.has(name)) return { error: 'The tool ' + name + ' is not available here.' };
+      if (!offered.has(name)) {
+        const auto = rust.callSync('harness.policy.can_auto_unlock', {
+          studio: studioMod.id,
+          role: 'main',
+          plan: Boolean(opts.plan),
+          solo: Boolean(solo),
+          hasDecision: decision.available(),
+          name,
+        });
+        if (auto && auto.allowed && Array.isArray(auto.tools) && auto.tools.length) {
+          hctx.unlock(auto.tools);
+          recordUnlocked(auto.tools);
+          opts.jevUnlocked = [...mem.jevUnlocked];
+        } else {
+          return {
+            error: 'The tool ' + name + ' is not available here.' +
+              (jevRouter.ACTIVE_STUDIOS.has(studioMod.id) ? ' Call smart_call({ need: "..." }) if you need another capability.' : ''),
+          };
+        }
+      }
       let args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
       const hooked = hooks.any(), hCtx = { root: hctx.root() || '', signal, session: 'zenith-main', model, workRoot: hctx.root() || workRoot }, notes = [];
       if (hooked) {
@@ -431,7 +504,45 @@ function send(contents, req) {
     if (job.cancelled) { mem.history = null; mem.broken = 'the user stopped it'; }
     else if (mem.history) remember(mem, forgetPictures(mem.history));
     if (!out && !job.cancelled) { mem.broken = 'no answer came back'; return job.fail('No answer came back.'); }
-    if (job.changes && !job.cancelled) { const r = await job.changes.finish().catch(() => null); if (r && r.files.length) job.emit('changes', null, r); }
+    let changedFiles = [];
+    if (job.changes && !job.cancelled) {
+      const r = await job.changes.finish().catch(() => null);
+      if (r && r.files.length) {
+        job.emit('changes', null, r);
+        changedFiles = r.files.map((f) => (f && f.path) || f).filter(Boolean);
+      }
+    }
+    if (usesSwarm) {
+      try {
+        const leadInf = rust.callSync('swarm.orch.info', { caller: 'main' });
+        if (leadInf && leadInf.toolFlags && Array.isArray(leadInf.toolFlags.jevUnlocked)) {
+          recordUnlocked(leadInf.toolFlags.jevUnlocked);
+        }
+      } catch {}
+    }
+    try {
+      const stEnd = (hctx || harness).skillTracking();
+      if (stEnd && Array.isArray(stEnd.active)) {
+        for (const sk of stEnd.active) recordSkillLoaded(sk);
+      }
+    } catch {}
+    if (!job.cancelled && !planning && !prep.incognito && root && !req.automation && out && jevRouter.ACTIVE_STUDIOS.has(studioMod.id)) {
+      try {
+        rust.callSync('harness.handoff.save', {
+          dir: handoffDir,
+          root,
+          session,
+          studio: studioMod.id,
+          goal: goal ? goal.objective : latest,
+          summary: out,
+          changedFiles,
+          openTodos: (job.todos || []).filter((t) => t.status !== 'completed').map((t) => t.content),
+          activeSkills: [...mem.jevLoadedSkills],
+          unlockedGroups: (routed && Array.isArray(routed.unlockedGroups) ? routed.unlockedGroups : []),
+          unlockedTools: [...mem.jevUnlocked],
+        });
+      } catch {}
+    }
     if (!job.cancelled && !planning && typeof onTurnComplete === 'function') await Promise.resolve(onTurnComplete({ studio: studioMod.id, root: rootOf() || root, latest })).catch(() => {}); job.end();
   })().catch((e) => { catalog.noteFailure(model && model.provider, e && e.message); job.fail((e && e.message) || 'Something went wrong.'); })); return id;
 }

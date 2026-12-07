@@ -489,6 +489,7 @@ pub struct LeadFlags {
     pub kinds_told: HashSet<String>,
     pub plan_told: HashSet<String>,
     pub jev_unlocked: BTreeSet<String>,
+    pub jev_routed: bool,
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -621,6 +622,7 @@ pub struct AgentRecord {
     pub portion_job: Option<PortionJobState>,
     pub jev_unlocked: BTreeSet<String>,
     pub jev_route_note: String,
+    pub jev_routed: bool,
 }
 
 impl Default for AgentRecord {
@@ -706,6 +708,7 @@ impl Default for AgentRecord {
             portion_job: None,
             jev_unlocked: BTreeSet::new(),
             jev_route_note: String::new(),
+            jev_routed: false,
         }
     }
 }

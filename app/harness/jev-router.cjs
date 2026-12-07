@@ -123,6 +123,9 @@ function loadSkillBodies(studio, selectedSkills, maxSkills, onSkillLoad) {
     if (studio === 'design') {
       const loaded = rust.callSync('studios.codesign.load_skill', { name: id, templatesDir: DESIGN_TEMPLATES_DIR });
       if (loaded && loaded.status === 'loaded' && loaded.body) {
+        if (typeof onSkillLoad === 'function') {
+          try { onSkillLoad({ id: loaded.name || id, title: sk.title || id, body: loaded.body }); } catch {}
+        }
         out.push({ id: loaded.name || id, title: sk.title || id, body: loaded.body });
         continue;
       }
@@ -138,10 +141,32 @@ function loadSkillBodies(studio, selectedSkills, maxSkills, onSkillLoad) {
   return out;
 }
 
+function loadResourceBodies(studio, selectedResources, alreadyLoaded, maxResources, onResourceLoad) {
+  if (studio !== 'design') return [];
+  const skip = new Set((Array.isArray(alreadyLoaded) ? alreadyLoaded : []).map((x) => String(x || '').trim().toLowerCase()));
+  const out = [];
+  const list = Array.isArray(selectedResources) ? selectedResources : [];
+  for (const rawId of list) {
+    if (out.length >= maxResources) break;
+    const id = String(rawId || '').trim();
+    if (!id || skip.has(id.toLowerCase())) continue;
+    const loaded = rust.callSync('studios.codesign.load_skill', { name: id, templatesDir: DESIGN_TEMPLATES_DIR });
+    if (loaded && loaded.status === 'loaded' && loaded.body) {
+      const name = loaded.name || id;
+      skip.add(name.toLowerCase());
+      if (typeof onResourceLoad === 'function') {
+        try { onResourceLoad(name); } catch {}
+      }
+      out.push({ id: name, body: loaded.body });
+    }
+  }
+  return out;
+}
+
 async function computeRoutePlan(ctx = {}) {
   const studio = String(ctx.studio || 'base').toLowerCase();
   if (!ACTIVE_STUDIOS.has(studio)) {
-    return { enabled: false, unlockedGroups: [], unlockedTools: [], selectedSkills: [], routeNote: '' };
+    return { enabled: false, unlockedGroups: [], unlockedTools: [], selectedSkills: [], loadedSkills: [], loadedResources: [], routeNote: '' };
   }
   const built = buildInventory(ctx);
   const inventory = built.inventory;
@@ -149,6 +174,12 @@ async function computeRoutePlan(ctx = {}) {
   const request = String(ctx.request || ctx.intent || '').trim();
   const scopeHints = ctx.scopeHints && typeof ctx.scopeHints === 'object' ? ctx.scopeHints : {};
   const workspaceHint = String(ctx.workspaceHint || (ctx.root ? path.basename(String(ctx.root)) : ''));
+  const priorHandoffText = typeof ctx.priorHandoff === 'string'
+    ? ctx.priorHandoff
+    : (ctx.priorHandoff ? [ctx.priorHandoff.goal, ctx.priorHandoff.summary].filter(Boolean).join(' — ') : '');
+  const priorHandoffGroups = Array.isArray(ctx.priorHandoffGroups)
+    ? ctx.priorHandoffGroups
+    : (ctx.priorHandoff && Array.isArray(ctx.priorHandoff.unlockedGroups) ? ctx.priorHandoff.unlockedGroups : []);
 
   let plan = null;
   const useJev = process.env.ZENITH_JEV_ROUTE !== '0' && decision.available() && request.length > 0;
@@ -159,6 +190,7 @@ async function computeRoutePlan(ctx = {}) {
         inventory,
         request,
         workspaceHint,
+        priorHandoff: priorHandoffText,
         scopeHints,
         candidateSkills,
       });
@@ -186,17 +218,24 @@ async function computeRoutePlan(ctx = {}) {
       request,
       scopeHints,
       candidateSkills,
+      priorHandoffGroups,
     });
   }
   const maxSkills = Math.max(0, Math.min(3, ctx.maxSkills !== undefined ? Number(ctx.maxSkills) : 3));
   const includeBodies = ctx.includeBodies !== false;
+  const alreadySet = new Set((Array.isArray(ctx.alreadyLoaded) ? ctx.alreadyLoaded : []).map((x) => String(x || '').trim().toLowerCase()));
+  const filteredSkills = (plan.selectedSkills || []).filter((s) => s && s.id && !alreadySet.has(String(s.id).trim().toLowerCase()));
   const loadedSkills = includeBodies
-    ? loadSkillBodies(studio, plan.selectedSkills, maxSkills, ctx.onSkillLoad)
+    ? loadSkillBodies(studio, filteredSkills, maxSkills, ctx.onSkillLoad)
     : [];
-  const routeNote = rust.callSync('harness.jev.format_route_note', { plan, loadedSkills });
+  const loadedResources = includeBodies
+    ? loadResourceBodies(studio, plan.selectedResources, ctx.alreadyLoaded, 2, ctx.onResourceLoad)
+    : [];
+  const routeNote = rust.callSync('harness.jev.format_route_note', { plan, loadedSkills, loadedResources });
   return {
     ...plan,
     loadedSkills,
+    loadedResources,
     routeNote: typeof routeNote === 'string' ? routeNote : '',
   };
 }
@@ -224,98 +263,111 @@ async function smartCall(args = {}, ctx = {}) {
     return { error: `smart_call is only active in base, design, and skillcreator studios (got "${studio}").` };
   }
   const role = String(ctx.role || 'main').toLowerCase();
-  const action = String(args.action || 'route').toLowerCase();
   const activeTools = Array.isArray(ctx.activeTools) ? ctx.activeTools : [];
+  const { inventory } = buildInventory(ctx);
+  const parsed = rust.callSync('harness.jev.parse_smart_call', { args, inventory });
 
-  if (action === 'list') {
-    const { inventory } = buildInventory(ctx);
-    const include = Array.isArray(args.include) ? args.include : [];
+  if (parsed.mode === 'list') {
     return rust.callSync('harness.jev.format_listing', {
       inventory,
-      include,
+      include: Array.isArray(parsed.include) ? parsed.include : [],
       activeTools,
     });
   }
 
-  if (action === 'unlock') {
-    const rawReq = Array.isArray(args.unlock_tools)
-      ? args.unlock_tools
-      : Array.isArray(args.unlock)
-        ? args.unlock
-        : [];
-    const resolved = rust.callSync('harness.jev.resolve_unlocks', {
-      studio,
-      role,
-      requested: rawReq.map(String),
-    });
-    const tools = Array.isArray(resolved && resolved.unlockedTools) ? resolved.unlockedTools : [];
-    const groups = Array.isArray(resolved && resolved.unlockedGroups) ? resolved.unlockedGroups : [];
-    if (tools.length && typeof ctx.onUnlock === 'function') {
-      try { ctx.onUnlock(tools, groups); } catch {}
-    }
-    return {
-      ok: true,
-      action: 'unlock',
-      unlockedGroups: groups,
-      unlockedTools: tools,
-      unknown: Array.isArray(resolved && resolved.unknown) ? resolved.unknown : [],
-      note: tools.length
-        ? 'Unlocked tools are now active for subsequent rounds in this session.'
-        : 'No additional gated tools matched those names.',
-    };
-  }
-
-  const intent = String(args.intent || '').trim();
-  const includeBodies = args.load_skills !== false && args.include_bodies !== false;
-  const maxSkills = Math.max(0, Math.min(3, args.max_skills !== undefined ? Number(args.max_skills) : 2));
-  const routed = await computeRoutePlan({
-    ...ctx,
-    request: intent || 'general capability assistance',
-    includeBodies,
-    maxSkills,
-    timeoutMs: Number(ctx.timeoutMs) || 4000,
-  });
-
-  const extraReq = Array.isArray(args.unlock_tools)
-    ? args.unlock_tools
-    : Array.isArray(args.unlock)
-      ? args.unlock
-      : [];
+  const explicitReq = Array.isArray(parsed.explicitUnlock) ? parsed.explicitUnlock : [];
   let explicitTools = [];
   let explicitGroups = [];
-  if (extraReq.length) {
+  if (explicitReq.length) {
     const resolved = rust.callSync('harness.jev.resolve_unlocks', {
       studio,
       role,
-      requested: extraReq.map(String),
+      requested: explicitReq.map(String),
     });
     explicitTools = Array.isArray(resolved && resolved.unlockedTools) ? resolved.unlockedTools : [];
     explicitGroups = Array.isArray(resolved && resolved.unlockedGroups) ? resolved.unlockedGroups : [];
   }
 
-  const unlockedTools = [...new Set([...(routed.unlockedTools || []), ...explicitTools])];
+  if (parsed.mode === 'unlock') {
+    if (explicitTools.length && typeof ctx.onUnlock === 'function') {
+      try { ctx.onUnlock(explicitTools, explicitGroups); } catch {}
+    }
+    return rust.callSync('harness.jev.format_smart_call_result', {
+      source: 'direct',
+      unlockedGroups: explicitGroups,
+      unlockedTools: explicitTools,
+      loadedSkills: [],
+      loadedResources: [],
+    });
+  }
+
+  const includeBodies = parsed.loadSkills !== false;
+  const maxSkills = Math.max(0, Math.min(3, Number(parsed.maxSkills) || 2));
+  const needText = String(parsed.need || '').trim();
+  const routed = await computeRoutePlan({
+    ...ctx,
+    request: needText || 'general capability assistance',
+    includeBodies,
+    maxSkills,
+    timeoutMs: Number(ctx.timeoutMs) || 4000,
+  });
+
+  const seenSkillIds = new Set((routed.loadedSkills || []).map((s) => String(s.id || '').toLowerCase()));
+  const extraSkillSpecs = (Array.isArray(parsed.directSkillIds) ? parsed.directSkillIds : [])
+    .filter((id) => id && !seenSkillIds.has(String(id).toLowerCase()))
+    .map((id) => ({ id, title: id }));
+  const directSkills = includeBodies && extraSkillSpecs.length
+    ? loadSkillBodies(studio, extraSkillSpecs, 3, ctx.onSkillLoad)
+    : [];
+  const loadedSkills = [...(routed.loadedSkills || []), ...directSkills];
+
+  const seenResIds = new Set((routed.loadedResources || []).map((r) => String(r.id || '').toLowerCase()));
+  const extraResIds = (Array.isArray(parsed.directResourceIds) ? parsed.directResourceIds : [])
+    .filter((id) => id && !seenResIds.has(String(id).toLowerCase()));
+  const directResources = includeBodies && extraResIds.length
+    ? loadResourceBodies(studio, extraResIds, ctx.alreadyLoaded, 2, ctx.onResourceLoad)
+    : [];
+  const loadedResources = [...(routed.loadedResources || []), ...directResources];
+
+  const skillToolsUnlocked = [];
+  if (directSkills.length) {
+    const extraToolNames = rust.callSync('harness.policy.unlock_from', {
+      studio,
+      name: studio === 'design' ? 'skill' : 'get_skill',
+      args: {},
+      result: directSkills.map((s) => s.body || '').join('\n'),
+    });
+    if (Array.isArray(extraToolNames)) {
+      for (const ut of extraToolNames) if (ut) skillToolsUnlocked.push(ut);
+    }
+  }
+
+  const unlockedTools = [...new Set([...(routed.unlockedTools || []), ...explicitTools, ...skillToolsUnlocked])];
   const unlockedGroups = [...new Set([...(routed.unlockedGroups || []), ...explicitGroups])];
   if (unlockedTools.length && typeof ctx.onUnlock === 'function') {
     try { ctx.onUnlock(unlockedTools, unlockedGroups); } catch {}
   }
 
-  return {
-    ok: true,
-    action: 'route',
-    source: routed.source,
-    latencyMs: routed.latencyMs || 0,
+  let handoff = null;
+  if (parsed.wantsHandoff && ctx.handoffDir && ctx.root) {
+    try {
+      handoff = rust.callSync('harness.handoff.load', { dir: ctx.handoffDir, root: ctx.root, maxAgeSecs: 604800 });
+    } catch { handoff = null; }
+  }
+
+  return rust.callSync('harness.jev.format_smart_call_result', {
+    source: (explicitTools.length || directSkills.length || directResources.length) && routed.source === 'offline'
+      ? 'direct'
+      : (routed.source || 'jev'),
     unlockedGroups,
     unlockedTools,
-    skills: (routed.loadedSkills || []).length
-      ? routed.loadedSkills
-      : (routed.selectedSkills || []).map((s) => ({ id: s.id, title: s.title, use: s.use, score: s.score })),
-    suggestedSkills: routed.suggestedSkills || [],
+    loadedSkills: includeBodies ? loadedSkills : (routed.selectedSkills || []),
+    loadedResources,
+    selectedResources: routed.selectedResources || [],
     presets: routed.selectedPresets || [],
-    resources: routed.selectedResources || [],
-    executionTier: routed.executionTier || null,
-    workflowKind: routed.workflowKind || null,
-    routeNote: routed.routeNote || '',
-  };
+    suggestedSkills: routed.suggestedSkills || [],
+    handoff,
+  });
 }
 
 module.exports = {
