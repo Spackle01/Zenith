@@ -483,7 +483,6 @@ pub struct LeadFlags {
     pub sigs: Vec<(String, u32)>,
     pub err_streak: u32,
     pub last_err_tool: String,
-    pub goal_asks: u32,
     pub drift: HashSet<String>,
     pub goals_told: HashSet<String>,
     pub kinds_told: HashSet<String>,
@@ -959,7 +958,6 @@ impl SwarmEngine {
         self.main_opts = opts.clone();
         self.main_request = clip_chars(request.trim(), 8000);
         self.team.turn_goal = opts.goal;
-        self.lead.goal_asks = 0;
         self.lead.held = false;
         self.lead.sigs.clear();
         self.lead.err_streak = 0;

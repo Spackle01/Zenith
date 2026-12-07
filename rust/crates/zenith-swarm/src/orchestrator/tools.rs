@@ -759,7 +759,6 @@ impl SwarmEngine {
         }
         self.team.goal = request;
         self.team.turn_goal = true;
-        self.lead.goal_asks += 1;
         Some("Note from Zenith: no goal was set, so the request is the goal for now. Next step, call goal_set with the goal (what exists and works when the job is done, from the user's own words and nothing more) and 1-4 checks, together with your next call.".to_string())
     }
 
@@ -793,7 +792,6 @@ impl SwarmEngine {
         if !self.set_goal_internal(args) {
             return json!({ "error": "Give the goal: what exists and works when the job is done, in one or two sentences." });
         }
-        self.lead.goal_asks = 0;
         let done_part = if self.team.success.is_empty() {
             String::new()
         } else {
