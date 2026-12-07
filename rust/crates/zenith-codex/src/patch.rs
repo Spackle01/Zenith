@@ -3,8 +3,6 @@
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::LazyLock;
 use zenith_core::{Result, ZenithError};
 
@@ -452,42 +450,6 @@ pub fn patch_targets(text: &str) -> Vec<PatchTarget> {
         }
     }
     out
-}
-
-/// In-memory net turn diff tracker matching Codex `TurnDiffTracker` invariants.
-#[derive(Debug, Default)]
-pub struct TurnFileTracker {
-    originals: BTreeMap<String, Option<String>>,
-    latest: BTreeMap<String, Option<String>>,
-}
-
-impl TurnFileTracker {
-    /// Record an atomic pre-write snapshot (preserving the very first content seen this turn).
-    pub fn record_before(&mut self, path: &Path, existing: Option<String>) {
-        let key = path.to_string_lossy().into_owned();
-        self.originals.entry(key).or_insert(existing);
-    }
-
-    /// Record committed post-write state.
-    pub fn record_after(&mut self, path: &Path, updated: Option<String>) {
-        let key = path.to_string_lossy().into_owned();
-        self.latest.insert(key, updated);
-    }
-
-    /// Return ordered paths whose final state differs from turn baseline.
-    pub fn dirty_paths(&self) -> Vec<String> {
-        self.latest
-            .iter()
-            .filter_map(|(path, after)| {
-                let before = self.originals.get(path).and_then(Option::as_ref);
-                if before == after.as_ref() {
-                    None
-                } else {
-                    Some(path.clone())
-                }
-            })
-            .collect()
-    }
 }
 
 #[cfg(test)]

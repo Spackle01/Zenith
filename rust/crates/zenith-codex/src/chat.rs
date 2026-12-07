@@ -114,17 +114,6 @@ pub fn map_effort(want: &str) -> &'static str {
     }
 }
 
-/// Format goal continuation / stop-hook reminder prompts cleanly.
-pub fn build_turn_note(kind: &str, objective: &str, round: u32, max: u32, reason: &str) -> String {
-    match kind {
-        "goal_round" => format!(
-            "Goal check ({round}/{max}): your objective is still active: {objective}. Continue working toward it, or call goal_update once verified complete or blocked."
-        ),
-        "hook_stop" => reason.to_string(),
-        _ => String::new(),
-    }
-}
-
 fn is_valid_session_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64

@@ -406,50 +406,6 @@ pub fn brain_prompt_text(
     parts.join("\n\n")
 }
 
-/// Format open brain task checkpoint prompt (`prompts.cjs` `brainOpen`).
-#[must_use]
-pub fn brain_open_prompt(left: &[serde_json::Value]) -> String {
-    let rows: Vec<String> = left
-        .iter()
-        .take(12)
-        .map(|i| {
-            let id = i.get("id").and_then(serde_json::Value::as_str).unwrap_or("");
-            let text = squash_ws(
-                i.get("text").and_then(serde_json::Value::as_str).unwrap_or(""),
-                120,
-            );
-            let file = i.get("file").and_then(serde_json::Value::as_str).unwrap_or("");
-            format!("- {id} {text} ({file})")
-        })
-        .collect();
-    format!(
-        "Task list checkpoint: open items in the brain:\n{}\nUse brain_task: done with result, block with reason, or drop if unnecessary. Do skipped work that remains necessary. Do not answer the user again.",
-        rows.join("\n")
-    )
-}
-
-/// Format unanswered brain talk checkpoint prompt (`prompts.cjs` `talkOpen`).
-#[must_use]
-pub fn talk_open_prompt(list: &[serde_json::Value]) -> String {
-    let rows: Vec<String> = list
-        .iter()
-        .take(8)
-        .map(|q| {
-            let name = q.get("name").and_then(serde_json::Value::as_str).unwrap_or("");
-            let from = q.get("from").and_then(serde_json::Value::as_str).unwrap_or("");
-            let text = squash_ws(
-                q.get("text").and_then(serde_json::Value::as_str).unwrap_or(""),
-                140,
-            );
-            format!("- [[{name}]] {from}: {text}")
-        })
-        .collect();
-    format!(
-        "Talk checkpoint: unanswered team questions in the brain:\n{}\nAnswer in each brain_talk thread (same topic; decide: true if others build on it), or say why you cannot. Do not answer the user again.",
-        rows.join("\n")
-    )
-}
-
 /// Format open todo checklist checkpoint prompt (`prompts.cjs` `todoOpen`).
 #[must_use]
 pub fn todo_open_prompt(left: &[serde_json::Value]) -> String {

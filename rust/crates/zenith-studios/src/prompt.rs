@@ -82,61 +82,6 @@ pub struct DesignPromptInput {
     pub project_notes: String,
 }
 
-/// Compose complete system prompt for Design Studio cleanly.
-pub fn build_design_prompt(input: &DesignPromptInput) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if !input.standing.trim().is_empty() {
-        parts.push(input.standing.clone());
-    }
-    if input.plan {
-        parts.push(if input.report {
-            input.report_text.clone()
-        } else {
-            input.plan_text.clone()
-        });
-        parts.push(
-            "You are in Design Studio (read-only exploration). Inspect workspace files, DESIGN.md, and existing components first; proactively call get_skill { query } to load relevant Zenith skills before planning."
-                .to_string(),
-        );
-    } else {
-        parts.push(DESIGNER_CHARTER.to_string());
-        if let Some(dir) = format_directive(&input.format) {
-            parts.push(dir.to_string());
-        }
-        if !input.skill_list.trim().is_empty() {
-            parts.push(format!(
-                "Zenith Skills (proactively call get_skill {{ query | id }} before starting matching tasks instead of reinventing workflows):\n{}",
-                input.skill_list
-            ));
-        }
-        let model = if input.solo_model.trim().is_empty() {
-            "the selected"
-        } else {
-            input.solo_model.trim()
-        };
-        parts.push(DESIGN_EXECUTION.replace("{{model}}", model));
-    }
-    if !input.base_text.is_empty() {
-        parts.push(input.base_text.clone());
-    }
-    if input.goal && !input.goal_text.is_empty() {
-        parts.push(input.goal_text.clone());
-    }
-    if !input.environment.trim().is_empty() {
-        parts.push(input.environment.clone());
-    }
-    if !input.project_notes.trim().is_empty() {
-        parts.push(input.project_notes.clone());
-    }
-    parts.join("\n\n")
-}
-
-/// Empty template system prompt for Content Studio.
-#[must_use]
-pub fn build_content_prompt(_model: &str, _plan: bool, _goal: bool) -> String {
-    String::new()
-}
-
 /// Purpose-built system prompt for Automation Studio (scheduled workflows, pipelines, integrations).
 #[must_use]
 pub fn build_automation_prompt(model: &str, plan: bool, goal: bool) -> String {
