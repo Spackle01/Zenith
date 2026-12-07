@@ -36,7 +36,7 @@ const getLibrary = () => (_library ||= (() => { const l = require('./harness/lib
 const broadcastDecision = () => { const s = getDecision().status(); broadcast('decision:changed', s); return s; };
 const broadcastProviders = () => { if (_catalog) _catalog.invalidate(); broadcast('providers:changed', getProviders().list()); };
 const broadcastClis = () => { if (_catalog) _catalog.invalidate(); broadcast('clis:changed', getClis().list()); };
-const broadcastHistory = () => broadcast('history:changed', getHistory().list());
+const broadcastHistory = () => getHistory().listAsync().then((l) => broadcast('history:changed', l), () => {});
 const pluginState = (records) => rust.callSync('core.meta.project_plugin_state', { records: records || plugins.list(), uiErrors: Object.fromEntries(pluginUiErrors) });
 function applyPluginUi(contents) {
   const ui = plugins.ui();
@@ -474,10 +474,10 @@ bindRaw([
   ['chat:stats', () => require('./swarm.cjs').usage()],
   ['swarm:list', () => getSwarm().list()],
   ['swarm:reset', () => { if (_chat) _chat.sessionEnd('clear', 3000); getSwarm().reset(); return true; }],
-  ['history:list', () => getHistory().list()],
-  ['history:get', (_e, id) => getHistory().get(id)],
+  ['history:list', () => getHistory().listAsync()],
+  ['history:get', (_e, id) => getHistory().getAsync(id)],
   ['history:search', (_e, q) => getHistory().search(typeof q === 'string' ? q.slice(0, 200) : '')],
-  ['history:save', (_e, c) => { const r = getHistory().save(c); if (r.ok) broadcastHistory(); return r; }],
+  ['history:save', async (_e, c) => { const r = await getHistory().saveAsync(c); if (r.ok) broadcastHistory(); return r; }],
   ['history:remove', (_e, id) => { const r = getHistory().remove(id); if (r.ok) broadcastHistory(); return r; }],
   ['designs:list', () => getDesigns().list()],
   ['designs:get', (_e, n, sec) => getDesigns().get(String(n || ''), sec ? String(sec) : undefined)],
