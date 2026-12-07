@@ -128,7 +128,10 @@ app.whenReady().then(async () => {
   const kick = json(toolTexts('lead')[0]);
   check('the turn ends without an error', !errorOf(evA), errorOf(evA));
   check('one call starts the team: three at work at once, two queued behind what they need', kick && kick.managers.length === 5 && kick.managers.slice(0, 3).every((m) => m.status === 'working') && /starts when/.test(kick.managers[3].status) && /starts when/.test(kick.managers[4].status), JSON.stringify(kick));
-  check('the lead builds nothing itself: kick-off, then only waiting', leadReqs.length >= 3 && leadReqs.every((e) => (e.reply.calls || []).every((x) => x.name === 'team_start' || x.name === 'subagent_wait')), JSON.stringify(leadReqs.map((e) => (e.reply.calls || []).map((x) => x.name))));
+  check('the tools that address agents come with the team: not before the first agent, from the round after team_start',
+    !['subagent_wait', 'subagent_status', 'subagent_stop', 'blueprint_write'].some((n) => leadReqs[0].tools.includes(n)) && leadReqs[0].tools.includes('team_start') && leadReqs[0].tools.includes('board_post')
+      && ['subagent_wait', 'subagent_status', 'subagent_stop', 'blueprint_write'].every((n) => leadReqs[1].tools.includes(n)), JSON.stringify([leadReqs[0].tools, leadReqs[1] && leadReqs[1].tools]));
+  check('the lead builds nothing itself: kick-off, then only waiting',leadReqs.length >= 3 && leadReqs.every((e) => (e.reply.calls || []).every((x) => x.name === 'team_start' || x.name === 'subagent_wait')), JSON.stringify(leadReqs.map((e) => (e.reply.calls || []).map((x) => x.name))));
   check('idea, research and design started together', Math.max(firstAt(idea), firstAt(facts), firstAt(look)) - Math.min(firstAt(idea), firstAt(facts), firstAt(look)) < 250, [firstAt(idea), firstAt(facts), firstAt(look)].join(','));
   const deckBrief = first(mock.log, deck);
   check('composition starts by itself when all three are ready, with their results as hand-over', /# Hand-over from those you waited for/.test(deckBrief) && /Concept posted/.test(deckBrief) && /FACT-A/.test(deckBrief) && /TOKEN-A/.test(deckBrief), deckBrief.slice(0, 900));
