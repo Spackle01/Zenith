@@ -142,6 +142,16 @@ const cleanEffort = (e) => (['low', 'medium', 'high', 'xhigh', 'max'].includes(e
 let userAgent = '';
 const USER_AGENT = () => (userAgent ||= 'zenith/' + shownVersion(app.getVersion()));
 const apiMaxOut = new Map();
+// The provider schemas of a tool list: the same list comes back every turn and every agent of a kind shares it,
+// so they are kept by content (a few KB of JSON) rather than rebuilt by the backend each time.
+const schemaCache = new Map();
+function schemasOf(definitions) {
+  const key = JSON.stringify(definitions), hit = schemaCache.get(key);
+  if (hit) return hit;
+  const out = rust.callSync('codex.engine.function_schemas', { definitions });
+  if (schemaCache.size >= 48) schemaCache.delete(schemaCache.keys().next().value);
+  schemaCache.set(key, out); return out;
+}
 async function request(o, make, wire, msgs, hadText, chars) {
   const effKey = o.model.provider + '/' + o.model.id + '/' + (o.effort || ''), effTries = o.effort ? (apiEffort.has(effKey) ? [apiEffort.get(effKey)] : effortLadder(o.effort)) : [null];
   const outKey = o.model.provider + '/' + o.model.id;
@@ -219,7 +229,7 @@ async function runApi(o, exchange) {
   // whether it changed, so the schemas are rebuilt only then.
   const sigOf = (defs) => plugins.revision() + ':' + (defs ? defs.map((d) => d && d.name).join(',') : '');
   let definitions = o.tools, toolsSig = sigOf(definitions);
-  const schemas = () => !exchange && definitions?.length ? rust.callSync('codex.engine.function_schemas', { definitions }) : null;
+  const schemas = () => (!exchange && definitions?.length ? schemasOf(definitions) : null);
   const withInstructions = (sys) => { const inst = plugins.instructions(); return sys + (inst ? '\n\n' + inst : ''); };
   let tools = schemas(), system = withInstructions(o.sys);
   const msgs = rust.callSync('codex.history.prepare', { system, messages: o.messages }), rounds = Math.max(2, Number(o.maxRounds) || MAX_ROUNDS);
