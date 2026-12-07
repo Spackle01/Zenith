@@ -208,6 +208,10 @@ pub struct SmartSkillHit {
     pub score: f64,
     pub matched_on: Vec<String>,
     pub exact: bool,
+    /// How many distinct query words this skill matched outside its body (title, tags, use, and trigger words
+    /// whose phrase the query mostly contains). One word of a long request is a weak reason to suggest a skill.
+    #[serde(default)]
+    pub terms: usize,
 }
 
 /// Smart-search response with ranked hits and graceful fallback suggestions.
@@ -217,6 +221,9 @@ pub struct SmartSearchResult {
     pub hits: Vec<SmartSkillHit>,
     pub suggestions: Vec<SkillDoc>,
     pub total: usize,
+    /// How many words of the query counted (stop words left out).
+    #[serde(default)]
+    pub query_terms: usize,
 }
 
 fn parse_list_field(raw: Option<&String>) -> Vec<String> {
@@ -922,7 +929,10 @@ struct RowWords {
     id_low: String,
     head: Vec<String>,
     tags: Vec<String>,
+    /// Each trigger phrase as " word word " (letters and digits only), for whole-word phrase matching.
     trigger_phrases: Vec<String>,
+    /// The words of each trigger phrase.
+    trigger_sets: Vec<Vec<String>>,
     trigger_w: Vec<String>,
     use_w: Vec<String>,
     full_haystack: String,
@@ -936,6 +946,23 @@ struct RowWords {
 static ROW_CACHE: LazyLock<std::sync::Mutex<std::collections::HashMap<u64, std::sync::Arc<RowWords>>>> =
     LazyLock::new(Default::default);
 
+/// " word word " from any text: lower case, every run of other characters one space, padded, so a phrase can
+/// be found as whole words ("date" is not in "update", "three.js scene" is in "a three js scene").
+fn spaced(t: &str) -> String {
+    let mut out = String::from(" ");
+    for c in t.chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() {
+            out.push(c);
+        } else if !out.ends_with(' ') {
+            out.push(' ');
+        }
+    }
+    if !out.ends_with(' ') {
+        out.push(' ');
+    }
+    out
+}
+
 fn row_words(k: &SkillDoc) -> std::sync::Arc<RowWords> {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -945,14 +972,16 @@ fn row_words(k: &SkillDoc) -> std::sync::Arc<RowWords> {
         return w;
     }
     let id_low = k.id.to_ascii_lowercase();
-    let trigger_phrases: Vec<String> = k
+    let trigger_low: Vec<String> = k
         .triggers
         .iter()
         .map(|t| t.trim().to_ascii_lowercase())
         .filter(|t| !t.is_empty())
         .collect();
+    let trigger_phrases: Vec<String> = trigger_low.iter().map(|t| spaced(t)).collect();
+    let trigger_sets: Vec<Vec<String>> = trigger_low.iter().map(|t| words(t)).collect();
     let tags_joined = k.tags.join(" ");
-    let triggers_joined = trigger_phrases.join(" ");
+    let triggers_joined = trigger_low.join(" ");
     let body_slice: String = k.body.chars().take(3500).collect();
     let full_haystack = format!(
         "{} {} {} {} {} {}",
@@ -978,6 +1007,7 @@ fn row_words(k: &SkillDoc) -> std::sync::Arc<RowWords> {
         head,
         tags,
         trigger_phrases,
+        trigger_sets,
         trigger_w,
         use_w,
         full_haystack,
@@ -1052,6 +1082,7 @@ pub fn smart_search_skills(
             hits: Vec::new(),
             suggestions: candidates.into_iter().take(max_items).cloned().collect(),
             total,
+            query_terms: q_terms.len(),
         };
     }
     if candidates.is_empty() {
@@ -1065,6 +1096,7 @@ pub fn smart_search_skills(
             hits: Vec::new(),
             suggestions: fallback,
             total: 0,
+            query_terms: q_terms.len(),
         };
     }
 
@@ -1077,15 +1109,19 @@ pub fn smart_search_skills(
                 score: 10.0,
                 matched_on: vec!["tag".to_string()],
                 exact: false,
+                terms: 0,
             })
             .collect();
         return SmartSearchResult {
             hits,
             suggestions: Vec::new(),
             total,
+            query_terms: q_terms.len(),
         };
     }
 
+    let q_spaced = spaced(&q_raw);
+    let q_ix = WordIndex::new(&q_terms);
     let bigrams: Vec<String> = q_terms
         .windows(2)
         .map(|w| format!("{} {}", w[0], w[1]))
@@ -1141,7 +1177,7 @@ pub fn smart_search_skills(
 
             if r.w.trigger_phrases
                 .iter()
-                .any(|tp| tp == &q_raw || (tp.len() >= 4 && (q_raw.contains(tp.as_str()) || tp.contains(&q_raw))))
+                .any(|tp| tp == &q_spaced || (tp.len() >= 6 && (q_spaced.contains(tp.as_str()) || (q_spaced.len() >= 6 && tp.contains(&q_spaced)))))
             {
                 score += 32.0;
                 reasons.insert("trigger");
@@ -1154,24 +1190,49 @@ pub fn smart_search_skills(
                 }
             }
 
+            // A trigger word counts as a trigger only when the query holds most of its phrase: "python" alone
+            // does not make "blender python bpy headless" a match for a Python script.
+            let covered = WordIndex::new(
+                &r.w.trigger_sets
+                    .iter()
+                    .filter(|set| {
+                        let hit = set.iter().filter(|x| q_ix.has(x)).count();
+                        hit > 0 && hit * 2 >= set.len()
+                    })
+                    .flatten()
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            );
+            let mut terms = 0usize;
             for (i, w) in q_terms.iter().enumerate() {
                 let idf = q_idfs[i];
                 let mut tf = 0.0;
+                let mut strong = false;
                 if r.w.head_ix.has(w) {
                     tf += 6.0;
+                    strong = true;
                     reasons.insert("title");
                 }
-                if r.w.trigger_w_ix.has(w) {
+                if covered.has(w) {
                     tf += 5.5;
+                    strong = true;
                     reasons.insert("trigger");
+                } else if r.w.trigger_w_ix.has(w) {
+                    tf += 1.5;
+                    reasons.insert("trigger-word");
                 }
                 if r.w.tags_ix.has(w) {
                     tf += 4.5;
+                    strong = true;
                     reasons.insert("tag");
                 }
                 if r.w.use_w_ix.has(w) {
                     tf += 3.0;
+                    strong = true;
                     reasons.insert("use");
+                }
+                if strong {
+                    terms += 1;
                 }
                 if r.w.body_ix.has(w) {
                     tf += 0.8;
@@ -1207,6 +1268,7 @@ pub fn smart_search_skills(
                 score: (score * 100.0).round() / 100.0,
                 matched_on: reasons.into_iter().map(str::to_string).collect(),
                 exact,
+                terms,
             })
         })
         .collect();
@@ -1240,6 +1302,7 @@ pub fn smart_search_skills(
             hits: Vec::new(),
             suggestions,
             total,
+            query_terms: q_terms.len(),
         };
     }
 
@@ -1260,6 +1323,7 @@ pub fn smart_search_skills(
         hits,
         suggestions,
         total,
+        query_terms: q_terms.len(),
     }
 }
 

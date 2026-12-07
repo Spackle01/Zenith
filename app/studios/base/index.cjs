@@ -43,7 +43,13 @@ function requestNote(opts) {
   if (!query) return '';
   let res;
   try { res = library.smartSearchSkills(query, { brain: Boolean(opts.brain && !opts.solo), limit: 6, slim: true }); } catch (e) { return ''; }
-  const hits = ((res && res.hits) || []).map((h) => h.skill || h).filter((k) => k && k.id && !ALWAYS_LISTED.has(k.id)).slice(0, 5);
+  // Unasked, so only confident matches: an exact id, or at least two words of the request in the skill's title,
+  // tags, use or trigger phrases (one shared word of a long request, like "tokens" or "python", misleads more than
+  // it helps), and close to the best of them.
+  const need = Math.min(2, Number(res && res.queryTerms) || 2);
+  const sure = ((res && res.hits) || []).filter((h) => h && h.skill && h.skill.id && !ALWAYS_LISTED.has(h.skill.id) && (h.exact || (Number(h.terms) || 0) >= need));
+  const top = sure.length ? sure[0].score : 0;
+  const hits = sure.filter((h) => h.exact || h.score >= top / 2).slice(0, 3).map((h) => h.skill);
   if (!hits.length) return '';
   return '[Zenith: skills that match this request; load the ones you need with get_skill { id }]\n' + hits.map((k) => '- ' + k.id + ': ' + (k.use || k.title || '')).join('\n');
 }
