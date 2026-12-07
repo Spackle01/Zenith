@@ -30,8 +30,6 @@ const sleep = (ms, signal) => new Promise((resolve, reject) => {
 const normalizeHistory = (msgs) => (!Array.isArray(msgs) || msgs.length <= 1 ? msgs : rust.callSync('codex.history.normalize', { messages: msgs }));
 const parseRetryAfterMs = (headers) => { const raw = headers && typeof headers.get === 'function' ? headers.get('retry-after') : null; return raw ? rust.callSync('codex.retry.parse_after_ms', { header: String(raw), nowMs: Date.now() }) : 0; };
 const retryWaitMs = (attempt, retryAfterMs) => rust.callSync('codex.retry.wait_ms', { baseMs: retries[attempt] || 1500, retryAfterMs: retryAfterMs || 0, jitterUnit: Math.random() });
-const safeTruncateHead = (s, n) => rust.callSync('core.safe_head', { text: String(s == null ? '' : s), maxBytes: Math.max(0, Number(n) || 0) });
-const safeTruncateTail = (s, n) => rust.callSync('core.safe_tail', { text: String(s == null ? '' : s), maxBytes: Math.max(0, Number(n) || 0) });
 // Same count as the backend's history_size_chars (code points; a picture counts 6000), done here so a
 // round does not copy the whole history, pictures included, across to the backend only to measure it.
 const IMAGE_CHARS = 6000;
@@ -425,4 +423,4 @@ function turn(o) {
   if (m.group === 'subs' && m.provider === 'codex') return withSession(runCodex, full); if (m.group === 'subs' && m.provider === 'agy') return withSession(runAgy, full);
   return Promise.reject(new Error('Unknown model.'));
 }
-module.exports = { turn, setRetry, setTools, registerCaller, unregisterCaller, setScheduler, compact, sizeOf, normalizeHistory, parseRetryAfterMs, safeTruncateHead, safeTruncateTail, asarUnpacked: rust.asarUnpacked, codexFeatureArgs, configRefused, CODEX_AGENTS_OFF };
+module.exports = { turn, setRetry, setTools, registerCaller, unregisterCaller, setScheduler, compact, sizeOf, normalizeHistory, parseRetryAfterMs, asarUnpacked: rust.asarUnpacked, codexFeatureArgs, configRefused, CODEX_AGENTS_OFF };

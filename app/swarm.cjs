@@ -555,8 +555,7 @@ function restoreAgents(list, saved) {
   return n;
 }
 module.exports = {
-  call, parallel: looksOnly, toolsOf, planCheck, planChecksSettled: () => Promise.all([...pendingChecks]), exportAgents, restoreAgents, noteUsage,
-  loadOf: (m) => orc('load_of', { provider: m.provider, id: m.id }),
+  call, parallel: looksOnly, toolsOf, planChecksSettled: () => Promise.all([...pendingChecks]), exportAgents, restoreAgents, noteUsage,
   stateNote: () => orc('state_note', { talkOn: Boolean(talkOn()) }),
   teamSnapshot: () => orc('team_snapshot', { ctx: { ...ctxBase(), runningJobs: harness.jobs() } }),
   exportTeam: () => orc('export_team'),

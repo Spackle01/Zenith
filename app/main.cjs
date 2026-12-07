@@ -594,7 +594,7 @@ bindRaw([
     broadcast('designStudio:files', { root: activeRoot });
     return { ok: true, workspacePath: activeRoot, projectName: proj ? proj.name : path.basename(activeRoot), openPath: pickOpenPath(activeRoot, plan.designDir) };
   }],
-  ['library:list', () => { const l = getLibrary(); l.reload(); const sk = (id) => { const k = l.skill(id); return k ? { id: k.id, title: k.title, own: k.source === 'extension' } : null; }; return l.presets().map((p) => ({ id: p.id, title: p.title, own: p.source === 'extension', phase: p.phase, skills: p.skills.map(sk).filter(Boolean) })); }],
+  ['library:list', () => { const l = getLibrary(); l.reload(); const sk = (id) => { const k = l.skill(id); return k ? { id: k.id, title: k.title, own: k.source === 'extension' } : null; }; return l.presets().map((p) => ({ id: p.id, title: p.title, own: p.source === 'extension', phase: p.phase, skills: [...p.skills, ...(p.deepSkills || [])].map(sk).filter(Boolean) })); }],
   ['skills:list', () => getStudios().get('skillcreator').backend.listSkills()],
   ['skills:tree', () => getStudios().get('skillcreator').backend.tree()],
   ['skills:get', (_e, id) => getStudios().get('skillcreator').backend.getSkill(id)],

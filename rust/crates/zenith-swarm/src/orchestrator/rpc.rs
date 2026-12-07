@@ -318,9 +318,6 @@ impl SwarmEngine {
                     unanswered
                 )))
             }
-            "swarm.orch.load_of" => {
-                Ok(self.load_of_provider(opt_str(p, "provider"), opt_str(p, "id")))
-            }
             _ => self.dispatch_rpc_exec(op, p),
         }
     }
