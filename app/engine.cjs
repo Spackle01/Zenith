@@ -232,7 +232,7 @@ async function runApi(o, exchange) {
   const schemas = () => (!exchange && definitions?.length ? schemasOf(definitions) : null);
   const withInstructions = (sys) => { const inst = plugins.instructions(); return sys + (inst ? '\n\n' + inst : ''); };
   let tools = schemas(), system = withInstructions(o.sys);
-  const msgs = rust.callSync('codex.history.prepare', { system, messages: o.messages }), rounds = Math.max(2, Number(o.maxRounds) || MAX_ROUNDS);
+  const msgs = await rust.call('codex.history.prepare', { system, messages: o.messages }), rounds = Math.max(2, Number(o.maxRounds) || MAX_ROUNDS);
   let out = '', summaryFailed = false;
   for (let round = 0; round < rounds; round++) {
     const nextDefs = round > 0 && definitions ? listToolsFor(o.caller) : definitions;

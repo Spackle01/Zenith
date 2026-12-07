@@ -40,15 +40,17 @@ function ctxBase() {
   };
 }
 function ctxTodosAndTasks(extra = {}) {
-  const allSnap = orc('snapshot', { ctx: ctxBase() }), todos = {}, openTasks = {}, freeWork = {}, bOn = Boolean(harness.brainOn());
-  for (const a of allSnap) {
-    todos[a.id] = harness.todosOf(a.id);
-    if (bOn) {
-      try { openTasks[a.id] = tasks.openFor(a.id); } catch {}
-      try { freeWork[a.id] = tasks.freeFor(a.id); } catch {}
-    }
+  // One call for the ids and, with a brain, one for every agent's open items, free work and to-dos
+  // (this runs on every UI refresh and most team tools; it was 2 snapshots and 3 calls per agent).
+  const ids = orc('ids'), todos = {}, openTasks = {}, freeWork = {};
+  let v = null;
+  if (harness.brainOn()) { try { v = tasks.views(ids); } catch {} }
+  for (const id of ids) {
+    const bt = v && v.todos && v.todos[id];
+    todos[id] = bt && bt.length ? bt : harness.ownTodosOf(id);
+    if (v) { openTasks[id] = (v.open && v.open[id]) || []; freeWork[id] = (v.free && v.free[id]) || []; }
   }
-  if (bOn) { try { freeWork.main = tasks.freeFor('main'); } catch {} }
+  if (v) freeWork.main = (v.free && v.free.main) || [];
   return { ...ctxBase(), todos, openTasks, freeWork, ...extra };
 }
 const snapshot = () => {
@@ -61,7 +63,7 @@ const setActivity = (id, activity) => {
   if (orc('set_activity', { id, activity }).changed) changed();
 };
 function changed() {
-  for (const w of [...waiters]) w(); if (emitT) return;
+  for (const w of [...waiters]) w(); if (emitT || !listeners.size) return;
   emitT = setTimeout(() => {
     emitT = 0;
     const s = snapshot();

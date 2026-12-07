@@ -255,7 +255,7 @@ app.whenReady().then(async () => {
         { preset: 'logic', name: 'Owner', task: 'Own src/owned.js.', files: ['src/owned.js'] },
         { preset: 'logic', name: 'Patcher', task: 'Patch your own file.', files: ['src/mine.js'] },
       ] })] };
-      return /all_finished/.test(r.last) ? { text: 'both done' } : { calls: [c('subagent_wait', { timeout: 30 })] };
+      return /"all_finished":true/.test(r.last) ? { text: 'both done' } : { calls: [c('subagent_wait', { timeout: 30 })] };
     }
     if (r.name === 'Owner') return r.step === 0 ? { delay: 1800, calls: [c('read', { path: 'src/owned.js' })] } : { text: 'owned stays' };
     if (r.name === 'Patcher') {
@@ -504,7 +504,7 @@ app.whenReady().then(async () => {
         { preset: 'logic', name: 'Owner', task: 'Own src/owned.js.', files: ['src/owned.js'] },
         { preset: 'logic', name: 'Writer', task: 'Write your own file.', files: ['src/mine.js'] },
       ] })] };
-      return /all_finished/.test(r.last) ? { text: 'both done' } : { calls: [c('subagent_wait', { timeout: 30 })] };
+      return /"all_finished":true/.test(r.last) ? { text: 'both done' } : { calls: [c('subagent_wait', { timeout: 30 })] };
     }
     if (r.name === 'Owner') return r.step === 0 ? { delay: 1800, calls: [c('read', { path: 'src/owned.js' })] } : { text: 'owned stays' };
     if (r.name === 'Writer') return r.step === 0 ? { calls: [c('write', { path: 'src/mine.js', content: 'const mine = 2\n' })] } : { text: 'wrote my file' };
@@ -528,7 +528,7 @@ app.whenReady().then(async () => {
   mock.brain = (r) => {
     if (r.who === 'lead') {
       if (!r.messages.some((m) => m.role === 'tool')) return { calls: [c('subagent_message', { agent: 'm2', text: 'Add a comment line to your file.' })] };       // (the history of the conversation already holds assistant messages: not r.step)
-      return /all_finished/.test(r.last) ? { text: 'comment added' } : { calls: [c('subagent_wait', { timeout: 30 })] };
+      return /"all_finished":true/.test(r.last) ? { text: 'comment added' } : { calls: [c('subagent_wait', { timeout: 30 })] };
     }
     if (r.name === 'Writer') return { text: 'added the comment' };
     return { text: 'unexpected agent ' + r.who + ' ' + r.name };
@@ -556,7 +556,7 @@ app.whenReady().then(async () => {
   mock.brain = (r) => {
     if (r.who === 'lead') {
       if (r.step === 0) return { calls: [c('team_start', { goal: 'one part', plan: 'Solo builds the part.', managers: [{ preset: 'logic', name: 'Solo', task: 'Build the part.', files: [] }] })] };
-      return /all_finished/.test(r.last) ? { text: 'part is done' } : { calls: [c('subagent_wait', { timeout: 30 })] };
+      return /"all_finished":true/.test(r.last) ? { text: 'part is done' } : { calls: [c('subagent_wait', { timeout: 30 })] };
     }
     if (r.name === 'Solo') return r.step === 0 ? { text: 'built the part' } : { text: 'ran the tests: green' };
     return { text: 'unexpected agent ' + r.who + ' ' + r.name };
@@ -698,7 +698,7 @@ app.whenReady().then(async () => {
     if (r.who === 'lead') {
       if (r.step === 0) return { calls: [c('read', { path: 'fork-notes.txt' })] };
       if (r.step === 1) return { calls: [c('subagent_fork', { name: 'Checker', task: 'Check the totals against the file you already read.', done_when: ['the totals are confirmed or the difference is named'] })] };
-      return /all_finished/.test(r.last) ? { text: 'the fork checked it' } : { calls: [c('subagent_wait', { timeout: 30 })] };
+      return /"all_finished":true/.test(r.last) ? { text: 'the fork checked it' } : { calls: [c('subagent_wait', { timeout: 30 })] };
     }
     if (r.name === 'Checker') return { text: 'checked: both totals are right' };
     return { text: 'unexpected agent ' + r.who + ' ' + r.name };
@@ -748,7 +748,7 @@ app.whenReady().then(async () => {
   mock.brain = (r) => {
     if (r.who === 'lead') {
       if (r.step === 0) return { calls: [c('team_start', { goal: 'one part', plan: 'Solo builds the part.', managers: [{ preset: 'logic', name: 'Solo', task: 'Build the part.', files: [] }] })] };
-      return /all_finished/.test(r.last) ? { text: 'part is done' } : { calls: [c('subagent_wait', { timeout: 30 })] };
+      return /"all_finished":true/.test(r.last) ? { text: 'part is done' } : { calls: [c('subagent_wait', { timeout: 30 })] };
     }
     if (r.name === 'Solo') return r.step === 0 ? { text: 'built the part' } : { text: 'ran the tests: green' };
     return { text: 'unexpected agent ' + r.who + ' ' + r.name };
@@ -785,7 +785,7 @@ app.whenReady().then(async () => {
     if (r.who === 'lead') {
       if (r.step === 0) return { calls: [c('team_start', { goal: 'one part', plan: 'Solo builds the part.', managers: [{ preset: 'logic', name: 'Solo', task: 'Build the part.', files: [] }] })] };
       if (r.step === 1) return { calls: [c('shell', { command: 'node -e "setTimeout(() => {}, 20000)" --dev-server', description: 'a server', background: true })] };
-      return /all_finished/.test(r.last) ? { text: 'part is done, server running' } : { calls: [c('subagent_wait', { timeout: 30 })] };
+      return /"all_finished":true/.test(r.last) ? { text: 'part is done, server running' } : { calls: [c('subagent_wait', { timeout: 30 })] };
     }
     if (r.name === 'Solo') return { text: 'built the part' };
     return { text: 'unexpected agent ' + r.who + ' ' + r.name };

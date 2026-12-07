@@ -38,6 +38,8 @@ module.exports = {
   resumed: (agent) => runOp('resumed', { agent: String(agent || '') }),
   openFor: (agent) => ((runOp('openFor', { agent: String(agent || '') }) || {}).items || []),
   freeFor: (agent) => runOp('freeFor', { agent: String(agent || '') }),
+  // Open items, free work and to-dos of these agents (free work and to-dos of main too) in one call.
+  views: (agents) => runOp('views', { agents: (agents || []).map(String) }),
   todosOf: (agent) => runOp('todosOf', { agent: String(agent || '') }),
   digest: (opts) => runOp('digest', { solo: Boolean(opts && opts.solo) }),
   brief: (agent) => runOp('brief', { agent: String(agent || '') }),

@@ -10,8 +10,10 @@ const timeout = (p, ms, what) => new Promise((resolve, reject) => {
   const t = setTimeout(() => reject(new Error(what + ' took longer than ' + Math.round(ms / 1000) + ' s.')), ms);
   p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
 });
-const pictureStats = (bitmap, w, h, rect) => rust.callSync('tools.view.picture_stats', {
-  bitmapBase64: (Buffer.isBuffer(bitmap) ? bitmap : Buffer.from(bitmap)).toString('base64'), w, h, ...(rect ? { rect } : {}),
+// The whole page and every canvas in one async call: the bitmap (~5 MB as base64) crosses to the backend once,
+// off the main thread, instead of once per canvas while the UI waits.
+const pictureStats = (bitmap, w, h, rects) => rust.call('tools.view.picture_stats', {
+  bitmapBase64: (Buffer.isBuffer(bitmap) ? bitmap : Buffer.from(bitmap)).toString('base64'), w, h, rects,
 });
 function createViewTools(options) {
   const o = options || {}, getRoot = typeof o.getRoot === 'function' ? o.getRoot : () => null, spillDir = typeof o.spillDir === 'function' ? o.spillDir : () => require('node:os').tmpdir();
@@ -85,11 +87,10 @@ function createViewTools(options) {
         try {
           const img = await timeout(wc.capturePage(), EVAL_TIMEOUT, 'Capturing the page'), size = img.getSize();
           if (size.width > 1 && size.height > 1) {
-            const bmp = img.toBitmap(), k = size.width / width, whole = pictureStats(bmp, size.width, size.height, null);
+            const k = size.width / width, cv = facts && facts.canvases.length ? facts.canvases : [];
+            const st = await pictureStats(img.toBitmap(), size.width, size.height, cv.map((c) => ({ x: c.x * k, y: c.y * k, w: c.w * k, h: c.h * k }))), whole = st && st.whole;
             if (whole) out.picture = { ...whole, blank: whole.colors <= 1 };
-            if (facts && facts.canvases.length) {
-              out.canvases = facts.canvases.map((c) => { const s = pictureStats(bmp, size.width, size.height, { x: c.x * k, y: c.y * k, w: c.w * k, h: c.h * k }); return { at: [c.x, c.y], size: [c.w, c.h], pixels: c.pixels, drawn: s ? s.colors > 1 : false, colors: s ? s.colors : 0 }; });
-            }
+            if (cv.length) out.canvases = cv.map((c, n) => { const s = st && st.rects && st.rects[n]; return { at: [c.x, c.y], size: [c.w, c.h], pixels: c.pixels, drawn: s ? s.colors > 1 : false, colors: s ? s.colors : 0 }; });
             if (a.screenshot === true) {
               const png = img.toPNG(), file = path.join(spillDir(), 'page-' + Date.now() + '-' + (++seq) + '.png');
               try { fs.writeFileSync(file, png); out.screenshot = file; } catch (e) {}

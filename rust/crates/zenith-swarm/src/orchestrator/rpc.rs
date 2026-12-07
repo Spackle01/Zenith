@@ -245,6 +245,12 @@ impl SwarmEngine {
                 let ctx = parse_ctx(p);
                 Ok(self.snapshot(&ctx))
             }
+            // The ids alone: what the host needs to gather per-agent context before a full snapshot.
+            "swarm.orch.ids" => Ok(json!(self
+                .ordered_agents()
+                .into_iter()
+                .map(|a| a.id.clone())
+                .collect::<Vec<_>>())),
             "swarm.orch.usage" => {
                 let qw = p.get("queueWaited").unwrap_or(&Value::Null);
                 Ok(self.usage_of(qw))

@@ -456,6 +456,7 @@ module.exports = {
   setSink: (fn) => { state.sink = typeof fn === 'function' ? fn : () => {}; },
   forget: (agent) => { files.forget(agent); todos.delete(agent); vision.forget(agent); },
   todosOf: (agent) => { if (state.brain) { const t = brainTasks.todosOf(agent); if (t.length) return t; } return todos.get(agent) || []; },
+  ownTodosOf: (agent) => todos.get(agent) || [],
   pushTodos: () => { if (state.brain) state.sink({ type: 'todo', agent: 'main', todos: brainTasks.todosOf('main') }); },
   killJobs: () => shell.killAll(),
   jobs: () => shell.jobs(),

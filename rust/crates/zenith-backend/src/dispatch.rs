@@ -1985,14 +1985,22 @@ impl BackendState {
                 let bitmap_b64 = req_str(p, "bitmapBase64")?;
                 let w = opt_usize(p, "w").unwrap_or(0);
                 let h = opt_usize(p, "h").unwrap_or(0);
-                let rect = p.get("rect").and_then(|r| {
+                let rect_of = |r: &Value| {
                     Some((
                         r.get("x").and_then(Value::as_f64)?,
                         r.get("y").and_then(Value::as_f64)?,
                         r.get("w").and_then(Value::as_f64)?,
                         r.get("h").and_then(Value::as_f64)?,
                     ))
-                });
+                };
+                if let Some(list) = p.get("rects").and_then(Value::as_array) {
+                    let rects: Vec<_> = list
+                        .iter()
+                        .map(|r| rect_of(r).unwrap_or((0.0, 0.0, 0.0, 0.0)))
+                        .collect();
+                    return Ok(tools_view_audit::picture_stats_many(bitmap_b64, w, h, &rects));
+                }
+                let rect = p.get("rect").and_then(rect_of);
                 Ok(tools_view_audit::picture_stats(bitmap_b64, w, h, rect))
             }
             "tools.view.format_audit_report" => {
@@ -4175,6 +4183,35 @@ fn dispatch_knowledge_tasks(p: &Value) -> Result<Value> {
             let agent = opt_str(p, "agent").unwrap_or("");
             let v = brain_tasks::open_for(project, &st, agent, &alive_map);
             (v, Vec::new())
+        }
+        // Everything a swarm snapshot shows, for all agents in one call: open items, free work and to-dos.
+        "views" => {
+            let agents = opt_str_vec(p, "agents");
+            let mut need: Vec<Value> = Vec::new();
+            let mut open = serde_json::Map::new();
+            for a in &agents {
+                let v = brain_tasks::open_for(project, &st, a, &alive_map);
+                if let Some(m) = v.get("needAlive").and_then(Value::as_array) {
+                    for x in m {
+                        if !need.contains(x) {
+                            need.push(x.clone());
+                        }
+                    }
+                    continue;
+                }
+                open.insert(a.clone(), v.get("items").cloned().unwrap_or_else(|| json!([])));
+            }
+            if need.is_empty() {
+                let mut free = serde_json::Map::new();
+                let mut todos = serde_json::Map::new();
+                for a in agents.iter().map(String::as_str).chain(std::iter::once("main")) {
+                    free.insert(a.to_string(), Value::Array(brain_tasks::free_for(project, &st, a)));
+                    todos.insert(a.to_string(), Value::Array(brain_tasks::todos_of(project, &st, a)));
+                }
+                (json!({ "open": open, "free": free, "todos": todos }), Vec::new())
+            } else {
+                (json!({ "needAlive": need }), Vec::new())
+            }
         }
         "freeFor" => {
             let agent = opt_str(p, "agent").unwrap_or("");

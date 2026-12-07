@@ -184,6 +184,15 @@ test('Zenith closes what an agent owned when it ends: done with its report, bloc
   assert.deepEqual(tasks.openFor('m1').map((i) => i.id), ['T1']);
   assert.deepEqual(tasks.todosOf('m1').map((t) => t.status), ['pending', 'completed', 'pending']);
   assert.deepEqual(tasks.todosOf('main').map((t) => t.status), ['pending', 'in_progress']);   // m1's line is open, m2's was sent back to work
+  // a swarm snapshot reads the same, for every agent, in one call
+  const ids = ['m1', 'm2', 'm1.w1', 'm1.w2'], v = tasks.views(ids);
+  for (const id of ids) {
+    assert.deepEqual(v.open[id], tasks.openFor(id));
+    assert.deepEqual(v.free[id], tasks.freeFor(id));
+    assert.deepEqual(v.todos[id], tasks.todosOf(id));
+  }
+  assert.deepEqual(v.free.main, tasks.freeFor('main'));
+  assert.deepEqual(v.todos.main, tasks.todosOf('main'));
 });
 
 test('a list that grows past its limit is refused with the way out; task files are longer than notes may be', () => {
