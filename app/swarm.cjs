@@ -16,6 +16,10 @@ const sched = createScheduler({ log: (type, data) => runlog.log('queue.' + type,
 engine.setScheduler(sched);
 const agentMsgs = new Map(), agentCli = new Map(), agentModels = new Map(), agentAborts = new Map(), waiters = new Set(), listeners = new Set(), mailCbs = new Map(), portionFeeds = new Map();
 const handWork = new Map(), pendingHand = new Map(), toolsCache = new Map(), lastActivity = new Map();
+// The Brain mode text of each agent's system prompt, made at its first turn. What the brain holds changes with every
+// note and tick; rebuilt for each turn, it changed the prompt before the agent's whole history and so made the
+// provider read that history again uncached. The agent's own list comes with its brief and with brain_tasks.
+const agentBrainText = new Map();
 let mainModel = null, mainSink = null, mainOpts = {}, mainSignal = null, mainRequest = '';
 let emitT = 0, announceT = 0, releasing = Promise.resolve(), planSeq = 0, toolsCacheRev = -1;
 const orc = (op, params = {}) => rust.callSync('swarm.orch.' + op, params), infoOf = (caller) => orc('info', { caller }), roleOf = (caller) => infoOf(caller).role || null;
@@ -191,13 +195,13 @@ function cleanupAgentMaps(id, abort = false) {
   const ab = agentAborts.get(id);
   agentAborts.delete(id);
   if (abort && ab) { try { ab.abort(); } catch {} }
-  agentMsgs.delete(id); harness.forget(id);
+  agentMsgs.delete(id); agentBrainText.delete(id); harness.forget(id);
 }
 function finish(id, status, error) {
   lastActivity.delete(id);
   const eff = orc('finish', { id, status, error });
   if (!eff) return; agentAborts.delete(id);
-  if (eff.forget) { agentMsgs.delete(id); harness.forget(id); }
+  if (eff.forget) { agentMsgs.delete(id); agentBrainText.delete(id); harness.forget(id); }
   runlog.log('agent.' + status, eff.log);
   if (harness.brainOn()) { try { tasks.finish(id, status, status === 'failed' ? (error || '') : (eff.report || '')); } catch {} }
   closeAsks(id, eff.closeAskWhy);
@@ -223,6 +227,16 @@ async function applyFx(fx) {
   for (const s of fx.stopped || []) { cleanupAgentMaps(s.id, true); runlog.log('agent.stopped', { id: s.id, name: s.name, secs: s.secs, why: s.why || undefined }); }
   if (fx.planNote) planNote(fx.planNote.by, fx.planNote.change); for (const rid of fx.resumeIds || []) resume(rid); if (fx.changed) changed(); if (fx.release) await release(); return fx.result;
 }
+function brainTextOf(id) {
+  const on = harness.brainOn(), had = agentBrainText.get(id);
+  if (had && had.on === on) return had.text;
+  const text = {
+    brainPromptManager: harness.brainPrompt({ full: true, role: 'manager', todo: false }),
+    brainPromptWorker: harness.brainPrompt({ full: false, role: 'worker', todo: false }),
+  };
+  agentBrainText.set(id, { on, text });
+  return text;
+}
 async function run(id) {
   lastActivity.set(id, 'thinking');
   orc('mark_running', { id }); changed();
@@ -246,8 +260,7 @@ async function run(id) {
       compactSkills: inf.toolFlags && inf.toolFlags.delegate ? library.compactSkillList(mainRequest, { brain: harness.brainOn() }) : '',
       rosterText: inf.toolFlags && inf.toolFlags.delegate ? catalog.rosterText(list, inf.model, null) : '',
       environment: harness.environment(),
-      brainPromptManager: harness.brainPrompt({ full: true, role: 'manager' }),
-      brainPromptWorker: harness.brainPrompt({ full: false, role: 'worker' }),
+      ...brainTextOf(id),
     } });
     const cli = agentCli.get(id) || {};
     agentCli.set(id, cli);
@@ -317,7 +330,7 @@ async function start(id) {
 function release() { releasing = releasing.then(async () => { for (const id of orc('release_ready')) await start(id).catch(() => {}); }).catch(() => {}); return releasing; }
 function resume(id) {
   const hadMsgs = Boolean(agentMsgs.get(id) && agentMsgs.get(id).length);
-  if (!hadMsgs) agentCli.set(id, {});
+  if (!hadMsgs) { agentCli.set(id, {}); agentBrainText.delete(id); }
   const res = orc('resume_prep', { id, hadMessages: hadMsgs, ctx: ctxBrief(id) });
   if (res.initialBrief) agentMsgs.set(id, [{ role: 'user', content: res.initialBrief }]);
   if (harness.brainOn()) { try { tasks.resumed(id); } catch {} }
@@ -604,7 +617,7 @@ module.exports = {
     // to send its next request into the next team under a reused id
     for (const ab of agentAborts.values()) { try { ab.abort(); } catch {} }
     for (const a of orc('snapshot', { ctx: ctxBase() })) harness.forget(a.id); harness.forget('main'); orc('reset');
-    agentMsgs.clear(); agentCli.clear(); agentModels.clear(); agentAborts.clear(); mailCbs.clear(); lastActivity.clear(); tasks.reset(); talk.reset(); plans.reset();
+    agentMsgs.clear(); agentBrainText.clear(); agentCli.clear(); agentModels.clear(); agentAborts.clear(); mailCbs.clear(); lastActivity.clear(); tasks.reset(); talk.reset(); plans.reset();
     for (const t of handWork.values()) clearTimeout(t); handWork.clear(); pendingHand.clear(); portionFeeds.clear();
     clearTimeout(emitT); emitT = 0; clearTimeout(announceT); announceT = 0; toolsCache.clear(); sched.reset(); changed();
   },

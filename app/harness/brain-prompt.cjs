@@ -1,7 +1,8 @@
 'use strict';
 const brain = require('../brain.cjs'), tasks = require('../brain-tasks.cjs'), library = require('./library.cjs'), rust = require('../rust-bridge.cjs');
 const SKILLS = ['brain-start', 'brain-notes', 'brain-links', 'brain-keep'];
-// live: false leaves out what the brain holds right now (see live), so the text stays the same while notes are written.
+// live: false leaves out what the brain holds right now (see live), so the text stays the same while notes are written;
+// todo: false leaves out only the open task lists.
 function text(opts) {
   const o = opts || {}, hasRoot = Boolean(brain.root()), withLive = hasRoot && o.live !== false;
   return rust.callSync('harness.prompts.brain_text', {
@@ -10,7 +11,7 @@ function text(opts) {
     solo: Boolean(o.solo),
     role: String(o.role || ''),
     digest: withLive ? (brain.digest() || '') : '',
-    todo: withLive ? (tasks.digest({ solo: o.solo }) || '') : '',
+    todo: withLive && o.todo !== false ? (tasks.digest({ solo: o.solo }) || '') : '',
     skills: hasRoot && !o.plan && o.full ? (library.skillText(SKILLS) || '') : '',
   });
 }

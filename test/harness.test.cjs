@@ -2033,6 +2033,10 @@ app.whenReady().then(async () => {
     leadR && /The brain is the todo list; there is no todo_write/.test(leadR.sys) && /You are the lead\. team_start makes the job/.test(leadR.sys) && !/keep a todo_write checklist/.test(leadR.sys) &&
     builderR && /Your list was made for you/.test(builderR.sys) && writerR && /Your items are in your manager's list/.test(writerR.sys),
     leadR ? leadR.sys.slice(-300) : 'no lead');
+  const sysSets = {}; mock.log.filter((e) => e.who !== 'lead').forEach((e) => { (sysSets[e.who] = sysSets[e.who] || new Set()).add(e.sys); });
+  check('a team agent keeps one system prompt while the lists change: the job\'s task counts stay out of it (its brief has its list)',
+    builderR && writerR && Object.values(sysSets).every((set) => set.size === 1) && ![builderR, writerR].some((e) => /Task lists of this job/.test(e.sys)),
+    JSON.stringify(Object.fromEntries(Object.entries(sysSets).map(([k, v]) => [k, v.size]))));
   const builderFirst = builderR && builderR.messages && String(builderR.messages[0].content || '');
   check('a manager starts from its brief: its list and the open threads are in it, so the prompt asks for no read first',
     builderFirst && /# The team’s task list/.test(builderFirst) && /Your list: \[\[/.test(builderFirst) && /No thread is open yet\.|Open threads:/.test(builderFirst) &&
