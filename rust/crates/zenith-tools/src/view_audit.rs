@@ -51,7 +51,24 @@ pub fn picture_stats(
     height: usize,
     rect: Option<(f64, f64, f64, f64)>,
 ) -> Value {
+    stats_of(&decode_b64(bitmap_b64), width, height, rect)
+}
+
+/// The whole picture and each rect, from one copy of the bitmap (it is decoded once, not per canvas).
+pub fn picture_stats_many(
+    bitmap_b64: &str,
+    width: usize,
+    height: usize,
+    rects: &[(f64, f64, f64, f64)],
+) -> Value {
     let bitmap = decode_b64(bitmap_b64);
+    json!({
+        "whole": stats_of(&bitmap, width, height, None),
+        "rects": rects.iter().map(|r| stats_of(&bitmap, width, height, Some(*r))).collect::<Vec<_>>(),
+    })
+}
+
+fn stats_of(bitmap: &[u8], width: usize, height: usize, rect: Option<(f64, f64, f64, f64)>) -> Value {
     let (x0, y0, x1, y1) = match rect {
         Some((rx, ry, rw, rh)) => (
             (rx.floor().max(0.0) as usize).min(width),

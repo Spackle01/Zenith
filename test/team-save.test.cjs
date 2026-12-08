@@ -109,6 +109,26 @@ test('a file that is far too big keeps the account and leaves the histories out;
   assert.deepEqual(teams.take('chat-d'), { text: 'plain', agents: [], team: null });
 });
 
+test('saves made while a team works land in the order they were made, and never over a take', async () => {
+  // the first save's agents arrive late (an export still on its way); the second is made after it and lands first
+  let release; const late = new Promise((r) => { release = r; });
+  const first = teams.saveAsync('chat-q', 'the older team', () => ({ agents: late, team: null }), 'v1');
+  const second = await teams.saveAsync('chat-q', 'the newer team', () => ({ agents: Promise.resolve([{ id: 'm1', name: 'New', messages: [] }]), team: null }), 'v2');
+  assert.equal(second, true);
+  release([{ id: 'm1', name: 'Old', messages: [] }]);
+  assert.equal(await first, true, 'the older save is answered, but not written');
+  const got = teams.take('chat-q');
+  assert.equal(got.text, 'the newer team');
+  assert.equal(got.agents[0].name, 'New');
+  // a save still on its way when the chat takes its team does not bring the taken team back
+  let release2; const late2 = new Promise((r) => { release2 = r; });
+  teams.save('chat-r', 'before');
+  const pending = teams.saveAsync('chat-r', 'during', () => ({ agents: late2, team: null }), 'v3');
+  assert.equal(teams.take('chat-r').text, 'before');
+  release2([]); await pending;
+  assert.equal(teams.take('chat-r').text, '', 'nothing came back');
+});
+
 test('without a folder (no app) saving fails quietly', () => {
   teams.configure(null);
   assert.equal(teams.save('x', 'y'), false);

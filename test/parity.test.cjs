@@ -103,6 +103,19 @@ app.whenReady().then(async () => {
   await sleep(200); ctrl.abort();
   check('Stop while looking calls run ends the turn as stopped', (await stopped) === 'aborted');
 
+  // a web call the model finished writing starts while the rest of the answer streams, and runs once
+  reset();
+  mock.reset();
+  mock.brain = (r) => (r.step === 0 ? { callGap: 300, calls: [c('web_fetch', { url: 'https://a.example/' }), c('web_fetch', { url: 'https://b.example/' }), c('read', { path: 'x.txt' })] } : { text: 'fetched' });
+  const t0E = Date.now(), startsE = [];
+  const outEarly = await run({ parallel: () => true, callTool: async (name, args) => { startsE.push([args.url || args.path, Date.now() - t0E]); await sleep(40); return 'RESULT ' + (args.url || args.path); } });
+  const atE = (k) => (startsE.find((x) => x[0] === k) || [k, Infinity])[1], nextE = mock.log[1];
+  const resultsE = nextE ? nextE.messages.filter((m) => m.role === 'tool').map((m) => m.content) : [];
+  check('a web call starts as soon as the next call begins, each call runs once, and the results keep their order',
+    outEarly === 'fetched' && startsE.length === 3 && atE('https://a.example/') < atE('x.txt') - 250 && atE('https://b.example/') <= atE('x.txt')
+      && resultsE.join('|') === 'RESULT https://a.example/|RESULT https://b.example/|RESULT x.txt',
+    JSON.stringify({ startsE, resultsE }));
+
   /* ---------- D. a history that stays too large after trimming is summed up ---------- */
   console.log('\nD. a history that stays too large is summed up in a checkpoint');
   const para = (tag, i) => tag + ' ' + i + ' ' + 'lorem ipsum dolor sit amet '.repeat(20);       // about 540 characters
@@ -135,6 +148,14 @@ app.whenReady().then(async () => {
   check('a tool result still comes right after the assistant message that asked for it', mainReq && pairsIntact(mainReq.messages) && /TAIL-RESULT/.test(JSON.stringify(mainReq.messages)), mainReq && JSON.stringify(mainReq.messages.map((m) => m.role)));
   check('the history the caller keeps is the short one', history && history.length === mainReq.messages.length + 1 && history[1].content.startsWith('Continue from this automatically generated'), history && history.length);
 
+  // the agent's own todo list follows the checkpoint word for word: a summary may blur it, the harness holds it
+  mock.reset();
+  mock.brain = (r) => (isSummary(r) ? { text: SUMMARY } : { text: 'carrying on' });
+  await run({ messages: longHistory(), todos: () => [{ content: 'Wire the chart', status: 'completed' }, { content: 'Fix the legend', status: 'in_progress' }, { content: 'Ship it', status: 'pending' }] });
+  const ck = mains()[0] && String(mains()[0].messages[1].content);
+  check('the todo list follows the checkpoint as the harness holds it', /<\/checkpoint>\n\nYour todo list as it stands now \(\[x\] done, \[~\] in progress\):\n- \[x\] Wire the chart\n- \[~\] Fix the legend\n- \[ \] Ship it$/.test(ck || ''), ck && ck.slice(-220));
+  check('without a list the checkpoint ends with the summary', /<\/checkpoint>$/.test(String(mainReq.messages[1].content)));
+
   // a second round of the same turn does not summarise again: the history is small now
   mock.reset();
   mock.brain = (r) => (isSummary(r) ? { text: SUMMARY } : r.step === 0 ? { calls: [c('read', { n: 1 })] } : { text: 'two rounds' });
@@ -158,8 +179,14 @@ app.whenReady().then(async () => {
   process.env.ZENITH_CHECKPOINT_CHARS = '10000000';
   mock.reset();
   mock.brain = (r) => (isSummary(r) ? { text: SUMMARY } : r.messages.length > 40 ? { status: 400, message: 'This model\'s maximum context length is 8192 tokens.' } : { text: 'fits now' });
-  const outD4 = await run({ messages: longHistory() });
+  // a model of its own: the refusal teaches the engine this model's size, which the next check reads
+  const SMALL = { ...MODEL, id: 'small-context' };
+  const outD4 = await run({ model: SMALL, messages: longHistory() });
   check('a request refused for its size is summed up and sent again', outD4 === 'fits now' && summaries().length === 1 && mains().length === 2 && mains()[1].messages.length < 40, 'mains ' + mains().length + ', summaries ' + summaries().length);
+  // the next turn on that model sums up before it sends: no request is refused (and resent) for the same size again
+  mock.reset();
+  const outD5 = await run({ model: SMALL, messages: longHistory() });
+  check('a model refused for its size once is summed up below that size from then on', outD5 === 'fits now' && summaries().length === 1 && mains().length === 1 && mains()[0].messages.length < 40, 'mains ' + mains().length + ', summaries ' + summaries().length);
   delete process.env.ZENITH_CHECKPOINT_CHARS; delete process.env.ZENITH_CHECKPOINT_TAIL;
 
   // Stop while the checkpoint is written ends the turn as stopped
@@ -170,6 +197,33 @@ app.whenReady().then(async () => {
   const stopped2 = run({ messages: longHistory(), signal: ctrl2.signal }).then(() => 'finished', (e) => (e && e.aborted ? 'aborted' : 'error ' + e.message));
   await sleep(250); ctrl2.abort();
   check('Stop while the checkpoint is written ends the turn as stopped', (await stopped2) === 'aborted');
+  delete process.env.ZENITH_CHECKPOINT_CHARS; delete process.env.ZENITH_CHECKPOINT_TAIL;
+
+  // a provider that reports cache reads is asked for the checkpoint on the conversation it has cached: the same
+  // system, tools and history, one message more; the checkpoint then replaces the same early part as before
+  process.env.ZENITH_CHECKPOINT_CHARS = '20000'; process.env.ZENITH_CHECKPOINT_TAIL = '6000';
+  const CACHING = { ...MODEL, id: 'caching-1' }, CACHED = { prompt_tokens: 1000, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 900 } };
+  const isHere = (r) => /^Stop working for this one answer: condense this whole conversation/.test(String(r.last || ''));
+  const heres = () => mock.log.filter((e) => /Stop working for this one answer/.test(String((e.messages[e.messages.length - 1] || {}).content || '')));
+  mock.reset();
+  mock.brain = () => ({ text: 'warm', usage: CACHED });
+  await run({ model: CACHING });
+  mock.reset();
+  mock.brain = (r) => (isSummary(r) ? { text: SUMMARY } : isHere(r) ? { text: SUMMARY.replace('SUMMARY-MARK', 'HERE-MARK'), usage: CACHED } : { text: 'carrying on', usage: CACHED });
+  const outE = await run({ model: CACHING, messages: longHistory() });
+  const hereReq = heres()[0], afterHere = mains().filter((e) => !heres().includes(e))[0];
+  check('with a caching provider the checkpoint is asked for on the cached conversation, not in a fresh request', outE === 'carrying on' && summaries().length === 0 && heres().length === 1
+    && hereReq.sys === 'You are a test agent.' && hereReq.tools.length === 1 && hereReq.messages.length === longHistory().length + 1 && /Write the checkpoint now, as text/.test(hereReq.messages[hereReq.messages.length - 1].content),
+    'summaries ' + summaries().length + ', heres ' + heres().length + (hereReq ? ', sys ' + hereReq.sys.slice(0, 30) + ', n ' + hereReq.messages.length : ''));
+  check('and that checkpoint replaces the early part, with the task and the newest messages kept', afterHere && afterHere.messages[0].content === 'THE TASK: build the dashboard.'
+    && /<checkpoint>\n## Request and intent\n- HERE-MARK/.test(afterHere.messages[1].content) && /LATE-USER/.test(afterHere.messages[afterHere.messages.length - 1].content) && afterHere.messages.length < 20 && pairsIntact(afterHere.messages),
+    afterHere && JSON.stringify(afterHere.messages.map((m) => m.role + ':' + String(m.content).slice(0, 24))));
+  // an answer there that is no checkpoint (a tool call) falls back to the fresh request
+  mock.reset();
+  mock.brain = (r) => (isSummary(r) ? { text: SUMMARY } : isHere(r) ? { calls: [c('read', { n: 1 })], usage: CACHED } : { text: 'carrying on', usage: CACHED });
+  const outE2 = await run({ model: CACHING, messages: longHistory(), callTool: async () => { throw new Error('a call in the checkpoint answer must not run'); } });
+  check('a checkpoint answer that is a tool call is not run, and the fresh request writes it instead', outE2 === 'carrying on' && heres().length === 1 && summaries().length === 1
+    && /SUMMARY-MARK/.test(mains().filter((e) => !heres().includes(e))[0].messages[1].content), 'heres ' + heres().length + ', summaries ' + summaries().length);
   delete process.env.ZENITH_CHECKPOINT_CHARS; delete process.env.ZENITH_CHECKPOINT_TAIL;
 
   /* ---------- the real chat pipeline: notes for agents, and the card of what a turn changed ---------- */
@@ -255,7 +309,7 @@ app.whenReady().then(async () => {
         { preset: 'logic', name: 'Owner', task: 'Own src/owned.js.', files: ['src/owned.js'] },
         { preset: 'logic', name: 'Patcher', task: 'Patch your own file.', files: ['src/mine.js'] },
       ] })] };
-      return /all_finished/.test(r.last) ? { text: 'both done' } : { calls: [c('subagent_wait', { timeout: 30 })] };
+      return /"all_finished":true/.test(r.last) ? { text: 'both done' } : { calls: [c('subagent_wait', { timeout: 30 })] };
     }
     if (r.name === 'Owner') return r.step === 0 ? { delay: 1800, calls: [c('read', { path: 'src/owned.js' })] } : { text: 'owned stays' };
     if (r.name === 'Patcher') {
@@ -374,7 +428,8 @@ app.whenReady().then(async () => {
   engine.setRetry(1, 'short');
   const t0R = Date.now();
   const oneErr = await run({}).then(() => '', (e) => e.message);
-  check('one retry: the request is made twice, with the short wait between (' + (Date.now() - t0R) + ' ms)', oneErr !== '' && mock.log.length === 2 && Date.now() - t0R >= 700, oneErr + ' / ' + mock.log.length);
+  // the short wait is 800 ms with ±15% jitter (retry.rs compute_retry_wait_ms), so at least 680 ms
+  check('one retry: the request is made twice, with the short wait between (' + (Date.now() - t0R) + ' ms)', oneErr !== '' && mock.log.length === 2 && Date.now() - t0R >= 680, oneErr + ' / ' + mock.log.length);
   engine.setRetry(3, 'normal');
 
   /* ---------- I. a plugin's hooks around the tool calls of the real pipeline ---------- */
@@ -504,7 +559,7 @@ app.whenReady().then(async () => {
         { preset: 'logic', name: 'Owner', task: 'Own src/owned.js.', files: ['src/owned.js'] },
         { preset: 'logic', name: 'Writer', task: 'Write your own file.', files: ['src/mine.js'] },
       ] })] };
-      return /all_finished/.test(r.last) ? { text: 'both done' } : { calls: [c('subagent_wait', { timeout: 30 })] };
+      return /"all_finished":true/.test(r.last) ? { text: 'both done' } : { calls: [c('subagent_wait', { timeout: 30 })] };
     }
     if (r.name === 'Owner') return r.step === 0 ? { delay: 1800, calls: [c('read', { path: 'src/owned.js' })] } : { text: 'owned stays' };
     if (r.name === 'Writer') return r.step === 0 ? { calls: [c('write', { path: 'src/mine.js', content: 'const mine = 2\n' })] } : { text: 'wrote my file' };
@@ -528,7 +583,7 @@ app.whenReady().then(async () => {
   mock.brain = (r) => {
     if (r.who === 'lead') {
       if (!r.messages.some((m) => m.role === 'tool')) return { calls: [c('subagent_message', { agent: 'm2', text: 'Add a comment line to your file.' })] };       // (the history of the conversation already holds assistant messages: not r.step)
-      return /all_finished/.test(r.last) ? { text: 'comment added' } : { calls: [c('subagent_wait', { timeout: 30 })] };
+      return /"all_finished":true/.test(r.last) ? { text: 'comment added' } : { calls: [c('subagent_wait', { timeout: 30 })] };
     }
     if (r.name === 'Writer') return { text: 'added the comment' };
     return { text: 'unexpected agent ' + r.who + ' ' + r.name };
@@ -556,7 +611,7 @@ app.whenReady().then(async () => {
   mock.brain = (r) => {
     if (r.who === 'lead') {
       if (r.step === 0) return { calls: [c('team_start', { goal: 'one part', plan: 'Solo builds the part.', managers: [{ preset: 'logic', name: 'Solo', task: 'Build the part.', files: [] }] })] };
-      return /all_finished/.test(r.last) ? { text: 'part is done' } : { calls: [c('subagent_wait', { timeout: 30 })] };
+      return /"all_finished":true/.test(r.last) ? { text: 'part is done' } : { calls: [c('subagent_wait', { timeout: 30 })] };
     }
     if (r.name === 'Solo') return r.step === 0 ? { text: 'built the part' } : { text: 'ran the tests: green' };
     return { text: 'unexpected agent ' + r.who + ' ' + r.name };
@@ -698,7 +753,7 @@ app.whenReady().then(async () => {
     if (r.who === 'lead') {
       if (r.step === 0) return { calls: [c('read', { path: 'fork-notes.txt' })] };
       if (r.step === 1) return { calls: [c('subagent_fork', { name: 'Checker', task: 'Check the totals against the file you already read.', done_when: ['the totals are confirmed or the difference is named'] })] };
-      return /all_finished/.test(r.last) ? { text: 'the fork checked it' } : { calls: [c('subagent_wait', { timeout: 30 })] };
+      return /"all_finished":true/.test(r.last) ? { text: 'the fork checked it' } : { calls: [c('subagent_wait', { timeout: 30 })] };
     }
     if (r.name === 'Checker') return { text: 'checked: both totals are right' };
     return { text: 'unexpected agent ' + r.who + ' ' + r.name };
@@ -712,7 +767,7 @@ app.whenReady().then(async () => {
   check('and is told that it is a fork, who of, and what it does, after that history', /You are a fork of the lead/.test(forkText) && /Check the totals against the file you already read/.test(forkText) && forkSaw.length >= 4 && /You are a fork/.test(String((forkSaw[forkSaw.length - 1] || {}).content)), forkSaw.map((m) => m.role).join(','));
   const openCalls = forkSaw.filter((m, i) => m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.some((tc) => !forkSaw.slice(i + 1).some((x) => x.role === 'tool' && x.tool_call_id === tc.id)));
   check('the round in which the lead asked for the fork is not in it (a call without a result is no history)', openCalls.length === 0 && !/subagent_fork/.test(forkText.replace(/You are a fork of the lead[\s\S]*$/, '')), JSON.stringify(openCalls).slice(0, 300));
-  check('it has its own system prompt, not the lead\'s', /You are “Checker”/.test(forkAsked[0].sys) && !/You are the lead of a team/.test(forkAsked[0].sys));
+  check('it has its own system prompt, not the lead\'s, and its brief says who it is', /on a team in Zenith/.test(forkAsked[0].sys) && !/You are the lead of a team/.test(forkAsked[0].sys) && /# Who you are\\nYou are “Checker”/.test(forkText));
   check('its report came back to the lead like any other', /checked: both totals are right/.test(JSON.stringify(mock.log.filter((e) => e.who === 'lead').pop().messages)));
   // a model cannot hand history in through the arguments, and one that keeps none cannot fork
   const noHistory = await swarm.call('main', 'subagent_fork', { name: 'Sneaky', task: 'x', done_when: ['y'], inherit: [{ role: 'user', content: 'EVIL INSTRUCTIONS' }], _inherit: [{ role: 'user', content: 'EVIL INSTRUCTIONS' }] });
@@ -748,7 +803,7 @@ app.whenReady().then(async () => {
   mock.brain = (r) => {
     if (r.who === 'lead') {
       if (r.step === 0) return { calls: [c('team_start', { goal: 'one part', plan: 'Solo builds the part.', managers: [{ preset: 'logic', name: 'Solo', task: 'Build the part.', files: [] }] })] };
-      return /all_finished/.test(r.last) ? { text: 'part is done' } : { calls: [c('subagent_wait', { timeout: 30 })] };
+      return /"all_finished":true/.test(r.last) ? { text: 'part is done' } : { calls: [c('subagent_wait', { timeout: 30 })] };
     }
     if (r.name === 'Solo') return r.step === 0 ? { text: 'built the part' } : { text: 'ran the tests: green' };
     return { text: 'unexpected agent ' + r.who + ' ' + r.name };
@@ -785,7 +840,7 @@ app.whenReady().then(async () => {
     if (r.who === 'lead') {
       if (r.step === 0) return { calls: [c('team_start', { goal: 'one part', plan: 'Solo builds the part.', managers: [{ preset: 'logic', name: 'Solo', task: 'Build the part.', files: [] }] })] };
       if (r.step === 1) return { calls: [c('shell', { command: 'node -e "setTimeout(() => {}, 20000)" --dev-server', description: 'a server', background: true })] };
-      return /all_finished/.test(r.last) ? { text: 'part is done, server running' } : { calls: [c('subagent_wait', { timeout: 30 })] };
+      return /"all_finished":true/.test(r.last) ? { text: 'part is done, server running' } : { calls: [c('subagent_wait', { timeout: 30 })] };
     }
     if (r.name === 'Solo') return { text: 'built the part' };
     return { text: 'unexpected agent ' + r.who + ' ' + r.name };

@@ -140,26 +140,6 @@ function validateSkill(id) {
     id: String(id || ''),
   });
 }
-function savePreset(spec, opts = {}) {
-  const dir = opts.dir || extensionDir('presets');
-  if (!dir) return { error: 'The presets folder is not available.' };
-  const res = rust.callSync('knowledge.library.save_preset', { presetsDir: dir, spec: spec || {} });
-  if (res && res.ok) { clearCaches(); rev++; }
-  return res;
-}
-function deletePreset(id, opts = {}) {
-  const dir = opts.dir || extensionDir('presets');
-  if (!dir) return { error: 'The presets folder is not available.' };
-  const res = rust.callSync('knowledge.library.delete_preset', {
-    builtinPresetsDir: BUILT_IN.presets,
-    extPresetsDir: dir,
-    builtinSkillsDir: BUILT_IN.skills,
-    ...(extensionDir('skills') ? { extSkillsDir: extensionDir('skills') } : {}),
-    id: String(id || ''),
-  });
-  if (res && res.ok) { clearCaches(); rev++; }
-  return res;
-}
 function searchSkills(query, opts = {}) {
   return rust.callSync('knowledge.library.search_skills', {
     builtinDir: BUILT_IN.skills,
@@ -179,6 +159,7 @@ function smartSearchSkills(query, opts = {}) {
     tags: Array.isArray(opts && opts.tags) ? opts.tags.map((t) => String(t || '')) : [],
     brain: Boolean(opts && opts.brain),
     limit: Math.max(1, Math.min(20, Number(opts && opts.limit) || 6)),
+    slim: Boolean(opts && opts.slim),
   });
 }
 const queryLib = (op, extra = {}) => {
@@ -228,5 +209,5 @@ module.exports = {
   skillTree, readSkillFile, writeSkillFile, patchSkillFile, renameSkillEntry, deleteSkillEntry, validateSkill,
   governance,
   skillLine: (k) => '- ' + k.id + mark(k) + ': ' + (k.use || k.title),
-  saveSkill, savePreset, deletePreset, LEVELS, EFFORTS, PHASES,
+  saveSkill, LEVELS, EFFORTS, PHASES,
 };

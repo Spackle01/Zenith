@@ -28,9 +28,3 @@ pub fn describe(_name: &str, _args: &Value) -> Option<String> {
 pub fn is_looking(_name: &str, _args: &Value) -> bool {
     false
 }
-
-/// Whether a Trader Studio tool call may run in parallel.
-#[must_use]
-pub fn parallel(_name: &str, _args: &Value) -> bool {
-    false
-}

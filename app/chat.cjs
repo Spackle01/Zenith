@@ -6,7 +6,7 @@ const changes = require('./changes.cjs'), decision = require('./decision.cjs'), 
 const { oneLine } = require('./textutil.cjs');
 const teamSave = require('./team-save.cjs'), P = require('./harness/prompts.cjs'), attachments = require('./attachments.cjs'), vision = require('./vision.cjs');
 const workspaceMap = require('./workspace-map.cjs'), projects = require('./projects.cjs'), studios = require('./studios/registry.cjs'), rust = require('./rust-bridge.cjs'), library = require('./harness/library.cjs');
-const STOP_HOOK_ROUNDS = 2, AUTO_CONTINUE = 12, TEAM_WAIT_MS = 1800 * 1000, EFFORTS_TTL_MS = 60000, MEMORY_SESSIONS = 12, HISTORY_MAX_CHARS = 400000;
+const STOP_HOOK_ROUNDS = 2, AUTO_CONTINUE = 12, TEAM_WAIT_MS = 1800 * 1000, EFFORTS_TTL_MS = 60000, MEMORY_SESSIONS = 12;
 const cleanMessages = (list) => rust.callSync('codex.chat.clean_messages', { messages: Array.isArray(list) ? list : [] });
 const cleanModel = (m) => rust.callSync('codex.chat.clean_model', { model: m || null }), hash = (s) => crypto.createHash('sha1').update(String(s)).digest('hex');
 const forgetPictures = (list) => list.map((m) => (m && m.role === 'user' && vision.imageCount(m.content)
@@ -44,8 +44,16 @@ function scratchDirFor(session) {
   try { fs.mkdirSync(dir, { recursive: true }); } catch (e) {}
   return dir;
 }
-const remember = (mem, history) => { mem.history = history && engine.sizeOf(history) > HISTORY_MAX_CHARS ? null : history; };
-const rememberTeam = (session) => { const text = swarm.teamSnapshot(); if (text) teamSave.save(session, text, () => ({ agents: swarm.exportAgents(), team: swarm.exportTeam() }), swarm.teamSignature()); };
+// A history between 400K and the checkpoint size (416K) was dropped here: too small to be summed up, too large to
+// keep, so the next turn lost every tool call and result. The limit now sits above the checkpoint size.
+const remember = (mem, history) => { mem.history = history && engine.sizeOf(history) > engine.keepChars() ? null : history; };
+// while the team works the saves do not hold the main thread; the last one, as the job ends, is written before
+// anything else can run (the app may be quitting)
+const rememberTeam = (session, now) => {
+  const text = swarm.teamSnapshot(); if (!text) return;
+  if (now) teamSave.save(session, text, () => ({ agents: swarm.exportAgents(), team: swarm.exportTeam() }), swarm.teamSignature());
+  else teamSave.saveAsync(session, text, () => ({ agents: swarm.exportAgentsAsync(), team: swarm.exportTeam() }), swarm.teamSignature());
+};
 async function effortsFor(model, want) {
   const key = model.provider + '/' + model.id + '/' + plugins.revision() + '/' + (typeof catalog.revision === 'function' ? catalog.revision() : 0);
   let seen = effortsSeen.get(key);
@@ -145,7 +153,7 @@ function send(contents, req) {
     job.emit(type, msg);
     if (job.changes) { changes.end(job.changes); job.changes = null; }
     clearInterval(job.saver);
-    if (job.usesSwarm && job.session && !job.solo) rememberTeam(job.session);
+    if (job.usesSwarm && job.session && !job.solo) rememberTeam(job.session, true);
     finished = true; jobs.delete(id);
     if (job.callerId) engine.unregisterCaller(job.callerId);
     if (job.usesSwarm) { swarm.end(); if (mainJob === job) mainJob = null; }
@@ -184,12 +192,15 @@ function send(contents, req) {
     }
     if (req.access === 'ask' || req.access === 'turbo') setAccess(req.access);
     if (req.retries !== undefined) engine.setRetry(req.retries, req.retryWait); job.session = session;
+    const { mem, continued } = recall(session, model, prep.continuationAnchor);
+    // the tools the conversation turned on so far (harness unlocks) stay on, so the tool list does not shrink back
+    const unlocked = continued && Array.isArray(mem.unlocked) ? mem.unlocked : null;
     let hctx = null;
     if (usesSwarm) {
       harness.setStudio(studioMod.id);
       harness.setRoot(workRoot, { scratch: !root });
       harness.setBrain(brainOn);
-      harness.resetSkillTracking();
+      harness.resetSkillTracking(unlocked);
       job.saver = setInterval(() => rememberTeam(session), 5000); job.saver.unref();
     } else {
       const meta = { contents, jobId: id, studio: studioMod.id };
@@ -201,6 +212,7 @@ function send(contents, req) {
         sink: (ev) => routeHarnessEvent(job, ev),
         approver: (info) => runApprover(info, meta),
         questioner: req && req.automation ? null : (payload, signal) => askUserQuestion(payload, signal, meta),
+        unlocked,
       });
       job.hctx = hctx;
     }
@@ -224,7 +236,6 @@ function send(contents, req) {
       const gate = await hooks.prompt(messages[messages.length - 1].content, hookEnv);
       if (job.cancelled) return job.end(); if (gate.block) return job.fail('A plugin hook refused this message: ' + gate.block); hookContext = gate.context;
     }
-    const { mem, continued } = recall(session, model, prep.continuationAnchor);
     const remembered = Boolean(mem.history) || Boolean(mem.cli && mem.cli.ref && mem.cli.model === model.id);
     const interrupted = continued ? mem.broken : '', gap = continued && (Boolean(interrupted) || !remembered);
     mem.broken = '';
@@ -247,7 +258,9 @@ function send(contents, req) {
       meanwhile: gap && !solo && !opts.plan ? swarm.reportsMessage(swarm.childrenOf('main')) : '',
       goalRoundNote: goal ? P.goalRound(goal.objective, 1, goal.max) : '',
     });
-    const note = typeof studioMod.requestNote === 'function' ? studioMod.requestNote(opts) : '';
+    const before = continued && mem.history ? mem.history : messages;
+    const seen = (text) => before.some((m) => m && m.role === 'user' && (typeof m.content === 'string' ? m.content : JSON.stringify(m.content || '')).includes(text));
+    const note = typeof studioMod.requestNote === 'function' ? studioMod.requestNote(opts, { root: workRoot, brainLive: (o) => (hctx || harness).brainLive(o), seen }) : '';
     const userContent = await messageWithPictures(job, model, files, note ? input + '\n\n' + note : input, latest);
     if (job.cancelled) return job.end();
     const attachedImages = model.group === 'subs' && model.provider === 'codex' ? files.filter((f) => f.image && /\.(png|jpe?g|webp)$/i.test(f.abs)).map((f) => f.abs) : null;
@@ -308,7 +321,7 @@ function send(contents, req) {
     const turnConfig = {
       model, effort, sys, caller: callerId, session, signal: job.abort.signal, tools: defs, priority: 1000, cli: mem.cli,
       onThink: () => job.emit('think'), onRetry: (n) => job.emit('step', 'Retrying (' + n + ')'), onSumUp: sumUp,
-      onUsage: (u) => swarm.noteUsage('main', u),
+      onUsage: (u) => swarm.noteUsage('main', u), todos: () => (usesSwarm ? harness.todosOf('main') : hctx.todosOf('main')),
       callTool: usesSwarm
         ? (name, args, signal, ctx) => swarm.call('main', name, args, signal, ctx)
         : callStudioTool,
@@ -402,6 +415,7 @@ function send(contents, req) {
     }
     if (job.cancelled) { mem.history = null; mem.broken = 'the user stopped it'; }
     else if (mem.history) remember(mem, forgetPictures(mem.history));
+    mem.unlocked = (hctx || harness).unlockedNames();
     if (!out && !job.cancelled) { mem.broken = 'no answer came back'; return job.fail('No answer came back.'); }
     if (job.changes && !job.cancelled) { const r = await job.changes.finish().catch(() => null); if (r && r.files.length) job.emit('changes', null, r); }
     if (!job.cancelled && !planning && typeof onTurnComplete === 'function') await Promise.resolve(onTurnComplete({ studio: studioMod.id, root: rootOf() || root, latest })).catch(() => {}); job.end();

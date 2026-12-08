@@ -85,6 +85,19 @@ function createBrowserController(options) {
       });
     } catch {}
   }
+  // A page's console lines reach the tab's record in one go every 100 ms, at most the 30 it keeps: a site that warns
+  // in a loop would otherwise make one synchronous backend call per line on the main thread.
+  const pendingErrors = new Map();
+  function queueError(tabId, text) {
+    let q = pendingErrors.get(tabId);
+    if (!q) { q = []; pendingErrors.set(tabId, q); setTimeout(() => flushErrors(tabId), 100); }
+    q.push(text); if (q.length > 30) q.shift();
+  }
+  function flushErrors(tabId) {
+    const q = pendingErrors.get(tabId); pendingErrors.delete(tabId);
+    if (!q || !views.has(tabId)) return;
+    for (const text of q) sess('update_tab', { tabId, pushError: text });
+  }
   function closeView(tabId) {
     const view = views.get(tabId);
     views.delete(tabId); if (!view) return;
@@ -106,7 +119,12 @@ function createBrowserController(options) {
     wc.on('page-title-updated', (_e, title) => { sess('update_tab', { tabId: id, title: String(title || '') }); emit(); });
     wc.on('page-favicon-updated', (_e, favicons) => { sess('update_tab', { tabId: id, favicon: Array.isArray(favicons) && favicons[0] ? String(favicons[0]) : '' }); emit(); });
     wc.on('did-fail-load', (_e, code, desc, url, main) => { if (code !== -3 && main) { sess('update_tab', { tabId: id, loading: false, pushError: 'Load failed (' + code + '): ' + desc + (url ? ' at ' + url : '') }); emit(); } });
-    wc.on('console-message', (ev) => { const lvl = ev && typeof ev === 'object' ? Number(ev.level) : 0, msg = ev && typeof ev === 'object' ? ev.message : ''; if (lvl >= 2 && msg) sess('update_tab', { tabId: id, pushError: (lvl >= 3 ? 'console.error: ' : 'console.warn: ') + msg }); });
+    wc.on('console-message', (ev) => {
+      // Electron gives the level as a word ("warning", "error"); older versions gave 2 and 3.
+      const l = ev && typeof ev === 'object' ? ev.level : null, msg = ev && typeof ev === 'object' ? ev.message : '';
+      const lvl = l === 'error' || l === 3 ? 3 : l === 'warning' || l === 2 ? 2 : 0;
+      if (lvl >= 2 && msg) queueError(id, (lvl >= 3 ? 'console.error: ' : 'console.warn: ') + msg);
+    });
     wc.on('render-process-gone', (_e, d) => { sess('update_tab', { tabId: id, loading: false, pushError: 'Renderer stopped (' + ((d && d.reason) || 'unknown') + ')' }); emit(); }); return id;
   }
   function destroyTab(tabId) {

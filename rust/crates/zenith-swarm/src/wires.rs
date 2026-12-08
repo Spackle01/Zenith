@@ -352,15 +352,58 @@ pub fn gemini_contents(messages: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-fn mark_last_block(messages: &mut [Value]) {
-    let Some(last) = messages.last_mut().and_then(Value::as_object_mut) else {
-        return;
+/// Cache breakpoints for an Anthropic request: the last block of the last turn and of the user turn before it.
+/// That earlier block is where the previous round's request put its breakpoint, so this round reads its prefix
+/// from the cache however many blocks the round added (the API looks back only about 20 blocks on its own, and a
+/// round of eight parallel calls adds seventeen).
+fn mark_cache_points(turns: &mut [Value]) {
+    let last = turns.len().saturating_sub(1);
+    let earlier = turns[..last]
+        .iter()
+        .rposition(|t| t.get("role").and_then(Value::as_str) == Some("user"));
+    for at in std::iter::once(last).chain(earlier) {
+        if let Some(Value::Array(blocks)) = turns.get_mut(at).and_then(|t| t.get_mut("content"))
+            && let Some(block) = blocks.last_mut().and_then(Value::as_object_mut)
+        {
+            block.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+        }
+    }
+}
+
+/// Claude on `OpenRouter` caches only at explicit `cache_control` marks on content blocks, which `OpenRouter` passes on to
+/// every Claude backend (Anthropic, Bedrock, Vertex). Like the Anthropic wire, the marks go where this request ends
+/// and where the previous one ended: right before the newest assistant message.
+fn openrouter_claude(url: &str, model: &str) -> bool {
+    url.starts_with("https://openrouter.ai/") && model.starts_with("anthropic/")
+}
+
+fn mark_openai_cache_points(msgs: &mut [Value]) {
+    let mark = |m: &mut Value| {
+        let Some(obj) = m.as_object_mut() else { return };
+        let cc = json!({ "type": "ephemeral" });
+        match obj.get_mut("content") {
+            Some(Value::String(text)) if !text.is_empty() => {
+                let text = std::mem::take(text);
+                obj.insert("content".to_string(), json!([{ "type": "text", "text": text, "cache_control": cc }]));
+            }
+            Some(Value::Array(parts)) => {
+                if let Some(part) = parts.last_mut().and_then(Value::as_object_mut)
+                    && part.get("type").and_then(Value::as_str) == Some("text")
+                {
+                    part.insert("cache_control".to_string(), cc);
+                }
+            }
+            _ => {}
+        }
     };
-    let Some(Value::Array(arr)) = last.get_mut("content") else {
-        return;
-    };
-    if let Some(last_block) = arr.last_mut().and_then(Value::as_object_mut) {
-        last_block.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+    let Some(last) = msgs.len().checked_sub(1) else { return };
+    let earlier = msgs
+        .iter()
+        .rposition(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))
+        .and_then(|a| a.checked_sub(1))
+        .filter(|&e| e != last);
+    for at in std::iter::once(last).chain(earlier) {
+        mark(&mut msgs[at]);
     }
 }
 
@@ -422,7 +465,7 @@ pub fn build_request(wire_id: &str, params: &Value) -> Value {
         "anthropic" => {
             let mut turns = anthropic_turns(&messages);
             if prompt_cache {
-                mark_last_block(&mut turns);
+                mark_cache_points(&mut turns);
             }
             let mut body = Map::new();
             body.insert("model".to_string(), json!(model));
@@ -523,9 +566,17 @@ pub fn build_request(wire_id: &str, params: &Value) -> Value {
             })
         }
         _ => {
+            let marks = prompt_cache && openrouter_claude(url, model);
             let mut msgs = Vec::with_capacity(messages.len() + 1);
-            msgs.push(json!({ "role": "system", "content": system }));
+            msgs.push(if marks && !system.is_empty() {
+                json!({ "role": "system", "content": [{ "type": "text", "text": system, "cache_control": { "type": "ephemeral" } }] })
+            } else {
+                json!({ "role": "system", "content": system })
+            });
             msgs.extend(messages);
+            if marks && msgs.len() > 1 {
+                mark_openai_cache_points(&mut msgs[1..]);
+            }
             let mut body = Map::new();
             body.insert("model".to_string(), json!(model));
             body.insert("stream".to_string(), json!(true));
@@ -555,36 +606,6 @@ pub fn build_request(wire_id: &str, params: &Value) -> Value {
             })
         }
     }
-}
-
-/// Remap request body messages and system instructions cleanly for retries/compaction.
-pub fn remap_body(wire_id: &str, body: &Value, msgs: &[Value], system: &str) -> Value {
-    let mut next = body.as_object().cloned().unwrap_or_default();
-    let tail = if msgs.len() > 1 { &msgs[1..] } else { &[] };
-    match wire_id {
-        "anthropic" => {
-            next.insert("messages".to_string(), Value::Array(anthropic_turns(tail)));
-            if !system.is_empty() {
-                next.insert("system".to_string(), json!(system));
-            }
-        }
-        "google" => {
-            next.insert("contents".to_string(), Value::Array(gemini_contents(tail)));
-            if !system.is_empty() {
-                next.insert(
-                    "systemInstruction".to_string(),
-                    json!({ "parts": [{ "text": system }] }),
-                );
-            }
-        }
-        _ => {
-            let mut out_msgs = Vec::with_capacity(tail.len() + 1);
-            out_msgs.push(json!({ "role": "system", "content": system }));
-            out_msgs.extend_from_slice(tail);
-            next.insert("messages".to_string(), Value::Array(out_msgs));
-        }
-    }
-    Value::Object(next)
 }
 
 fn sse_count(v: Option<&Value>) -> u64 {

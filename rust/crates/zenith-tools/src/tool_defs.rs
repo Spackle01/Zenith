@@ -38,7 +38,7 @@ pub(crate) fn lean(v: &mut Value) {
 const RAW_SHELL: &str = r#"[
   {
     "name": "shell",
-    "description": "Run a command (PowerShell on Windows, bash elsewhere) in a fresh shell; use workdir, not cd. Slow runs become background jobs. Check the resolved target before deleting or moving files.",
+    "description": "Run a command (PowerShell on Windows, bash elsewhere) in a fresh shell; use workdir, not cd. Slow runs and started servers become background jobs. Check the resolved target before deleting or moving files.",
     "parameters": {
       "type": "object",
       "properties": {
@@ -299,7 +299,7 @@ const RAW_FS: &str = r#"[
       "properties": {
         "pattern": {
           "type": "string",
-          "description": "JS regex."
+          "description": "Regex (Rust syntax: no lookaround or backreferences)."
         },
         "path": {
           "type": "string",
@@ -361,7 +361,7 @@ const RAW_VIEW: &str = r##"[
         },
         "wait_ms": {
           "type": "integer",
-          "description": "Ms to wait before evaluating (default 1500).",
+          "description": "Ms to wait before evaluating (default: until the page settles, at most 1500).",
           "minimum": 0,
           "maximum": 15000
         },
@@ -427,7 +427,7 @@ const RAW_VIEW: &str = r##"[
         },
         "wait_ms": {
           "type": "integer",
-          "description": "Wait ms per view (default 1500).",
+          "description": "Wait ms per view (default: until it settles, at most 1500).",
           "minimum": 0,
           "maximum": 8000
         }

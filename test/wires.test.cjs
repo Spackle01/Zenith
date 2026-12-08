@@ -37,6 +37,22 @@ test('openai keeps the plain shape', () => {
   assert.deepEqual(r.body.tools, TOOLS);
 });
 
+test('Claude on OpenRouter is told where the repeating part ends; an address that refuses the marks gets none again', () => {
+  const or = { base: 'https://openrouter.ai/api/v1', url: 'https://openrouter.ai/api/v1/chat/completions', key: 'k' };
+  const r = wires.of('openai').build(ctx({ target: or, model: 'anthropic/claude-sonnet-4.5' }));
+  const marked = r.body.messages.map((m, i) => (Array.isArray(m.content) && m.content.some((p) => p.cache_control) ? i : -1)).filter((i) => i >= 0);
+  // the system text, where the request before the newest answer ended (the first user message) and the last message
+  assert.deepEqual(marked, [0, 1, 4]);
+  assert.equal(r.body.messages[4].content[0].text, 'and now?');
+  assert.ok(!JSON.stringify(wires.of('openai').build(ctx({ target: or, model: 'openai/gpt-5' })).body).includes('cache_control'));
+  assert.ok(!JSON.stringify(wires.of('openai').build(ctx({ model: 'anthropic/claude-sonnet-4.5' })).body).includes('cache_control'));
+  assert.equal(wires.of('openai').dropCacheMarks(r.body, or.url), true);
+  const again = wires.of('openai').build(ctx({ target: or, model: 'anthropic/claude-sonnet-4.5' }));
+  assert.ok(!JSON.stringify(again.body).includes('cache_control'));
+  assert.equal(again.body.messages[0].content, 'You are Zen.');
+  assert.equal(wires.of('openai').dropCacheMarks(again.body, or.url), false);
+});
+
 /* ---------- anthropic ---------- */
 test('anthropic takes the system out and turns tool calls into blocks', () => {
   const r = wires.of('anthropic').build(ctx());
@@ -47,7 +63,8 @@ test('anthropic takes the system out and turns tool calls into blocks', () => {
   assert.ok(r.body.stream);
   assert.equal(r.body.max_tokens > 0, true);
   const [user, assistant, toolThenUser] = r.body.messages;
-  assert.deepEqual(user, { role: 'user', content: [{ type: 'text', text: 'read a.txt' }] });
+  // the user turn before the last one ends where the previous round's request was cached
+  assert.deepEqual(user, { role: 'user', content: [{ type: 'text', text: 'read a.txt', cache_control: { type: 'ephemeral' } }] });
   assert.equal(assistant.role, 'assistant');
   assert.deepEqual(assistant.content[0], { type: 'text', text: 'Looking.' });
   assert.deepEqual(assistant.content[1], { type: 'tool_use', id: 'call_1', name: 'read', input: { path: 'a.txt' } });
@@ -60,7 +77,7 @@ test('anthropic takes the system out and turns tool calls into blocks', () => {
   assert.deepEqual(r.body.tools[0], { name: 'read', description: 'Read a file', input_schema: TOOLS[0].function.parameters });
 });
 
-test('anthropic is told where the repeating part ends: after the system text and on the last block, nowhere else', () => {
+test('anthropic is told where the repeating part ends: after the system text, on the last block and on the user turn before it, nowhere else', () => {
   const r = wires.of('anthropic').build(ctx());
   const marked = [];
   const walk = (o, path) => {
@@ -68,7 +85,9 @@ test('anthropic is told where the repeating part ends: after the system text and
     else if (o && typeof o === 'object') { if (o.cache_control) marked.push(path); for (const k of Object.keys(o)) walk(o[k], path + '.' + k); }
   };
   walk(r.body, 'body');
-  assert.deepEqual(marked.sort(), ['body.messages[2].content[1]', 'body.system[0]'], 'two marks, the API takes four');
+  // The earlier user turn is where the previous round's request put its mark: this round reads that prefix from
+  // the cache however many blocks the round added (the API looks back about 20 blocks on its own).
+  assert.deepEqual(marked.sort(), ['body.messages[0].content[0]', 'body.messages[2].content[1]', 'body.system[0]'], 'three marks, the API takes four');
   // A first request that ends on a tool result marks that block.
   const t = wires.of('anthropic').build(ctx({ messages: HISTORY.slice(1, 4) }));
   const last = t.body.messages[t.body.messages.length - 1];

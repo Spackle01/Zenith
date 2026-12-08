@@ -6,7 +6,7 @@ const defs = rust.callSync('tools.defs.get', { group: 'plugin' });
 async function call(name, args) {
   if (!host) return { error: 'Plugins are not ready yet.' };
   const a = args && typeof args === 'object' ? args : {};
-  if (name === 'plugin_list') return JSON.stringify(host.list(), null, 2);
+  if (name === 'plugin_list') return JSON.stringify(host.list());
   if (name === 'plugin_read') { const r = host.read(a.id, a.path); return r && r.ok ? r.content : { error: (r && r.error) || 'Could not read that file.' }; }
   if (name === 'plugin_write') { const r = host.write(a.id, a.path, a.content); return r && r.ok ? 'Wrote ' + r.path + ' (' + r.bytes + ' bytes). Call plugin_reload to apply it.' : { error: (r && r.error) || 'Could not write that file.' }; }
   if (name === 'plugin_reload') { const r = await host.reload(a.id); return r && r.ok ? 'Plugin "' + a.id + '" reloaded.' : { error: (r && r.error) || 'Could not reload the plugin.' }; }

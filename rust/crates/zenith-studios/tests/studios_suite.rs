@@ -1,12 +1,8 @@
 //! Comprehensive integration & parity test suite for `zenith-studios`.
 
-use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use zenith_studios::{
-    brand_engine, bridge, components, design_docs, designs, preview, prompt, registry, remotion,
-    scaffolds, validate,
-};
+use zenith_studios::{brand_engine, design_docs, designs, preview, validate};
 
 struct TempDir(PathBuf);
 
@@ -76,7 +72,7 @@ fn brand_engine_colors_contrast_and_artifacts() {
 }
 
 #[test]
-fn design_docs_parsing_scaffolds_and_validation() {
+fn design_docs_parsing_and_validation() {
     let md = "---\nname: Nordic\n---\n# Nordic\n\n## Palette\n- Primary: `#112233`\n\n## Do's and Don'ts\n- Don't use heavy drop shadows.\n- Do keep an 8px spacing grid.\n";
     let parsed = design_docs::parse(md);
     assert_eq!(parsed.front["name"], "Nordic");
@@ -93,24 +89,11 @@ fn design_docs_parsing_scaffolds_and_validation() {
     let html = "<!doctype html><html><head><title>Deck</title></head><body><section class=\"slide\"><h1>Hello</h1></section></body></html>";
     let html_rep = validate::validate_html_artifact(html, "slides");
     assert_eq!(html_rep.kind, "slides");
-
-    let bridged = bridge::inject_preview_bridge(html);
-    assert!(bridged.contains("<script"));
-
-    let opts = scaffolds::ScaffoldOptions::default();
-    assert!(scaffolds::build_slides_scaffold(&opts, None).to_ascii_lowercase().contains("<!doctype html>"));
-    assert!(scaffolds::build_website_scaffold(&opts, None).to_ascii_lowercase().contains("<!doctype html>"));
-    assert!(scaffolds::build_document_scaffold(&opts).to_ascii_lowercase().contains("<!doctype html>"));
 }
 
 #[test]
-fn registry_prompts_preview_and_components_storage() {
-    assert_ne!(registry::list().len(), 0);
-    assert_eq!(registry::get("design").id, "design");
-    assert!(prompt::format_directive("slides").is_some());
-
+fn preview_and_designs() {
     let td = TempDir::new("studio-comp");
-    let lib_dir = td.path().join("lib");
     let ws_dir = td.path().join("ws");
     std::fs::create_dir_all(&ws_dir).expect("mkdir");
     std::fs::write(ws_dir.join("index.html"), "<html><body><h1>Demo</h1></body></html>")
@@ -118,109 +101,8 @@ fn registry_prompts_preview_and_components_storage() {
 
     let previews = preview::scan_workspace_previews(Some(&ws_dir));
     assert_eq!(previews.html_files.len(), 1);
-    let insp = preview::inspect_html_file("<html><body><h1 data-od-id=\"hero\">Demo</h1></body></html>");
-    assert_eq!(insp.targets.len(), 1);
-
-    let comp: components::DesignComponent = serde_json::from_value(json!({
-        "id": "hero-card",
-        "name": "Hero Card",
-        "category": "cards",
-        "html": "<div class='card'>Hi</div>"
-    }))
-    .expect("comp");
-    let (saved, _) = components::save_component(&lib_dir, comp, Some(&ws_dir)).expect("save_component");
-    assert_eq!(saved.name, "Hero Card");
-    let listed = components::list_components(&lib_dir, Some(&ws_dir));
-    assert_eq!(listed.len(), 1);
 
     let stripped = designs::strip_frontmatter("---\nname: Test\n---\nHello");
     assert_eq!(stripped.trim(), "Hello");
     assert!(designs::wrap_html("<p>Hi</p>").contains("<!DOCTYPE html>") || designs::wrap_html("<p>Hi</p>").contains("<html"));
-}
-
-#[test]
-fn remotion_scaffold_inspect_audit_and_cli_planning() {
-    let td = TempDir::new("studio-remotion");
-    let ws = td.path();
-
-    let anim_html = scaffolds::build_animation_scaffold(&scaffolds::ScaffoldOptions::default(), Some(ws));
-    assert!(anim_html.contains("interpolate"));
-    assert!(anim_html.contains("Easing"));
-    assert!(anim_html.contains("omSafeBtn"));
-    let anim_rep = validate::validate_html_artifact(&anim_html, "animation");
-    assert!(anim_rep.ok, "animation scaffold errors: {:?}", anim_rep.errors);
-
-    let init = remotion::scaffold_remotion_project(
-        ws,
-        &remotion::RemotionInitOptions {
-            project_dir: Some("video".to_string()),
-            title: Some("Launch Film".to_string()),
-            aspect: Some("16:9".to_string()),
-            duration: Some(6.0),
-            fps: Some(60),
-            ..Default::default()
-        },
-    )
-    .expect("scaffold remotion");
-    assert!(init.ok);
-    assert_eq!(init.composition_id, "LaunchFilm");
-    assert_eq!(init.width, 1920);
-    assert_eq!(init.height, 1080);
-    assert_eq!(init.duration_in_frames, 360);
-    assert!(init.written_files.iter().any(|f| f.ends_with("src/Root.tsx")));
-
-    // Re-running without overwrite preserves user files.
-    let init_preserve = remotion::scaffold_remotion_project(
-        ws,
-        &remotion::RemotionInitOptions {
-            project_dir: Some("video".to_string()),
-            ..Default::default()
-        },
-    )
-    .expect("preserve");
-    assert_eq!(init_preserve.written_files.len(), 0);
-    assert_ne!(init_preserve.skipped_files.len(), 0);
-
-    let st = remotion::inspect_remotion_project(Some(ws), None);
-    assert!(st.found);
-    assert_eq!(st.project_dir, "video");
-    assert_eq!(st.compositions.len(), 2);
-    assert_eq!(st.compositions[0].id, "LaunchFilm");
-    assert_eq!(st.compositions[1].kind, "still");
-
-    let audit_ok = remotion::audit_remotion_project(ws, Some("video"));
-    assert!(audit_ok.ok, "unexpected errors: {:?}", audit_ok.errors);
-    assert_eq!(audit_ok.files_scanned, 6);
-
-    let bad_src = r#"
-      export const Bad = () => {
-        const x = Math.random();
-        return <div style={{ transition: "opacity 0.3s" }}><img src="a.png" /></div>;
-      };
-    "#;
-    let audit_bad = remotion::audit_remotion_source(bad_src, "Bad.tsx");
-    assert!(!audit_bad.ok);
-    assert!(audit_bad.errors.iter().any(|e| e.contains("Math.random")));
-    assert!(audit_bad.errors.iter().any(|e| e.contains("transition")));
-    assert!(audit_bad.warnings.iter().any(|w| w.contains("<img>")));
-
-    let plan = remotion::plan_remotion_cli(
-        "render",
-        ws,
-        &json!({ "codec": "h264", "crf": 18, "scale": 0.5, "props": { "title": "Hi" } }),
-    )
-    .expect("plan render");
-    assert_eq!(plan.command, "npx");
-    assert!(plan.args.contains(&"LaunchFilm".to_string()));
-    assert!(plan.args.contains(&"--codec=h264".to_string()));
-    assert!(plan.args.contains(&"--crf=18".to_string()));
-    assert!(plan.props_json.is_some());
-
-    let frames_plan = remotion::plan_remotion_cli(
-        "frames",
-        ws,
-        &json!({ "frames": [0, 60, 120] }),
-    )
-    .expect("plan frames");
-    assert!(frames_plan.args.contains(&"--frames=0,60,120".to_string()));
 }

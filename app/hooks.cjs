@@ -40,7 +40,8 @@ function exec(h, payload, signal, turn) {
     const kill = () => killTree(child, { signal: 'SIGKILL' });
     const finish = (r) => { if (!done) { done = true; clearTimeout(timer); if (signal) signal.removeEventListener('abort', onAbort); resolve({ stdout: out, stderr: err, timedOut, ...r }); } };
     const onAbort = () => { kill(); finish({ code: null, aborted: true }); };
-    const timer = setTimeout(() => { timedOut = true; kill(); }, Math.max(1, Number(h.timeout) || 30) * 1000);
+    // Over its time: killed and given up on at once, as on Stop (a grandchild holding the pipes must not keep the agent waiting).
+    const timer = setTimeout(() => { timedOut = true; kill(); finish({ code: null }); }, Math.max(1, Number(h.timeout) || 30) * 1000);
     if (signal) { if (signal.aborted) return onAbort(); signal.addEventListener('abort', onAbort, { once: true }); }
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8'); child.stdout.on('data', (d) => { if (out.length < MAX_OUT) out += d; });
     child.stderr.on('data', (d) => { if (err.length < MAX_OUT) err += d; }); child.on('error', (e) => finish({ code: null, error: (e && e.message) || 'failed' }));

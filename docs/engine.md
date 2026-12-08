@@ -19,6 +19,22 @@ wrote it (`runCalls`):
 
 ## What the history costs
 
+A tool result of 1,500 characters or more that is the same, character for character, as a result still in the history (a file read again that has not
+changed, the same search) goes in as a one-line note pointing at the earlier one: the model has it above, and each copy would be read again with every
+later request. A result that compaction has shortened is no longer the same and comes in full.
+
+`web_fetch` keeps the pages it fetched (16 MB in all, shared by every agent): a long page read in parts (`offset`) is fetched once, not
+once per part. A later part may come from a copy up to 10 minutes old, the start of a page only from one under 90 seconds old, so a
+check after a deploy sees the new page (`app/harness/web-tools.cjs`).
+A `web_search` or `web_fetch` the model has finished writing starts while the rest of its answer still streams: the stream
+says a call is complete when the next one begins (`WireStream` `Call` events, every wire), and the engine starts it if the
+agent would run it in parallel anyway (`startEarly`). The round uses that result when its call has the same name and the
+same arguments, character for character; otherwise it is dropped (both tools have no side effects). Three fetches in one
+answer no longer wait for the model to finish writing the last one.
+`web_search` answers the same query (any agent, any case) from memory for 10 minutes, and asks Bing first for 10 minutes
+after DuckDuckGo, which turns automated queries away in bursts, found nothing that Bing then found: a search no longer
+costs a refused round trip first.
+
 A long job keeps every file it read, and the provider's prompt cache keeps the unchanged start of the history cheap, so the history is left
 alone while it fits. Two steps, the second only when the first is not enough:
 
@@ -32,10 +48,20 @@ alone while it fits. Two steps, the second only when the first is not enough:
      provider's cache of everything up to it), and the newest messages that make up about 128,000 characters (`ZENITH_CHECKPOINT_TAIL`; a third
      of that when the provider refused the size). The cut never separates a tool result from the message that asked for it.
    - The checkpoint comes right after the task, wrapped in `<checkpoint>` with a line that says to go on from it without acknowledging it. A
-     later checkpoint merges the earlier one.
+     later checkpoint merges the earlier one. The agent's todo list (`todo_write`, or its brain to-dos) follows it word for word, marked done,
+     in progress or open: the summary may blur an item, the harness holds the list exactly.
    - It is a model call like any other (the same model, the same admission control, the tokens counted). If it fails the turn goes on with the
      history as it was and does not try again in that turn; Stop during it ends the turn as stopped. The window shows "Summing up the earlier
      work", the agent tree "summing up".
+   - Where the model has reported prompt-cache reads before (`cachingModels`), the checkpoint is asked for at the end of the conversation as
+     the provider has it cached: the same tools, system prompt and history, plus one message asking for the checkpoint as text. The history is
+     read from the cache (a tenth of the price and quick to start) and whole, where the fresh request gets a transcript with every tool result
+     cut to 700 characters. Nothing of that answer is shown, and a call in it is not run. When the answer is no checkpoint (under 80
+     characters, a tool call, an error, a refusal for size), the fresh request writes it as before. A provider that has not reported cache reads,
+     a model with a learned size, and a refusal for size always use the fresh request.
+3. **A model's own size, learned.** These limits fit large-context models. A model that refuses a request for its size gets a cap of 85% of
+   that history (never under 16,000 characters) for as long as the app runs: from then on its histories are trimmed at three quarters of the cap,
+   summed up at the cap, and keep a tail of at most 30% of it. A small-context model is refused once, not each time its history grows back.
 
 The ordinary `/compact` command does the same for the whole conversation on request.
 
@@ -53,6 +79,16 @@ written, and how many of the tokens read came from the provider's **prompt cache
 A provider that sends nothing is estimated from characters as before. A provider that **refuses `stream_options`** (an older OpenAI-style server answering HTTP
 400 or 422 and naming the option) is asked again without it at once, and not with it again at that address for the rest of the session. The figures are for
 the user's view only (agents are never told what they cost, docs/swarm.md); the CLI models report their own figures too (see "The CLI models" below).
+
+Requests to OpenAI's own API (`https://api.openai.com/`) carry a **`prompt_cache_key`** per conversation (`zenith-` and 24 hex characters of a hash of the
+session, no name in it). OpenAI picks the cache machine by that key and the start of the prompt; without it every agent of a kind, which share the start
+(tools, then the system prompt), went to the same machine, and past about 15 requests a minute the rest went elsewhere without the cache. Other addresses on
+this wire never get the field; an address that refuses it is asked again without it, and not offered it again.
+
+**Claude on OpenRouter** (`https://openrouter.ai/`, a model named `anthropic/…`) caches only at explicit `cache_control` marks on content blocks, which
+OpenRouter passes on to every Claude backend. The OpenAI-style wire puts them where the Anthropic wire does: on the system text, on the last message and on
+the message before the newest assistant answer (where the previous request ended). Other models and addresses get plain strings; an address that refuses
+the marks (HTTP 400 naming `cache_control`) is asked again without them, and gets none again.
 
 `/stats` shows what the chat has used so far as a table: a row for the lead and one for every agent that made a request, and the total, with requests, tokens
 read, the share of them that the cache served, and tokens written. A row whose figures the provider did not report all carries a `≈`. The share is worked out only
@@ -105,7 +141,9 @@ empty. It saves the `list` that nearly every agent made as its first call. Test:
 ## Prompt cache of the Anthropic wire
 
 Anthropic (and MiniMax, which speaks the same protocol) caches only what it is told to: the Anthropic wire now marks the end of the system text (the tools come before it, so
-they are covered) and the last block of the conversation, so that each request of a tool loop reads everything before its newest messages from the cache. The other
+they are covered), the last block of the conversation and the last block of the user turn before it, so that each request of a tool loop reads everything before
+its newest messages from the cache. That earlier block is where the previous request put its mark: without it, a round that added more than about 20 blocks (eight
+parallel calls and their results are 16 or more) lay beyond how far the API looks back by itself, and the whole history was read again uncached. The other
 wires need nothing (OpenAI-style providers and Gemini cache a stable beginning by themselves, which is why the history is not rewritten a little at a time). `ZENITH_PROMPT_CACHE=0`
 leaves the marks out. Test: `test/wires.test.cjs`.
 

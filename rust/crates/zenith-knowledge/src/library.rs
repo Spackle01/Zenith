@@ -208,6 +208,10 @@ pub struct SmartSkillHit {
     pub score: f64,
     pub matched_on: Vec<String>,
     pub exact: bool,
+    /// How many distinct query words this skill matched outside its body (title, tags, use, and trigger words
+    /// whose phrase the query mostly contains). One word of a long request is a weak reason to suggest a skill.
+    #[serde(default)]
+    pub terms: usize,
 }
 
 /// Smart-search response with ranked hits and graceful fallback suggestions.
@@ -217,6 +221,9 @@ pub struct SmartSearchResult {
     pub hits: Vec<SmartSkillHit>,
     pub suggestions: Vec<SkillDoc>,
     pub total: usize,
+    /// How many words of the query counted (stop words left out).
+    #[serde(default)]
+    pub query_terms: usize,
 }
 
 fn parse_list_field(raw: Option<&String>) -> Vec<String> {
@@ -280,6 +287,10 @@ pub struct PresetDoc {
     pub skills: Vec<String>,
     #[serde(default)]
     pub worker_skills: Vec<String>,
+    /// Skills inlined only when the manager's brief asks for an investigation (compare, derive, verify,
+    /// find out ...); otherwise the manager loads them with `get_skill` if it turns out to need them.
+    #[serde(default)]
+    pub deep_skills: Vec<String>,
     #[serde(default)]
     pub level: String,
     #[serde(default)]
@@ -436,6 +447,67 @@ fn find_skill_entry_md(folder: &Path) -> Option<PathBuf> {
 }
 
 #[allow(clippy::too_many_lines)]
+/// What a skill folder looks like on disk, cheaply: every top-level entry's name, size and change time, and for a
+/// folder skill also its entry file's. Reading and parsing every skill (and listing every file in every folder
+/// skill) costs tens of milliseconds, and it ran on every send (the request's skill note), every skill search and
+/// every load; a stat per entry is a small fraction of that.
+fn skill_dir_stamp(dir: &Path) -> Option<Vec<(String, u64, u128)>> {
+    let stamp = |p: &Path| {
+        fs::metadata(p).ok().map(|m| {
+            let t = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            (m.len(), t)
+        })
+    };
+    let mut out = Vec::new();
+    let (len, t) = stamp(dir)?;
+    out.push((String::new(), len, t));
+    for e in fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        let (len, t) = stamp(&p).unwrap_or((0, 0));
+        out.push((name.clone(), len, t));
+        if p.is_dir() {
+            if let Some(entry) = find_skill_entry_md(&p) {
+                let (len, t) = stamp(&entry).unwrap_or((0, 0));
+                out.push((name + "/", len, t));
+            }
+        }
+    }
+    out.sort();
+    Some(out)
+}
+
+type SkillDirCache = std::collections::HashMap<(PathBuf, String), (Vec<(String, u64, u128)>, std::time::Instant, Vec<SkillDoc>)>;
+static SKILL_DIR_CACHE: LazyLock<std::sync::Mutex<SkillDirCache>> = LazyLock::new(Default::default);
+
+/// [`read_skill_dir`] from memory while the folder's stamp is unchanged. A file added deep inside a folder skill
+/// does not change the stamp, so an entry is also read again once it is a minute old.
+fn read_skill_dir_cached(dir: &Path, source: &str) -> Vec<SkillDoc> {
+    let Some(stamp) = skill_dir_stamp(dir) else {
+        return Vec::new();
+    };
+    let key = (dir.to_path_buf(), source.to_string());
+    if let Ok(cache) = SKILL_DIR_CACHE.lock() {
+        if let Some((s, at, docs)) = cache.get(&key) {
+            if *s == stamp && at.elapsed() < std::time::Duration::from_secs(60) {
+                return docs.clone();
+            }
+        }
+    }
+    let docs = read_skill_dir(dir, source);
+    if let Ok(mut cache) = SKILL_DIR_CACHE.lock() {
+        if cache.len() > 16 {
+            cache.clear();
+        }
+        cache.insert(key, (stamp, std::time::Instant::now(), docs.clone()));
+    }
+    docs
+}
+
 fn read_skill_dir(dir: &Path, source: &str) -> Vec<SkillDoc> {
     let mut by_id: BTreeMap<String, SkillDoc> = BTreeMap::new();
     let Ok(rd) = fs::read_dir(dir) else {
@@ -611,7 +683,7 @@ pub fn load_skills_with_extras(
         dirs.push((ext, "extension"));
     }
     for (dir, source) in dirs {
-        for doc in read_skill_dir(dir, source) {
+        for doc in read_skill_dir_cached(dir, source) {
             by_id.insert(doc.id.clone(), doc);
         }
     }
@@ -652,6 +724,13 @@ pub fn load_presets(
                     .filter(|s| skill_ids.contains(s.as_str()))
                     .collect(),
             };
+            let deep_skills: Vec<String> = h
+                .get("deep_skills")
+                .map(|v| clean_ids(v))
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|s| skill_ids.contains(s.as_str()) && !own.contains(s))
+                .collect();
             let level = h
                 .get("level")
                 .filter(|s| LEVELS.contains(&s.as_str()))
@@ -690,6 +769,7 @@ pub fn load_presets(
                     body: body.chars().take(24_000).collect(),
                     skills: own,
                     worker_skills,
+                    deep_skills,
                     level,
                     effort,
                     phase,
@@ -824,14 +904,133 @@ fn expand_synonyms(terms: &[String]) -> Vec<String> {
 
 struct SearchRow<'a> {
     k: &'a SkillDoc,
+    w: std::sync::Arc<RowWords>,
+}
+
+/// One word list for exact matching: [`near`] is "the same word, or the same first five letters", so a set of
+/// the words and a set of their five-letter heads answer it without scanning the list.
+#[derive(Default)]
+struct WordIndex {
+    exact: std::collections::HashSet<String>,
+    heads: std::collections::HashSet<[u8; 5]>,
+}
+
+impl WordIndex {
+    fn new(words: &[String]) -> Self {
+        let mut ix = Self::default();
+        for w in words {
+            if let Some(h) = w.as_bytes().get(..5).and_then(|b| <[u8; 5]>::try_from(b).ok()) {
+                ix.heads.insert(h);
+            }
+            ix.exact.insert(w.clone());
+        }
+        ix
+    }
+    fn has(&self, w: &str) -> bool {
+        self.exact.contains(w)
+            || w.as_bytes()
+                .get(..5)
+                .and_then(|b| <[u8; 5]>::try_from(b).ok())
+                .is_some_and(|h| self.heads.contains(&h))
+    }
+}
+
+/// What the search reads from a skill, prepared once per version of the skill: splitting every body into words
+/// on every search was most of its cost, and the search runs with every request.
+struct RowWords {
     id_low: String,
     head: Vec<String>,
     tags: Vec<String>,
+    /// Each trigger phrase as " word word " (letters and digits only), for whole-word phrase matching.
     trigger_phrases: Vec<String>,
+    /// The words of each trigger phrase.
+    trigger_sets: Vec<Vec<String>>,
     trigger_w: Vec<String>,
     use_w: Vec<String>,
-    body: Vec<String>,
     full_haystack: String,
+    head_ix: WordIndex,
+    tags_ix: WordIndex,
+    trigger_w_ix: WordIndex,
+    use_w_ix: WordIndex,
+    body_ix: WordIndex,
+}
+
+static ROW_CACHE: LazyLock<std::sync::Mutex<std::collections::HashMap<u64, std::sync::Arc<RowWords>>>> =
+    LazyLock::new(Default::default);
+
+/// " word word " from any text: lower case, every run of other characters one space, padded, so a phrase can
+/// be found as whole words ("date" is not in "update", "three.js scene" is in "a three js scene").
+fn spaced(t: &str) -> String {
+    let mut out = String::from(" ");
+    for c in t.chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() {
+            out.push(c);
+        } else if !out.ends_with(' ') {
+            out.push(' ');
+        }
+    }
+    if !out.ends_with(' ') {
+        out.push(' ');
+    }
+    out
+}
+
+fn row_words(k: &SkillDoc) -> std::sync::Arc<RowWords> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (&k.id, &k.title, &k.tags, &k.triggers, &k.use_for, &k.body).hash(&mut h);
+    let key = h.finish();
+    if let Some(w) = ROW_CACHE.lock().ok().and_then(|c| c.get(&key).cloned()) {
+        return w;
+    }
+    let id_low = k.id.to_ascii_lowercase();
+    let trigger_low: Vec<String> = k
+        .triggers
+        .iter()
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let trigger_phrases: Vec<String> = trigger_low.iter().map(|t| spaced(t)).collect();
+    let trigger_sets: Vec<Vec<String>> = trigger_low.iter().map(|t| words(t)).collect();
+    let tags_joined = k.tags.join(" ");
+    let triggers_joined = trigger_low.join(" ");
+    let body_slice: String = k.body.chars().take(3500).collect();
+    let full_haystack = format!(
+        "{} {} {} {} {} {}",
+        id_low.replace('-', " "),
+        k.title.to_ascii_lowercase(),
+        tags_joined.to_ascii_lowercase(),
+        triggers_joined,
+        k.use_for.to_ascii_lowercase(),
+        body_slice.to_ascii_lowercase(),
+    );
+    let head = words(&format!("{} {}", k.id.replace('-', " "), k.title));
+    let tags = words(&tags_joined);
+    let trigger_w = words(&triggers_joined);
+    let use_w = words(&k.use_for);
+    let body = words(&body_slice);
+    let w = std::sync::Arc::new(RowWords {
+        head_ix: WordIndex::new(&head),
+        tags_ix: WordIndex::new(&tags),
+        trigger_w_ix: WordIndex::new(&trigger_w),
+        use_w_ix: WordIndex::new(&use_w),
+        body_ix: WordIndex::new(&body),
+        id_low,
+        head,
+        tags,
+        trigger_phrases,
+        trigger_sets,
+        trigger_w,
+        use_w,
+        full_haystack,
+    });
+    if let Ok(mut c) = ROW_CACHE.lock() {
+        if c.len() > 4096 {
+            c.clear();
+        }
+        c.insert(key, w.clone());
+    }
+    w
 }
 
 /// Smart multi-signal skill search matching across id, title, tags, triggers, use, and body
@@ -895,6 +1094,7 @@ pub fn smart_search_skills(
             hits: Vec::new(),
             suggestions: candidates.into_iter().take(max_items).cloned().collect(),
             total,
+            query_terms: q_terms.len(),
         };
     }
     if candidates.is_empty() {
@@ -908,6 +1108,7 @@ pub fn smart_search_skills(
             hits: Vec::new(),
             suggestions: fallback,
             total: 0,
+            query_terms: q_terms.len(),
         };
     }
 
@@ -920,15 +1121,19 @@ pub fn smart_search_skills(
                 score: 10.0,
                 matched_on: vec!["tag".to_string()],
                 exact: false,
+                terms: 0,
             })
             .collect();
         return SmartSearchResult {
             hits,
             suggestions: Vec::new(),
             total,
+            query_terms: q_terms.len(),
         };
     }
 
+    let q_spaced = spaced(&q_raw);
+    let q_ix = WordIndex::new(&q_terms);
     let bigrams: Vec<String> = q_terms
         .windows(2)
         .map(|w| format!("{} {}", w[0], w[1]))
@@ -936,41 +1141,9 @@ pub fn smart_search_skills(
 
     let rows: Vec<SearchRow<'_>> = candidates
         .into_iter()
-        .map(|k| {
-            let id_low = k.id.to_ascii_lowercase();
-            let trigger_phrases: Vec<String> = k
-                .triggers
-                .iter()
-                .map(|t| t.trim().to_ascii_lowercase())
-                .filter(|t| !t.is_empty())
-                .collect();
-            let tags_joined = k.tags.join(" ");
-            let triggers_joined = trigger_phrases.join(" ");
-            let body_slice: String = k.body.chars().take(3500).collect();
-            let full_haystack = format!(
-                "{} {} {} {} {} {}",
-                id_low.replace('-', " "),
-                k.title.to_ascii_lowercase(),
-                tags_joined.to_ascii_lowercase(),
-                triggers_joined,
-                k.use_for.to_ascii_lowercase(),
-                body_slice.to_ascii_lowercase(),
-            );
-            SearchRow {
-                k,
-                id_low,
-                head: words(&format!("{} {}", k.id.replace('-', " "), k.title)),
-                tags: words(&tags_joined),
-                trigger_phrases,
-                trigger_w: words(&triggers_joined),
-                use_w: words(&k.use_for),
-                body: words(&body_slice),
-                full_haystack,
-            }
-        })
+        .map(|k| SearchRow { k, w: row_words(k) })
         .collect();
 
-    let has_exact = |list: &[String], w: &str| list.iter().any(|x| near(x, w));
     let has_fuzzy = |list: &[String], w: &str| list.iter().any(|x| fuzzy_match(x, w));
     let n_rows = f64::from(u32::try_from(rows.len()).unwrap_or(u32::MAX));
 
@@ -978,11 +1151,11 @@ pub fn smart_search_skills(
         let df = rows
             .iter()
             .filter(|r| {
-                has_exact(&r.head, term)
-                    || has_exact(&r.tags, term)
-                    || has_exact(&r.trigger_w, term)
-                    || has_exact(&r.use_w, term)
-                    || has_exact(&r.body, term)
+                r.w.head_ix.has(term)
+                    || r.w.tags_ix.has(term)
+                    || r.w.trigger_w_ix.has(term)
+                    || r.w.use_w_ix.has(term)
+                    || r.w.body_ix.has(term)
             })
             .count();
         let df_f = f64::from(u32::try_from(df).unwrap_or(u32::MAX));
@@ -999,64 +1172,89 @@ pub fn smart_search_skills(
             let mut reasons = BTreeSet::new();
             let mut exact = false;
 
-            if !q_slug.is_empty() && (r.id_low == q_raw || r.id_low == q_slug) {
+            if !q_slug.is_empty() && (r.w.id_low == q_raw || r.w.id_low == q_slug) {
                 score += 100.0;
                 exact = true;
                 reasons.insert("exact-id");
-            } else if !q_slug.is_empty() && r.id_low.starts_with(&q_slug) {
+            } else if !q_slug.is_empty() && r.w.id_low.starts_with(&q_slug) {
                 score += 36.0;
                 reasons.insert("id");
-            } else if !q_slug.is_empty() && q_slug.len() >= 3 && r.id_low.contains(&q_slug) {
+            } else if !q_slug.is_empty() && q_slug.len() >= 3 && r.w.id_low.contains(&q_slug) {
                 score += 22.0;
                 reasons.insert("id");
-            } else if !q_slug.is_empty() && levenshtein_bounded(&r.id_low, &q_slug, 2).is_some() {
+            } else if !q_slug.is_empty() && levenshtein_bounded(&r.w.id_low, &q_slug, 2).is_some() {
                 score += 18.0;
                 reasons.insert("fuzzy");
             }
 
-            if r.trigger_phrases
+            if r.w.trigger_phrases
                 .iter()
-                .any(|tp| tp == &q_raw || (tp.len() >= 4 && (q_raw.contains(tp.as_str()) || tp.contains(&q_raw))))
+                .any(|tp| tp == &q_spaced || (tp.len() >= 6 && (q_spaced.contains(tp.as_str()) || (q_spaced.len() >= 6 && tp.contains(&q_spaced)))))
             {
                 score += 32.0;
                 reasons.insert("trigger");
             }
 
             for bg in &bigrams {
-                if r.full_haystack.contains(bg.as_str()) {
+                if r.w.full_haystack.contains(bg.as_str()) {
                     score += 12.0;
                     reasons.insert("phrase");
                 }
             }
 
+            // A trigger word counts as a trigger only when the query holds most of its phrase: "python" alone
+            // does not make "blender python bpy headless" a match for a Python script.
+            let covered = WordIndex::new(
+                &r.w.trigger_sets
+                    .iter()
+                    .filter(|set| {
+                        let hit = set.iter().filter(|x| q_ix.has(x)).count();
+                        hit > 0 && hit * 2 >= set.len()
+                    })
+                    .flatten()
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            );
+            let mut terms = 0usize;
             for (i, w) in q_terms.iter().enumerate() {
                 let idf = q_idfs[i];
                 let mut tf = 0.0;
-                if has_exact(&r.head, w) {
+                let mut strong = false;
+                if r.w.head_ix.has(w) {
                     tf += 6.0;
+                    strong = true;
                     reasons.insert("title");
                 }
-                if has_exact(&r.trigger_w, w) {
+                if covered.has(w) {
                     tf += 5.5;
+                    strong = true;
                     reasons.insert("trigger");
+                } else if r.w.trigger_w_ix.has(w) {
+                    tf += 1.5;
+                    reasons.insert("trigger-word");
                 }
-                if has_exact(&r.tags, w) {
+                if r.w.tags_ix.has(w) {
                     tf += 4.5;
+                    strong = true;
                     reasons.insert("tag");
                 }
-                if has_exact(&r.use_w, w) {
+                if r.w.use_w_ix.has(w) {
                     tf += 3.0;
+                    strong = true;
                     reasons.insert("use");
                 }
-                if has_exact(&r.body, w) {
+                if strong {
+                    terms += 1;
+                }
+                if r.w.body_ix.has(w) {
                     tf += 0.8;
                     reasons.insert("body");
                 }
                 if tf == 0.0
-                    && (has_fuzzy(&r.head, w)
-                        || has_fuzzy(&r.tags, w)
-                        || has_fuzzy(&r.trigger_w, w)
-                        || has_fuzzy(&r.use_w, w))
+                    && (has_fuzzy(&r.w.head, w)
+                        || has_fuzzy(&r.w.tags, w)
+                        || has_fuzzy(&r.w.trigger_w, w)
+                        || has_fuzzy(&r.w.use_w, w))
                 {
                     tf += 2.2;
                     reasons.insert("fuzzy");
@@ -1067,10 +1265,10 @@ pub fn smart_search_skills(
             for (i, w) in syn_terms.iter().enumerate() {
                 let idf = syn_idfs[i];
                 let mut tf = 0.0;
-                if has_exact(&r.head, w) || has_exact(&r.tags, w) || has_exact(&r.trigger_w, w) {
+                if r.w.head_ix.has(w) || r.w.tags_ix.has(w) || r.w.trigger_w_ix.has(w) {
                     tf += 2.0;
                     reasons.insert("related");
-                } else if has_exact(&r.use_w, w) {
+                } else if r.w.use_w_ix.has(w) {
                     tf += 1.0;
                     reasons.insert("related");
                 }
@@ -1082,6 +1280,7 @@ pub fn smart_search_skills(
                 score: (score * 100.0).round() / 100.0,
                 matched_on: reasons.into_iter().map(str::to_string).collect(),
                 exact,
+                terms,
             })
         })
         .collect();
@@ -1100,7 +1299,7 @@ pub fn smart_search_skills(
             .map(|r| {
                 let overlap = q_raw
                     .chars()
-                    .filter(|c| c.is_ascii_alphanumeric() && r.id_low.contains(*c))
+                    .filter(|c| c.is_ascii_alphanumeric() && r.w.id_low.contains(*c))
                     .count();
                 (r.k, overlap)
             })
@@ -1115,6 +1314,7 @@ pub fn smart_search_skills(
             hits: Vec::new(),
             suggestions,
             total,
+            query_terms: q_terms.len(),
         };
     }
 
@@ -1135,6 +1335,7 @@ pub fn smart_search_skills(
         hits,
         suggestions,
         total,
+        query_terms: q_terms.len(),
     }
 }
 
@@ -1300,6 +1501,9 @@ pub fn serialize_preset(p: &PresetDoc) -> String {
     lines.extend(head);
     if !p.after.is_empty() {
         lines.push(format!("after: {}", p.after.join(", ")));
+    }
+    if !p.deep_skills.is_empty() {
+        lines.push(format!("deep_skills: {}", p.deep_skills.join(", ")));
     }
     lines.push("---".to_string());
     lines.push(p.body.clone());
@@ -1520,106 +1724,6 @@ pub fn compact_skill_list_text(skills: &[SkillDoc], query: &str, brain: bool) ->
         ));
     }
     lines.join("\n")
-}
-
-/// Load a studio-specific skill directory + shared base fallbacks + user extension/plugin skills.
-#[must_use]
-pub fn load_studio_skills(
-    studio_dir: Option<&Path>,
-    fallback_ids: &[String],
-    builtin_skills_dir: &Path,
-    ext_skills_dir: Option<&Path>,
-    extra_skills: &[Value],
-) -> Vec<SkillDoc> {
-    let mut lib = load_skills(builtin_skills_dir, ext_skills_dir);
-    for v in extra_skills {
-        if let Ok(sd) = serde_json::from_value::<SkillDoc>(v.clone()) {
-            lib.push(sd);
-        }
-    }
-    let mut by_id: BTreeMap<String, SkillDoc> = BTreeMap::new();
-    for fid in fallback_ids {
-        let low = fid.trim().to_ascii_lowercase();
-        if let Some(mut s) = lib.iter().find(|k| k.id == low).cloned() {
-            s.source = "shared".to_string();
-            by_id.insert(s.id.clone(), s);
-        }
-    }
-    if let Some(dir) = studio_dir
-        && let Ok(rd) = fs::read_dir(dir)
-    {
-        let mut names: Vec<String> = rd
-            .flatten()
-            .filter_map(|e| {
-                let n = e.file_name().to_string_lossy().into_owned();
-                Path::new(&n)
-                    .extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("md"))
-                    .then_some(n)
-            })
-            .collect();
-        names.sort();
-        for name in names {
-            let p = dir.join(&name);
-            let Ok(raw) = fs::read_to_string(&p) else {
-                continue;
-            };
-            let Some((head, body)) = parse_frontmatter(&raw) else {
-                continue;
-            };
-            let stem = name.get(..name.len().saturating_sub(3)).unwrap_or(&name);
-            let id = head
-                .get("id")
-                .map_or(stem, String::as_str)
-                .trim()
-                .to_ascii_lowercase();
-            let b_trim = body.trim();
-            if id.is_empty() || b_trim.is_empty() {
-                continue;
-            }
-            let title = head
-                .get("title")
-                .filter(|s| !s.is_empty())
-                .cloned()
-                .unwrap_or_else(|| id.clone());
-            by_id.insert(
-                id.clone(),
-                SkillDoc {
-                    id,
-                    source: "studio".to_string(),
-                    title,
-                    use_for: head.get("use").cloned().unwrap_or_default(),
-                    sources: head.get("sources").cloned().unwrap_or_default(),
-                    brain: false,
-                    plugin: None,
-                    body: b_trim.chars().take(12_000).collect(),
-                    tags: parse_list_field(head.get("tags")),
-                    triggers: parse_list_field(head.get("triggers")),
-                    is_folder: false,
-                    files: Vec::new(),
-                    license: head.get("license").filter(|s| !s.is_empty()).cloned(),
-                    compatibility: head.get("compatibility").filter(|s| !s.is_empty()).cloned(),
-                    allowed_tools: head
-                        .get("allowed-tools")
-                        .or_else(|| head.get("allowed_tools"))
-                        .map(|s| s.split_whitespace().map(str::to_string).collect())
-                        .unwrap_or_default(),
-                    rules: parse_list_field(head.get("rules").or_else(|| head.get("constraints"))),
-                    category: clean_category(
-                        head.get("category")
-                            .or_else(|| head.get("folder"))
-                            .map(String::as_str),
-                    ),
-                },
-            );
-        }
-    }
-    for k in lib {
-        if k.source == "extension" || k.plugin.is_some() {
-            by_id.insert(k.id.clone(), k);
-        }
-    }
-    by_id.into_values().collect()
 }
 
 /// Score and filter studio skills matching `app/studios/shared.cjs` `searchSkills`.

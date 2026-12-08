@@ -24,14 +24,9 @@ const filesListeners = new Set();
 const emitPreview = (ev) => { for (const fn of previewListeners) { try { fn(ev); } catch {} } };
 const emitFilesChanged = (root) => { for (const fn of filesListeners) { try { fn({ root }); } catch {} } };
 
-// Per-agent-session loaded skills deduplication
-const loadedSkillsByAgent = new Map();
-function skillSetFor(agent) {
-  const k = String(agent || 'main');
-  let s = loadedSkillsByAgent.get(k);
-  if (!s) { s = new Set(); loadedSkillsByAgent.set(k, s); }
-  return s;
-}
+// A skill already loaded in this turn is not sent again. The set belongs to the turn (the harness session
+// passes it as ctx.loaded): a set kept per agent name outlived the conversation, and a new chat was told
+// "already loaded" about a skill it had never seen.
 
 const DEFS = [
   {
@@ -337,6 +332,20 @@ function describe(name, args) {
 
 const isLooking = (name) => LOOK_NAMES.has(String(name || ''));
 
+// "script" nine times under body is one line: "script ×9".
+function collapseOutline(outline) {
+  if (typeof outline !== 'string') return outline;
+  const out = [];
+  let prev = null, n = 0;
+  const flush = () => { if (prev !== null) out.push(n > 1 ? `${prev} ×${n}` : prev); };
+  for (const line of outline.split('\n')) {
+    if (line === prev) { n++; continue; }
+    flush(); prev = line; n = 1;
+  }
+  flush();
+  return out.join('\n');
+}
+
 async function call(agent, name, args, _signal, ctx = {}) {
   const a = args && typeof args === 'object' ? args : {};
   const root = typeof ctx.root === 'function' ? ctx.root() : ctx.root || null;
@@ -357,13 +366,11 @@ async function call(agent, name, args, _signal, ctx = {}) {
   }
 
   if (name === 'skill') {
-    const seen = skillSetFor(agent);
+    const seen = ctx.loaded instanceof Set ? ctx.loaded : null;
     const loaded = workspace.loadSkillByName(a.name);
     if (loaded.status === 'not-found') return { error: loaded.reason };
-    if (seen.has(loaded.name)) {
-      return `Skill "${loaded.name}" was already loaded earlier in this session — refer to the earlier tool result.`;
-    }
-    seen.add(loaded.name);
+    if (seen && seen.has(loaded.name)) return `Skill "${loaded.name}" is already loaded above in this turn; use that result.`;
+    if (seen) seen.add(loaded.name);
     return loaded.body;
   }
 
@@ -382,7 +389,7 @@ async function call(agent, name, args, _signal, ctx = {}) {
       else if (state.status === 'ready' || state.status === 'empty') blocks.push({ file: rel, tokens: state.block.tokens, controls: state.controls });
       else missing.push(rel);
     }
-    return JSON.stringify({ scanned: targets.length, blocks, missing, invalid }, null, 2);
+    return JSON.stringify({ scanned: targets.length, blocks, missing, invalid });
   }
 
   if (name === 'preview') {
@@ -418,6 +425,8 @@ async function call(agent, name, args, _signal, ctx = {}) {
     const summary = res.ok
       ? `preview ok: ${res.metrics.nodes} nodes (${res.metrics.width}x${res.metrics.height}, ${res.metrics.loadMs}ms), 0 console errors, 0 asset errors${res.layoutIssues && res.layoutIssues.length ? `, ${res.layoutIssues.length} layout advice item(s)` : ''}${pushedImage ? ' [screenshot attached to vision]' : ''}`
       : `preview failed${res.reason ? ': ' + res.reason : ''} (${(res.consoleErrors || []).length} console errors, ${(res.assetErrors || []).length} asset errors)`;
+    // The model reads this result in every later round: one line per layout finding (its message says what, where
+    // and by how much), identical siblings in the outline once with a count, and no indentation.
     return JSON.stringify({
       summary,
       ok: res.ok,
@@ -426,10 +435,10 @@ async function call(agent, name, args, _signal, ctx = {}) {
       consoleErrors: res.consoleErrors,
       assetErrors: res.assetErrors,
       steps: res.steps,
-      layoutIssues: res.layoutIssues,
-      domOutline: res.domOutline,
+      layoutIssues: (res.layoutIssues || []).map((l) => `[${l.check}] ${l.message}${l.viewportWidth && res.metrics && l.viewportWidth !== res.metrics.width ? ` (at ${l.viewportWidth}px)` : ''}`),
+      domOutline: collapseOutline(res.domOutline),
       visibleText: res.visibleText,
-    }, null, 2);
+    });
   }
 
   if (name === 'decompose_to_ui_kit') {
@@ -475,7 +484,7 @@ async function call(agent, name, args, _signal, ctx = {}) {
     const note = status === 'ok'
       ? 'STOP. The design is verified and live on the Preview Board. Give a concise 2-3 sentence summary of design decisions — do not dump code in chat.'
       : 'Fix the errors listed below and call `done` again.';
-    return JSON.stringify({ status, path: loc.rel, note, errors, warnings }, null, 2);
+    return JSON.stringify({ status, path: loc.rel, note, errors, warnings });
   }
 
   if (name === 'export_artifact') {

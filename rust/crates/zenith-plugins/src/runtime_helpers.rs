@@ -150,7 +150,7 @@ fn collect_md(
     };
     if lst.file_type().is_symlink() {
         return Err(format!(
-            "Refusing symlink inside plugin tree: {}",
+            "Plugin path \"{}\" is a symbolic link, which is not allowed.",
             target.display()
         ));
     }

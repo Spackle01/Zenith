@@ -1135,9 +1135,7 @@ impl SwarmEngine {
         publish_nudge_ms: u64,
         has_roster: bool,
     ) -> Value {
-        if let Some(g) = self.goal_gate(caller, name, gate_enabled) {
-            return json!({ "deny": g["error"] });
-        }
+        let goal_note = self.goal_gate(caller, name, gate_enabled);
         if name == "decision_ask" {
             if let Some(a) = self.agents.get_mut(caller) {
                 a.decisions += 1;
@@ -1216,7 +1214,7 @@ impl SwarmEngine {
         {
             return json!({ "deny": held["error"], "nudgeLog": nudge_log });
         }
-        json!({ "ok": true, "nudgeLog": nudge_log })
+        json!({ "ok": true, "nudgeLog": nudge_log, "note": goal_note })
     }
 
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
@@ -1369,7 +1367,6 @@ impl SwarmEngine {
     }
 
     pub fn steps_completed_by(
-        caller: &str,
         name: &str,
         args: &Value,
         prev_todos: &[Value],
@@ -1414,56 +1411,7 @@ impl SwarmEngine {
                 })
                 .collect();
         }
-        let _ = caller;
         Vec::new()
-    }
-
-    pub fn shelve_info(&self, caller: &str, name: &str, args: &Value, result: &Value) -> Value {
-        if name != "skill_save" && name != "present" {
-            return Value::Null;
-        }
-        let mut owner = if caller == "main" {
-            None
-        } else {
-            self.agents.get(caller)
-        };
-        while let Some(o) = owner {
-            if o.role == "manager" {
-                break;
-            }
-            owner = if o.parent == "main" {
-                None
-            } else {
-                self.agents.get(&o.parent)
-            };
-        }
-        let by = owner.map_or("main", |o| o.id.as_str());
-        let who = owner.map_or("Lead", |o| o.name.as_str());
-        let entries: Vec<Value> = if name == "skill_save" {
-            if let Some(f) = result.get("file").and_then(Value::as_str)
-                && !f.is_empty()
-            {
-                let title = args.get("title").and_then(Value::as_str).unwrap_or("");
-                vec![json!({ "path": f, "label": one_line(title, 36), "note": "skill" })]
-            } else {
-                Vec::new()
-            }
-        } else if let Some(files) = args.get("files").and_then(Value::as_array) {
-            files
-                .iter()
-                .filter_map(|f| f.get("path").and_then(Value::as_str))
-                .filter(|p| !p.trim().is_empty())
-                .take(6)
-                .map(|p| json!({ "path": p }))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        if entries.is_empty() {
-            Value::Null
-        } else {
-            json!({ "by": by, "who": who, "entries": entries })
-        }
     }
 
     pub fn standing_changed_broadcast(&mut self, text: &str) {
@@ -1738,7 +1686,6 @@ impl SwarmEngine {
         &mut self,
         list: &[Value],
         saved: Option<&Value>,
-        msg_counts: &HashMap<String, usize>,
     ) -> usize {
         if !self.agents.is_empty() {
             return 0;
@@ -1907,7 +1854,6 @@ impl SwarmEngine {
             }
             n += 1;
         }
-        let _ = msg_counts;
         if n > 0
             && let Some(sv) = saved
             && sv.is_object()
@@ -1981,174 +1927,6 @@ impl SwarmEngine {
             self.team.shared.len(),
             ag.join("|")
         )
-    }
-
-    pub fn news_source(&self, kind: &str, by: &str, ctx: &HostContext) -> Value {
-        if kind == "workers" {
-            let mut ws: Vec<&AgentRecord> = self
-                .ordered_agents()
-                .into_iter()
-                .filter(|o| o.role == "worker" && (by == "main" || o.parent == by))
-                .collect();
-            ws.sort_by(|a, b| Self::is_pending(b).cmp(&Self::is_pending(a)));
-            let items: Vec<Value> = ws
-                .into_iter()
-                .take(6)
-                .map(|w| {
-                    let state = if w.status == "done" {
-                        "done"
-                    } else if w.status == "failed" || w.status == "stopped" {
-                        "failed"
-                    } else if w.status == "queued" {
-                        "queued"
-                    } else {
-                        "working"
-                    };
-                    let mut val = if state == "done" { 1.0 } else { 0.0 };
-                    if state == "working"
-                        && let Some(list) = ctx.todos.get(&w.id)
-                        && !list.is_empty()
-                    {
-                        let completed = list
-                            .iter()
-                            .filter(|t| {
-                                t.get("status").and_then(Value::as_str) == Some("completed")
-                            })
-                            .count();
-                        #[allow(clippy::cast_precision_loss)]
-                        let ratio = (completed as f64) / (list.len() as f64);
-                        val = ratio.min(0.9);
-                    }
-                    json!({ "label": w.name, "value": val, "state": state, "note": "" })
-                })
-                .collect();
-            return Value::Array(items);
-        }
-        if kind == "files" {
-            let mut all: Vec<(String, u64)> = if by == "main" {
-                self.lead_wrote.clone()
-            } else {
-                Vec::new()
-            };
-            for o in self.ordered_agents() {
-                if by == "main" || o.id == by || self.is_descendant(o, by) {
-                    all.extend(o.wrote.clone());
-                }
-            }
-            all.sort_by_key(|x| x.1);
-            let mut latest_pos: HashMap<String, usize> = HashMap::new();
-            let mut dedup: Vec<String> = Vec::new();
-            for (p, _) in all {
-                if let Some(&idx) = latest_pos.get(&p) {
-                    dedup[idx].clear();
-                }
-                latest_pos.insert(p.clone(), dedup.len());
-                dedup.push(p);
-            }
-            let recent: Vec<String> = dedup
-                .into_iter()
-                .filter(|x| !x.is_empty())
-                .rev()
-                .take(5)
-                .collect();
-            return json!(recent);
-        }
-        Value::Null
-    }
-
-    pub fn live_job(&self, ctx: &HostContext) -> Value {
-        let mgrs: Vec<&AgentRecord> = self
-            .ordered_agents()
-            .into_iter()
-            .filter(|a| a.parent == "main" && a.role == "manager" && !a.coach)
-            .collect();
-        if mgrs.is_empty() {
-            return Value::Null;
-        }
-        let mut sum = 0.0f64;
-        let mut weight = 0.0f64;
-        let mut finished = 0usize;
-        let mut failed = 0usize;
-        let mut bars = Vec::new();
-        for m in &mgrs {
-            let kids = self.children_of(&m.id);
-            #[allow(clippy::cast_precision_loss)]
-            let v = if m.status == "done" {
-                1.0
-            } else if let Some(pj) = &m.portion_job
-                && Self::is_working(m)
-            {
-                ((pj.done_items as f64) / (pj.total.max(1) as f64)).min(0.95)
-            } else if m.status == "failed" || m.status == "stopped" {
-                let done = kids.iter().filter(|k| k.status == "done").count();
-                if kids.is_empty() {
-                    0.0
-                } else {
-                    (done as f64) / (kids.len() as f64)
-                }
-            } else if m.status == "queued" {
-                0.0
-            } else if !kids.is_empty() {
-                let ended = kids.iter().filter(|k| !Self::is_pending(k)).count();
-                ((ended as f64) / (kids.len() as f64)).min(0.95)
-            } else if let Some(list) = ctx.todos.get(&m.id)
-                && !list.is_empty()
-            {
-                let done = list
-                    .iter()
-                    .filter(|t| t.get("status").and_then(Value::as_str) == Some("completed"))
-                    .count();
-                ((done as f64) / (list.len() as f64)).min(0.9)
-            } else {
-                0.0
-            };
-            #[allow(clippy::cast_precision_loss)]
-            let w = kids.len().max(1) as f64;
-            sum += v * w;
-            weight += w;
-            let state = if m.status == "done" {
-                "done"
-            } else if m.status == "failed" || m.status == "stopped" {
-                "failed"
-            } else if m.status == "queued" {
-                "queued"
-            } else {
-                "working"
-            };
-            if state == "done" {
-                finished += 1;
-            } else if state == "failed" {
-                failed += 1;
-            }
-            if bars.len() < 6 {
-                let note = if let Some(pj) = &m.portion_job {
-                    format!("{}/{}", pj.finished, pj.portions_total)
-                } else if !kids.is_empty() {
-                    let ended = kids.iter().filter(|k| !Self::is_pending(k)).count();
-                    format!("{ended}/{}", kids.len())
-                } else {
-                    String::new()
-                };
-                bars.push(json!({ "label": m.name, "value": v, "state": state, "note": note }));
-            }
-        }
-        let text = if finished == mgrs.len() {
-            "Everything is finished".to_string()
-        } else {
-            let fail_part = if failed > 0 {
-                format!(", {failed} failed")
-            } else {
-                String::new()
-            };
-            format!("{finished} of {} parts finished{fail_part}", mgrs.len())
-        };
-        let title = one_line(&self.team.goal, 64);
-        json!({
-            "value": if weight > 0.0 { sum / weight } else { 0.0 },
-            "title": if title.is_empty() { "The whole task".to_string() } else { title },
-            "text": text,
-            "bars": bars,
-        })
     }
 
     pub fn talk_targets(&self, caller: &str, raw: &Value) -> Value {

@@ -30,8 +30,6 @@ const sleep = (ms, signal) => new Promise((resolve, reject) => {
 const normalizeHistory = (msgs) => (!Array.isArray(msgs) || msgs.length <= 1 ? msgs : rust.callSync('codex.history.normalize', { messages: msgs }));
 const parseRetryAfterMs = (headers) => { const raw = headers && typeof headers.get === 'function' ? headers.get('retry-after') : null; return raw ? rust.callSync('codex.retry.parse_after_ms', { header: String(raw), nowMs: Date.now() }) : 0; };
 const retryWaitMs = (attempt, retryAfterMs) => rust.callSync('codex.retry.wait_ms', { baseMs: retries[attempt] || 1500, retryAfterMs: retryAfterMs || 0, jitterUnit: Math.random() });
-const safeTruncateHead = (s, n) => rust.callSync('core.safe_head', { text: String(s == null ? '' : s), maxBytes: Math.max(0, Number(n) || 0) });
-const safeTruncateTail = (s, n) => rust.callSync('core.safe_tail', { text: String(s == null ? '' : s), maxBytes: Math.max(0, Number(n) || 0) });
 // Same count as the backend's history_size_chars (code points; a picture counts 6000), done here so a
 // round does not copy the whole history, pictures included, across to the backend only to measure it.
 const IMAGE_CHARS = 6000;
@@ -50,26 +48,64 @@ function sizeOf(msgs) {
   }
   return total;
 }
+const compactNeeded = (msgs, force, chars, at = CONTEXT_CHARS) => Array.isArray(msgs) && msgs.length > 1 && (force || chars === undefined || chars >= at);
+const compactParams = (msgs, force, chars) => ({ messages: msgs, force: Boolean(force), contextChars: chars === undefined ? CONTEXT_CHARS : 0 });
+const compactApply = (msgs, res) => { if (!res || !res.changed) return false; msgs.splice(0, msgs.length, ...res.messages); return true; };
 function compact(msgs, force, chars) {
-  if (!Array.isArray(msgs) || msgs.length <= 1) return false; if (!force && chars !== undefined && chars < CONTEXT_CHARS) return false;
-  const res = rust.callSync('codex.history.compact', { messages: msgs, force: Boolean(force), contextChars: chars === undefined ? CONTEXT_CHARS : 0 });
-  if (!res || !res.changed) return false; msgs.splice(0, msgs.length, ...res.messages); return true;
+  return compactNeeded(msgs, force, chars) && compactApply(msgs, rust.callSync('codex.history.compact', compactParams(msgs, force, chars)));
+}
+// the turn's own: a history at the limit is ~320K characters, every round while it stays there; nothing else
+// touches msgs while the turn waits for it
+async function compactAsync(msgs, force, chars, at) {
+  return compactNeeded(msgs, force, chars, at) && compactApply(msgs, await rust.call('codex.history.compact', compactParams(msgs, force, chars)));
 }
 const checkpointChars = () => Number(process.env.ZENITH_CHECKPOINT_CHARS) || Math.round(CONTEXT_CHARS * 1.3);
 const checkpointTail = (hard) => (Number(process.env.ZENITH_CHECKPOINT_TAIL) || Math.round(CONTEXT_CHARS * 0.4)) / (hard ? 3 : 1);
-async function checkpoint(o, msgs, hard) {
-  const prep = rust.callSync('codex.history.prepare_checkpoint', { messages: msgs, tail: Math.trunc(checkpointTail(hard)) });
+// A model's context, learned from its refusals: a history of n characters refused for its length caps that model
+// at 85% of n. Later rounds (and later turns) compact below three quarters of the cap and sum up at the cap,
+// so a small-context model is not refused, and resent, each time its history grows back.
+const contextCap = new Map(), CAP_FLOOR = 16000;
+const capKey = (o) => (o && o.model ? o.model.provider + '/' + o.model.id : '');
+const capOf = (o) => contextCap.get(capKey(o)) || 0;
+function learnCap(o, chars) {
+  const k = capKey(o), cap = Math.max(CAP_FLOOR, Math.round(chars * 0.85));
+  if (k && chars > 0 && (!contextCap.has(k) || cap < contextCap.get(k))) contextCap.set(k, cap);
+}
+const compactAt = (o) => { const c = capOf(o); return c ? Math.min(CONTEXT_CHARS, Math.round(c * 0.75)) : CONTEXT_CHARS; };
+const checkpointAt = (o) => { const c = capOf(o); return c ? Math.min(checkpointChars(), c) : checkpointChars(); };
+// A model whose answers report prompt-cache reads keeps the conversation cached between requests.
+const cachingModels = new Set();
+// Where the provider caches, the checkpoint is asked for at the end of the conversation as it stands: the whole
+// history is read from the cache (a tenth of the price, and quick), whole rather than as a transcript with every tool
+// result cut to 700 characters, and in the agent's own words. Elsewhere, or when that answer is not a checkpoint, a
+// transcript of the part to replace goes to a fresh request, as before.
+const SUM_UP_HERE = (P) => P.COMPACT.replace('Condense the conversation in the message below', 'Stop working for this one answer: condense this whole conversation') + '\n\nWrite the checkpoint now, as text, without calling a tool.';
+async function checkpoint(o, msgs, hard, here) {
+  const c = capOf(o), tail = c ? Math.min(checkpointTail(hard), c * 0.3) : checkpointTail(hard);
+  const prep = await rust.call('codex.history.prepare_checkpoint', { messages: msgs, tail: Math.trunc(tail) });
   if (!prep) return false; if (o.onSumUp) await o.onSumUp();
   const P = require('./harness/prompts.cjs');
   let summary = '';
-  try {
+  if (here && !hard && !c && cachingModels.has(capKey(o))) {
+    try { summary = String(await here(SUM_UP_HERE(P)) || '').trim(); } catch (e) { if (o.signal.aborted || (e && e.aborted)) throw new Aborted(); }
+    if (summary.length < 80) summary = '';
+  }
+  if (!summary) try {
     summary = String(await turn({
       model: o.model, sys: P.COMPACT, messages: [{ role: 'user', content: prep.prompt }],
       caller: (o.caller || 'agent') + '-checkpoint', session: (o.session || 'x') + '-checkpoint', signal: o.signal, tools: null,
       priority: o.priority, onUsage: o.onUsage, replay: true,
     }) || '').trim();
   } catch (e) { if (o.signal.aborted || (e && e.aborted)) throw new Aborted(); return false; }
-  if (summary.length < 80) return false; msgs.splice(prep.from, prep.cut - prep.from, { role: 'user', content: P.CHECKPOINT_PREFIX + '\n\n<checkpoint>\n' + summary + '\n</checkpoint>' }); return true;
+  if (summary.length < 80) return false; msgs.splice(prep.from, prep.cut - prep.from, { role: 'user', content: P.CHECKPOINT_PREFIX + '\n\n<checkpoint>\n' + summary + '\n</checkpoint>' + todoNote(o) }); return true;
+}
+// The agent's todo list as the harness holds it: the summary may blur or drop an item, this cannot.
+function todoNote(o) {
+  let list = [];
+  try { list = typeof o.todos === 'function' ? o.todos() : []; } catch (e) { list = []; }
+  if (!Array.isArray(list) || !list.length) return '';
+  const mark = { completed: 'x', in_progress: '~' };
+  return '\n\nYour todo list as it stands now ([x] done, [~] in progress):\n' + list.map((t) => '- [' + (mark[t && t.status] || ' ') + '] ' + String((t && t.content) || '')).join('\n');
 }
 let work = null, fileSeq = 0, sched = null, bridge = null, toolList = () => [], toolCall = async () => ({ error: 'No tools.' });
 const sessionCallers = new Map();
@@ -139,8 +175,26 @@ async function bridgeRun(caller, model) {
   return { run, script: rust.asarUnpacked(path.join(__dirname, 'harness', 'mcp-bridge.cjs')), node: process.execPath, cleanup: () => { try { fs.unlinkSync(run); } catch (e) {} } };
 }
 const cleanEffort = (e) => (['low', 'medium', 'high', 'xhigh', 'max'].includes(e) ? e : null), effortLadder = (e) => rust.callSync('codex.engine.effort_ladder', { effort: e || null });
-const USER_AGENT = () => 'zenith/' + shownVersion(app.getVersion());
+let userAgent = '';
+const USER_AGENT = () => (userAgent ||= 'zenith/' + shownVersion(app.getVersion()));
 const apiMaxOut = new Map();
+// The provider schemas of a tool list: the same list comes back every turn and every agent of a kind shares it,
+// so they are kept by content (a few KB of JSON) rather than rebuilt by the backend each time.
+const schemaCache = new Map();
+function schemasOf(definitions) {
+  const key = JSON.stringify(definitions), hit = schemaCache.get(key);
+  if (hit) return hit;
+  const out = rust.callSync('codex.engine.function_schemas', { definitions });
+  if (schemaCache.size >= 48) schemaCache.delete(schemaCache.keys().next().value);
+  schemaCache.set(key, out); return out;
+}
+// OpenAI routes a request to a cache machine by the start of its prompt, which every agent of a kind shares (tools,
+// then the system prompt), and sends the overflow past ~15 requests a minute elsewhere; a key per conversation keeps
+// each one's history where its cache is. Only for OpenAI's own API: other providers on this wire may refuse the
+// field, and a refusal turns it off for that address.
+const cacheKeyOff = new Set();
+const cacheKeyFor = (url, o) => (/^https:\/\/api\.openai\.com\//i.test(String(url || '')) && !cacheKeyOff.has(url)
+  ? 'zenith-' + require('node:crypto').createHash('sha256').update(String(o.session || o.caller || 'main')).digest('hex').slice(0, 24) : '');
 async function request(o, make, wire, msgs, hadText, chars) {
   const effKey = o.model.provider + '/' + o.model.id + '/' + (o.effort || ''), effTries = o.effort ? (apiEffort.has(effKey) ? [apiEffort.get(effKey)] : effortLadder(o.effort)) : [null];
   const outKey = o.model.provider + '/' + o.model.id;
@@ -148,11 +202,12 @@ async function request(o, make, wire, msgs, hadText, chars) {
   let effIdx = 0, outIdx = 0, squeezed = false, summed = false, empty = 0, blinded = false;
   for (let attempt = 0; ; attempt++) {
     if (o.signal.aborted) throw new Aborted();
-    const req = make(outTries[outIdx]);
+    const req = await make(outTries[outIdx]);
+    if (o.signal.aborted) throw new Aborted(); // stopped while the request was being built
     wire.setEffort(req.body, effTries[effIdx]);
     const release = sched ? await sched.acquire(providerOf(o), o.model && o.model.group, o.priority || 0, o.signal) : () => {};
     const slotAt = Date.now(), rc = new AbortController(), onAbort = () => rc.abort();
-    o.signal.addEventListener('abort', onAbort, { once: true });
+    o.signal.addEventListener('abort', onAbort, { once: true }); if (o.signal.aborted) rc.abort();
     let idle = 0, silent = false, shown = false, failure = '', retryAfterMs = 0;
     const alive = () => { clearTimeout(idle); idle = setTimeout(() => { silent = true; rc.abort(); }, IDLE_MS); };
     const watched = { ...o, onText: (t) => { shown = true; o.onText(t); } };
@@ -176,10 +231,13 @@ async function request(o, make, wire, msgs, hadText, chars) {
         if (cls.limited && sched) sched.note(providerOf(o), { limited: true, at: slotAt });
         if (!blinded && cls.visionRefusal) { blinded = true; vision.learn(o.model, false); await vision.blind(msgs, { signal: o.signal }); attempt--; continue; }
         if (cls.streamOptionsRefusal && wire.dropUsage && wire.dropUsage(req.body, req.url)) { attempt--; continue; }
+        if (res.status === 400 && req.body.prompt_cache_key && /prompt_cache_key/i.test(failure)) { cacheKeyOff.add(req.url); attempt--; continue; }
+        if (res.status === 400 && /cache_control/i.test(failure) && wire.dropCacheMarks && wire.dropCacheMarks(req.body, req.url)) { attempt--; continue; }
         if (cls.effortRefusal && wire.effortOn(req.body) && effIdx < effTries.length - 1) { effIdx++; attempt--; continue; }
         if (res.status === 400 && outIdx < outTries.length - 1 && /max[_ ]?(?:output[_ ]?|completion[_ ]?)?tokens|output.*limit|exceeds.*maximum/i.test(failure)) { outIdx++; attempt--; continue; }
         if (cls.contextLimit) {
-          if (!squeezed && compact(msgs, true)) { squeezed = true; attempt--; continue; }
+          learnCap(o, sizeOf(msgs)); if (o.summingUp) throw fatal(failure);
+          if (!squeezed && await compactAsync(msgs, true)) { squeezed = true; attempt--; continue; }
           if (!summed && await checkpoint(o, msgs, true)) { summed = true; attempt--; continue; }
         }
         if (!cls.transient) throw fatal(failure);
@@ -213,41 +271,95 @@ async function runApi(o, exchange) {
   const target = exchange ? null : providers.chatTarget(o.model.provider);
   if (!exchange && !target) throw new Error('This provider is not connected.');
   const wire = exchange ? null : wires.of(target.api);
-  let definitions = o.tools, toolsSig = plugins.revision() + ':' + (definitions ? definitions.length : 0);
-  const schemas = () => !exchange && definitions?.length ? rust.callSync('codex.engine.function_schemas', { definitions }) : null;
+  // The list is read again every round (a tool can be turned on mid-turn); its names, not its length, say
+  // whether it changed, so the schemas are rebuilt only then.
+  const sigOf = (defs) => plugins.revision() + ':' + (defs ? defs.map((d) => d && d.name).join(',') : '');
+  let definitions = o.tools, toolsSig = sigOf(definitions);
+  const schemas = () => (!exchange && definitions?.length ? schemasOf(definitions) : null);
   const withInstructions = (sys) => { const inst = plugins.instructions(); return sys + (inst ? '\n\n' + inst : ''); };
   let tools = schemas(), system = withInstructions(o.sys);
-  const msgs = rust.callSync('codex.history.prepare', { system, messages: o.messages }), rounds = Math.max(2, Number(o.maxRounds) || MAX_ROUNDS);
+  const msgs = await rust.call('codex.history.prepare', { system, messages: o.messages }), rounds = Math.max(2, Number(o.maxRounds) || MAX_ROUNDS);
   let out = '', summaryFailed = false;
+  // The last round keeps the tools: they come first in what the provider caches, and Anthropic refuses a history
+  // with tool calls in it when no tools are defined. The message above asks for the answer; calls are not run.
+  const makeOf = (list) => async (maxOut = MAX_OUT) => {
+    const req = await wire.buildAsync({ target, model: o.model.id, system: list[0].content, messages: list.slice(1), tools, maxTokens: maxOut });
+    if (o.model.provider === 'opencode-go') req.headers['x-opencode-session'] = String(o.session || ('zenith-' + (o.caller || 'main')));
+    const cacheKey = cacheKeyFor(req.url, o); if (cacheKey) req.body.prompt_cache_key = cacheKey; return req;
+  };
+  // The checkpoint asked for on the conversation as the provider has it cached: same tools, system and history, one
+  // message more. Nothing of it is shown, and a call in the answer is not run.
+  const sumUpHere = exchange ? null : async (ask) => {
+    const here = [...msgs, { role: 'user', content: ask }];
+    const r = await request({ ...o, onText: () => {}, onThink: () => {}, onCall: null, onRetry: null, replay: true, summingUp: true }, makeOf(here), wire, here, false);
+    return r.text;
+  };
   for (let round = 0; round < rounds; round++) {
     const nextDefs = round > 0 && definitions ? listToolsFor(o.caller) : definitions;
-    const sig = plugins.revision() + ':' + (nextDefs ? nextDefs.length : 0);
+    const sig = sigOf(nextDefs);
     if (sig !== toolsSig) { toolsSig = sig; definitions = nextDefs; tools = schemas(); system = withInstructions(o.sys); }
     if (msgs[0].content !== system) msgs[0].content = system; if (round > 0 && o.inbox) for (const m of o.inbox()) msgs.push({ role: 'user', content: m });
     const last = round === rounds - 1;
     if (last) msgs.push({ role: 'user', content: LAST_ROUND });
     let chars = sizeOf(msgs);
-    if (compact(msgs, false, chars)) chars = sizeOf(msgs);
-    if (chars >= checkpointChars() && !summaryFailed) { if (await checkpoint(o, msgs, false)) chars = sizeOf(msgs); else summaryFailed = true; }
-    const make = exchange ? null : (maxOut = MAX_OUT) => {
-      const req = wire.build({ target, model: o.model.id, system: msgs[0].content, messages: msgs.slice(1), tools: last ? null : tools, maxTokens: maxOut });
-      if (o.model.provider === 'opencode-go') req.headers['x-opencode-session'] = String(o.session || ('zenith-' + (o.caller || 'main'))); return req;
-    };
-    const r = exchange ? await exchange(o, { msgs, system: msgs[0].content, tools: last ? null : definitions, chars }) : await request(o, make, wire, msgs, Boolean(out), chars);
+    if (await compactAsync(msgs, false, chars, compactAt(o))) chars = sizeOf(msgs);
+    if (chars >= checkpointAt(o) && !summaryFailed) { if (await checkpoint(o, msgs, false, sumUpHere)) chars = sizeOf(msgs); else summaryFailed = true; }
+    const make = exchange ? null : makeOf(msgs), early = new Map();
+    const r = exchange ? await exchange(o, { msgs, system: msgs[0].content, tools: last ? null : definitions, chars })
+      : await request(last ? o : { ...o, onCall: (c) => startEarly(o, c, early, () => msgs) }, make, wire, msgs, Boolean(out), chars);
+    if (r.usage && Number(r.usage.cached) > 0) cachingModels.add(capKey(o));
     if (r.text) out += (out ? '\n\n' : '') + r.text;
     if (!r.calls.length || last) { if (o.onHistory) o.onHistory([...msgs.slice(1), { role: 'assistant', content: r.text || out || '(no report)' }]); return out; }
     const prepared = rust.callSync('codex.engine.prepare_tool_round', { response: r, round });
     const { assistant } = prepared;
     msgs.push(assistant);
-    const results = await runCalls(o, prepared, () => msgs);
-    assistant.tool_calls.forEach((c, n) => msgs.push({ role: 'tool', tool_call_id: c.id, content: typeof results[n] === 'string' ? results[n] : JSON.stringify(results[n]) }));
+    const results = await runCalls(o, prepared, () => msgs, early);
+    const texts = results.map((x) => (typeof x === 'string' ? x : JSON.stringify(x)));
+    sameAsBefore(msgs, assistant.tool_calls, texts);
+    assistant.tool_calls.forEach((c, n) => msgs.push({ role: 'tool', tool_call_id: c.id, content: texts[n] }));
     const shown = vision.take(o.caller);
     if (shown.length) msgs.push(await seeing(o, shown));
   }
   return out;
 }
-async function runCalls(o, { assistant, inputs, invalid }, history) {
-  const calls = assistant.tool_calls, results = new Array(calls.length), one = (n) => inputs[n] ? o.callTool(calls[n].function.name, inputs[n], o.signal, { history }) : invalid;
+// A long tool result that is the same, character for character, as one still in the history (a file read again that
+// has not changed, the same search) is not sent a second time: the model has it above, and every copy would be read
+// again with each later request. A result that compaction shortened is no longer the same and comes in full.
+const SAME_MIN = 1500;
+function sameAsBefore(msgs, calls, texts) {
+  if (!texts.some((t) => t && t.length >= SAME_MIN)) return;
+  const names = new Map(), seen = new Map();
+  for (const m of msgs) {
+    if (m.role === 'assistant' && Array.isArray(m.tool_calls)) for (const c of m.tool_calls) names.set(c.id, c.function && c.function.name);
+    else if (m.role === 'tool' && typeof m.content === 'string' && m.content.length >= SAME_MIN) seen.set(m.content, names.get(m.tool_call_id) || 'tool');
+  }
+  texts.forEach((t, n) => {
+    if (!t || t.length < SAME_MIN || !seen.has(t)) return;
+    const name = calls[n] && calls[n].function ? calls[n].function.name : 'tool';
+    texts[n] = '[Zenith: the same result, character for character, as an earlier ' + seen.get(t) + ' result that is still above in this conversation (nothing changed since): read it there. ' + t.length + ' characters, not repeated.]';
+    if (name === 'read' || seen.get(t) === 'read') texts[n] = texts[n].replace('nothing changed since', 'the file has not changed since');
+  });
+}
+// A web call the model finished writing while the rest of its answer still streams starts at once (the stream says a
+// call is complete when the next one begins): fetching three pages overlaps with writing the calls that follow, instead
+// of waiting for the end of the answer. Only side-effect-free calls the agent runs in parallel anyway; the result is
+// used when the answer's call has the same name and the same arguments, character for character, and dropped if not.
+const EARLY = new Set(['web_search', 'web_fetch']);
+function startEarly(o, c, early, history) {
+  if (!c || !EARLY.has(c.name) || typeof o.parallel !== 'function' || typeof o.callTool !== 'function') return;
+  const raw = String(c.args || '').trim(); let input = null;
+  try { input = JSON.parse(raw); } catch { return; }
+  if (!input || typeof input !== 'object' || Array.isArray(input) || o.parallel(c.name, input) !== true) return;
+  const p = Promise.resolve().then(() => o.callTool(c.name, input, o.signal, { history })); p.catch(() => {});
+  const key = c.name + '\0' + raw; if (!early.has(key)) early.set(key, []); early.get(key).push(p);
+}
+async function runCalls(o, { assistant, inputs, invalid }, history, early) {
+  const calls = assistant.tool_calls, results = new Array(calls.length);
+  const one = (n) => {
+    if (!inputs[n]) return invalid;
+    const f = calls[n].function, started = early && early.get(f.name + '\0' + String(f.arguments || '').trim());
+    return started && started.length ? started.shift() : o.callTool(f.name, inputs[n], o.signal, { history });
+  };
   const together = (n) => typeof o.parallel === 'function' && inputs[n] && o.parallel(calls[n].function.name, inputs[n]) === true;
   const writePathOf = (n) => {
     const nm = calls[n].function.name, inp = inputs[n];
@@ -410,4 +522,7 @@ function turn(o) {
   if (m.group === 'subs' && m.provider === 'codex') return withSession(runCodex, full); if (m.group === 'subs' && m.provider === 'agy') return withSession(runAgy, full);
   return Promise.reject(new Error('Unknown model.'));
 }
-module.exports = { turn, setRetry, setTools, registerCaller, unregisterCaller, setScheduler, compact, sizeOf, normalizeHistory, parseRetryAfterMs, safeTruncateHead, safeTruncateTail, asarUnpacked: rust.asarUnpacked, codexFeatureArgs, configRefused, CODEX_AGENTS_OFF };
+// How large a history the chat keeps for the next turn: above the checkpoint size, since the engine sums a
+// history up before it sends it; a kept history over it costs one summary next turn, a dropped one all tool work.
+const keepChars = () => Math.round(checkpointChars() * 1.5);
+module.exports = { turn, keepChars, setRetry, setTools, registerCaller, unregisterCaller, setScheduler, compact, sizeOf, normalizeHistory, parseRetryAfterMs, asarUnpacked: rust.asarUnpacked, codexFeatureArgs, configRefused, CODEX_AGENTS_OFF };

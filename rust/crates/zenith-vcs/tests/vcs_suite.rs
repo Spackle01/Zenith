@@ -107,9 +107,8 @@ fn workspace_map_and_git_message_suggestion() {
 }
 
 #[test]
-fn upgrade_turn_tracker_revert_and_agents_override_fallback() {
+fn upgrade_agents_override_fallback() {
     use zenith_vcs::agents_md::note_of;
-    use zenith_vcs::changes::TurnTracker;
 
     let tmp = std::env::temp_dir().join(format!("zenith-upg-vcs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
@@ -122,21 +121,6 @@ fn upgrade_turn_tracker_revert_and_agents_override_fallback() {
     assert_eq!(note_of(&tmp).expect("agents").0, "AGENTS.md");
     std::fs::write(tmp.join("AGENTS.override.md"), "override rules").expect("write override");
     assert_eq!(note_of(&tmp).expect("override").0, "AGENTS.override.md");
-
-    // 2. TurnTracker revert_last_turn
-    let existing = tmp.join("a.txt");
-    let created = tmp.join("b.txt");
-    std::fs::write(&existing, "before").expect("write before");
-    let mut tracker = TurnTracker::new(Some(tmp.clone()));
-    tracker.record(existing.clone(), None);
-    tracker.record(created.clone(), None);
-    std::fs::write(&existing, "after").expect("write after");
-    std::fs::write(&created, "new file").expect("write created");
-    let _summary = tracker.finish();
-    let reverted = tracker.revert_last_turn(None).expect("revert");
-    assert_eq!(reverted.len(), 2);
-    assert_eq!(std::fs::read_to_string(&existing).expect("restored"), "before");
-    assert!(!created.exists());
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -101,46 +101,6 @@ pub fn write_json(target: &Path, value: &Value, pretty: bool) -> Result<()> {
         source,
     })?;
     write_atomic(target, &bytes)
-}
-
-/// Mtime-cached JSON object store matching `app/fsutil.cjs jsonStore`.
-#[derive(Debug, Default)]
-pub struct JsonStore {
-    path: Option<PathBuf>,
-    mtime: Option<SystemTime>,
-    data: Value,
-}
-
-impl JsonStore {
-    /// Load JSON object from `path`, reusing in-memory cache when path and mtime match.
-    pub fn load(&mut self, path: &Path) -> Value {
-        let mtime = fs::metadata(path).ok().and_then(|m| m.modified().ok());
-        if self.path.as_deref() == Some(path) && self.mtime == mtime && mtime.is_some() {
-            return self.data.clone();
-        }
-        let mut data = serde_json::json!({});
-        if mtime.is_some()
-            && let Ok(raw) = fs::read_to_string(path)
-            && let Ok(parsed) = serde_json::from_str::<Value>(&raw)
-            && parsed.is_object()
-        {
-            data = parsed;
-        }
-        self.path = Some(path.to_path_buf());
-        self.mtime = mtime;
-        self.data = data.clone();
-        data
-    }
-
-    /// Write JSON object atomically and refresh the mtime cache.
-    pub fn save(&mut self, path: &Path, data: Value) -> Result<()> {
-        write_json(path, &data, true)?;
-        let mtime = fs::metadata(path).ok().and_then(|m| m.modified().ok());
-        self.path = Some(path.to_path_buf());
-        self.mtime = mtime;
-        self.data = data;
-        Ok(())
-    }
 }
 
 #[cfg(test)]

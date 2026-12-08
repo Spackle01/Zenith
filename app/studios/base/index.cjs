@@ -30,20 +30,37 @@ function systemPrompt(opts, team, ctx) {
     parts.push(opts.brain ? P.brainTodo(P.WORK) : P.WORK); if (opts.plugins) parts.push(P.PLUGINS); if (opts.decision) parts.push(P.DECISION); if (opts.grant) parts.push(P.DECISION_GRANT);
   }
   parts.push(P.BASE);
-  if (opts.brain && ctx && typeof ctx.brainPrompt === 'function') { parts.push(ctx.brainPrompt({ full: opts.solo && !opts.plan, role: 'main', solo: opts.solo, plan: opts.plan })); }
+  if (opts.brain && ctx && typeof ctx.brainPrompt === 'function') { parts.push(ctx.brainPrompt({ full: opts.solo && !opts.plan, role: 'main', solo: opts.solo, plan: opts.plan, live: false })); }
   if (opts.goal) parts.push(P.GOAL); if (ctx && typeof ctx.environment === 'function') parts.push(ctx.environment());
   const notes = ctx && typeof ctx.projectNotes === 'function' ? ctx.projectNotes() : '';
   if (notes) parts.push(notes);
   if (dynamic.length) parts.push(...dynamic);
   return parts.join('\n\n');
 }
-// Skills that match the latest request, sent with that request (not in the system prompt).
-function requestNote(opts) {
+// What the brain holds as the request is sent (brain-prompt live), unless the history already carries exactly this.
+function brainNote(opts, ctx) {
+  if (!opts || !opts.brain || !ctx || typeof ctx.brainLive !== 'function') return '';
+  const now = ctx.brainLive({ solo: opts.solo, plan: opts.plan });
+  if (!now) return '';
+  const note = '[Zenith: the brain as this message is sent]\n' + now;
+  return typeof ctx.seen === 'function' && ctx.seen(note) ? '' : note;
+}
+// The brain's state and the skills that match the latest request, sent with that request (not in the system prompt).
+function requestNote(opts, ctx) {
+  return [brainNote(opts, ctx), skillNote(opts)].filter(Boolean).join('\n\n');
+}
+function skillNote(opts) {
   const query = String((opts && opts.skillQuery) || '').trim();
   if (!query) return '';
   let res;
-  try { res = library.smartSearchSkills(query, { brain: Boolean(opts.brain && !opts.solo), limit: 6 }); } catch (e) { return ''; }
-  const hits = ((res && res.hits) || []).map((h) => h.skill || h).filter((k) => k && k.id && !ALWAYS_LISTED.has(k.id)).slice(0, 5);
+  try { res = library.smartSearchSkills(query, { brain: Boolean(opts.brain && !opts.solo), limit: 6, slim: true }); } catch (e) { return ''; }
+  // Unasked, so only confident matches: an exact id, or at least two words of the request in the skill's title,
+  // tags, use or trigger phrases (one shared word of a long request, like "tokens" or "python", misleads more than
+  // it helps), and close to the best of them.
+  const need = Math.min(2, Number(res && res.queryTerms) || 2);
+  const sure = ((res && res.hits) || []).filter((h) => h && h.skill && h.skill.id && !ALWAYS_LISTED.has(h.skill.id) && (h.exact || (Number(h.terms) || 0) >= need));
+  const top = sure.length ? sure[0].score : 0;
+  const hits = sure.filter((h) => h.exact || h.score >= top / 2).slice(0, 3).map((h) => h.skill);
   if (!hits.length) return '';
   return '[Zenith: skills that match this request; load the ones you need with get_skill { id }]\n' + hits.map((k) => '- ' + k.id + ': ' + (k.use || k.title || '')).join('\n');
 }

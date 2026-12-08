@@ -157,8 +157,8 @@ app.whenReady().then(async () => {
   check('job_input writes stdin to running background job and collects stdout',
     typeof inOut === 'string' && /GOT:codex-ping/.test(inOut + String(later || '')), [bgJob, inOut, later]);
 
-  const validate = require('../app/studios/design/validate.cjs');
-  const badCss = validate.validateHtmlArtifact('<html><head><style>.a { color: red;</style></head><body><h1 data-od-id="h">Hi</h1></body></html>');
+  // The validator moved to the backend (zenith-studios validate.rs); the old validate.cjs is gone.
+  const badCss = require('../app/rust-bridge.cjs').callSync('studios.validate.html', { html: '<html><head><style>.a { color: red;</style></head><body><h1 data-od-id="h">Hi</h1></body></html>' });
   check('Design Studio validator catches unbalanced CSS braces inside <style>',
     !badCss.ok && badCss.errors.some((e) => /Unbalanced CSS braces/.test(e)), badCss);
 
@@ -166,4 +166,4 @@ app.whenReady().then(async () => {
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   process.exitCode = fail ? 1 : 0;
   app.quit();
-});
+}).catch((e) => { console.log('  FAIL  the test itself threw: ' + ((e && e.stack) || e)); process.exitCode = 1; app.quit(); });

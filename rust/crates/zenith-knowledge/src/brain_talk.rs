@@ -182,23 +182,6 @@ pub fn status_of(entries: &[TalkEntry]) -> &'static str {
     }
 }
 
-pub fn set_field(head: &mut Vec<String>, name: &str, value: &str) {
-    let prefix = format!("{}:", name.to_ascii_lowercase());
-    let line = format!("{name}: {value}");
-    if let Some(pos) = head
-        .iter()
-        .position(|l| l.len() >= prefix.len() && l[..prefix.len()].eq_ignore_ascii_case(&prefix))
-    {
-        head[pos] = line;
-    } else {
-        let at = head
-            .iter()
-            .position(|l| l.starts_with("- "))
-            .unwrap_or(head.len());
-        head.insert(at, line);
-    }
-}
-
 #[must_use]
 pub fn text_of(doc: &ParsedThread) -> String {
     let mut head = Vec::new();

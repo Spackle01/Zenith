@@ -455,7 +455,9 @@ function createRunner({
     const stalledList = activeStalledSymbols(t);
     pushLog('info', null, `Cycle #${cycleSeq} started (${runMode.toUpperCase()} · ep#${contextEpoch}) · Scanning ${instruments.length} assets${stalledList.length ? ` (rotating past: ${stalledList.join(', ')})` : ''}`);
 
-    // Stage 1: Parallel Market Scan + Calendar + Headlines (~0.5s)
+    // Stage 1: Parallel Market Scan + Calendar + Headlines (~0.5s); the broker's open positions (for the triage)
+    // load beside them
+    const brokerBusyP = getBrokerBusySymbols(true);
     const [scanRes, calRes, newsRes] = await Promise.all([
       harness.call('chart', 'market_scan', { instruments }, null, { caller: 'desk-scan' }).catch((e) => ({ ok: false, error: e.message })),
       ctx.calendar().events(b.day).catch(() => ({ ok: false, events: [], blackouts: [] })),
@@ -477,7 +479,7 @@ function createRunner({
 
     // Stage 1b: JEV System-1 Triage (~0.3s) — picks top 4 tradeable assets, rotating past stalled, peer-held & live Alpaca-held symbols!
     const peerSyms = getPeerSymbols();
-    const brokerBusy = await getBrokerBusySymbols(true);
+    const brokerBusy = await brokerBusyP;
     if (gone()) return;
     const busySyms = [...new Set([...peerSyms, ...brokerBusy])];
     const excludeSyms = [...new Set([...stalledList, ...busySyms])];
@@ -1713,6 +1715,9 @@ function createRunner({
     try {
       if (a.id === 'chart' && trig && trig.data.instrument) {
         const s = trig.data.instrument;
+        // the bars for the graph vision load while the brief is made, not after it
+        const wantsVision = Boolean(ctx.market && ctx.market().graphVision && ctx.market().bars1 && ctx.market().bars5);
+        const barsP = wantsVision ? Promise.all([ctx.market().bars1(s, 60, 8000).catch(() => ({ ok: false })), ctx.market().bars5(s).catch(() => ({ ok: false }))]) : null;
         const brief = await call('chart_brief', { instrument: s, variant: 'prep' });
         // Keep brief compact for fast inference
         if (brief && brief.ok) {
@@ -1745,8 +1750,8 @@ function createRunner({
           }
         }
         // Give Chart Analyst Whole-Graph Vision (24h/4h/45m sparklines + placement ladder) so it sees the entire graph!
-        if (ctx.market && ctx.market().graphVision && ctx.market().bars1 && ctx.market().bars5) {
-          const [r1, r5] = await Promise.all([ctx.market().bars1(s, 60, 8000).catch(() => ({ ok: false })), ctx.market().bars5(s).catch(() => ({ ok: false }))]);
+        if (barsP) {
+          const [r1, r5] = await barsP;
           if (r1.ok && r5.ok && r1.bars.length && r5.bars.length) {
             const instObj = instrument(s);
             const gv = ctx.market().graphVision(r1.bars, r5.bars, r1.bars[r1.bars.length - 1].c, { tick: instObj ? instObj.tick : 0.01 });
@@ -1790,8 +1795,8 @@ function createRunner({
         const span = trig ? Math.min(31, Math.max(1, Math.round((Date.parse(trig.data.to) - Date.parse(trig.data.from)) / 86400000) + 1)) : 1;
         out += block(`Journal (${span}d)`, await call('journal_query', { days: span }));
       } else if (a.id === 'journal' && o.job === 'journal') {
-        out += block('Today\'s Setups', await call('setup_candidates', {}));
-        out += block('Account Status', await call('account_status', {}));
+        const [setupsNow, account] = await Promise.all([call('setup_candidates', {}), call('account_status', {})]);
+        out += block('Today\'s Setups', setupsNow) + block('Account Status', account);
       }
     } catch (e) {
       out += `\n\n(Data prep warning: ${String((e && e.message) || e).slice(0, 120)})`;
@@ -1841,7 +1846,9 @@ function createRunner({
       let first = d().brief(o.id) + (await extras(a, o, caller)) + `\n\nBe fast and focused: you have up to ${rounds} steps. Ship with desk_ship on step 1 if you have everything you need.`;
       lastPromptChars = first.length;
       if (first.length > 26000) {
-        first = first.slice(0, 25500) + '\n\n[Context compacted to stay crisp — call desk_ship now.]';
+        // cut at a block boundary, never inside a JSON block the agent would then misread
+        const cut = first.lastIndexOf('\n\n', 25500);
+        first = first.slice(0, cut > 8000 ? cut : 25500) + '\n\n[Some data was left out to keep the order short. Decide from what is here and call desk_ship now.]';
       }
       registerCaller(caller, { list: () => harness.toolsOf(a.id), call: callTool, signal: abort.signal });
       status.turns++;

@@ -354,24 +354,12 @@ pub fn is_looking(name: &str, _args: &Value) -> bool {
     )
 }
 
-/// Whether a Skillcreator Studio tool call may run in parallel.
-#[must_use]
-pub fn parallel(name: &str, args: &Value) -> bool {
-    is_looking(name, args)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::registry;
 
     #[test]
-    fn skillcreator_studio_is_registered_and_scaffolds_cleanly() {
-        let info = registry::get("skillcreator");
-        assert_eq!(info.id, "skillcreator");
-        assert_eq!(info.name, "Skillcreator");
-        assert!(!info.placeholder);
-
+    fn skillcreator_studio_scaffolds_cleanly() {
         let draft = scaffold_draft("API Rate Limits", "", "API rate limiting");
         assert_eq!(draft["id"], "api-rate-limits");
         assert_eq!(draft["title"], "Api Rate Limits");

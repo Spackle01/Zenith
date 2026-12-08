@@ -220,8 +220,8 @@ fn engine_specs_errors_and_chat_helpers() {
 
 #[test]
 fn upgrade_schema_compaction_image_bounding_overflow_and_output_limit() {
-    use zenith_codex::engine::{compact_tool_schema, output_token_limit};
-    use zenith_codex::history::{bound_images, normalize_history, shrink_for_overflow};
+    use zenith_codex::engine::compact_tool_schema;
+    use zenith_codex::history::{bound_images, normalize_history};
 
     // 1. Codex 4-pass JSON Schema compaction
     let mut props = serde_json::Map::new();
@@ -268,25 +268,6 @@ fn upgrade_schema_compaction_image_bounding_overflow_and_output_limit() {
     assert_eq!(n1, n2);
     let id = n1[1]["tool_calls"][0]["id"].as_str().expect("id");
     assert!(id.starts_with("tc_"));
-
-    // 3. Graduated overflow shrinking & dynamic output_token_limit
-    let long_out = "x".repeat(4_000);
-    let conv = vec![
-        serde_json::json!({"role": "system", "content": "sys"}),
-        serde_json::json!({"role": "user", "content": "go"}),
-        serde_json::json!({"role": "tool", "tool_call_id": "1", "content": long_out}),
-        serde_json::json!({"role": "user", "content": "a"}),
-        serde_json::json!({"role": "assistant", "content": "b"}),
-        serde_json::json!({"role": "user", "content": "c"}),
-        serde_json::json!({"role": "assistant", "content": "d"}),
-    ];
-    let s1 = shrink_for_overflow(conv.clone(), 1);
-    assert!(s1[2]["content"].as_str().expect("s1").contains("clipped"));
-    let s2 = shrink_for_overflow(conv, 2);
-    assert!(s2[2]["content"].as_str().expect("s2").contains("omitted"));
-
-    assert_eq!(output_token_limit(100_000, 32_000, 90_000, 0), 9_000);
-    assert_eq!(output_token_limit(100_000, 32_000, 99_500, 0), 1_024);
 
     // 4. bound_images leaves small payloads untouched
     let small_img = vec![serde_json::json!({

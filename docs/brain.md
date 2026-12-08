@@ -372,7 +372,12 @@ them through the same tool list; each role also gets a short paragraph on how it
   surprise that cost time, a source that settled a question, how a part is built.
 - **Name and link like Obsidian**, and fix the dead links the tool reports.
 - **Build in groups**: every note in a folder, one folder per kind, each folder a coloured group.
-- A digest lists the project's brains, which is selected, their folders and latest notes.
+- A digest lists the project's brains, which is selected, their folders and latest notes. With the task lists'
+  digest it is what the brain holds right now, so it changes with every note and tick. Managers and workers get it in
+  their system prompt (each lives one turn). The conversation's lead gets it with the request instead
+  (`live` in `brain-prompt.cjs`, `requestNote` in `app/studios/base/index.cjs`), and only when it changed since the
+  history last carried it: its system prompt comes before the whole history, and a change there made every turn
+  read that history again without the provider's prompt cache.
 
 Managers and the one-agent mode also get four skills in full (`app/harness/skills/`, shown in the manager library only
 while Brain mode is on); a worker gets the rules:

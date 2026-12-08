@@ -3,6 +3,15 @@
 
 use serde_json::{Value, json};
 
+/// A regex compiled once per process: the patterns below run on every send, and compiling ~16 case-insensitive
+/// Unicode patterns each time cost tens of milliseconds before the first model request.
+macro_rules! re {
+    ($p:expr) => {{
+        static R: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new($p).expect("static regex"));
+        &*R
+    }};
+}
+
 const MAX_PER_MESSAGE: usize = 8;
 
 /// Select the last prior user message when the new turn follows an assistant answer.
@@ -105,17 +114,6 @@ pub fn map_effort(want: &str) -> &'static str {
     }
 }
 
-/// Format goal continuation / stop-hook reminder prompts cleanly.
-pub fn build_turn_note(kind: &str, objective: &str, round: u32, max: u32, reason: &str) -> String {
-    match kind {
-        "goal_round" => format!(
-            "Goal check ({round}/{max}): your objective is still active: {objective}. Continue working toward it, or call goal_update once verified complete or blocked."
-        ),
-        "hook_stop" => reason.to_string(),
-        _ => String::new(),
-    }
-}
-
 fn is_valid_session_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
@@ -124,13 +122,9 @@ fn is_valid_session_id(s: &str) -> bool {
 }
 
 fn extract_design_hint(latest: &str, design_format: &str) -> Option<String> {
-    let re_cmd = regex::Regex::new(r#"(?i)/design-system\s+(?:create\s+)?["']?([^"'\n\u{2014}]+)["']?"#)
-        .expect("cmd regex");
-    let re_named = regex::Regex::new(r#"(?i)named\s+["']([^"'\n]+)["']"#).expect("named regex");
-    let re_wants = regex::Regex::new(
-        r"(?i)^/(?:design-system|brand|design-creator|component)\b|Create a complete, custom Design System",
-    )
-    .expect("wants regex");
+    let re_cmd = re!(r#"(?i)/design-system\s+(?:create\s+)?["']?([^"'\n\u{2014}]+)["']?"#);
+    let re_named = re!(r#"(?i)named\s+["']([^"'\n]+)["']"#);
+    let re_wants = re!(r"(?i)^/(?:design-system|brand|design-creator|component)\b|Create a complete, custom Design System");
 
     let wants_build = !design_format.is_empty() || re_wants.is_match(latest);
     if !wants_build {
@@ -187,55 +181,49 @@ struct Scope {
     web: bool,
     fonts: bool,
     video: bool,
+    /// Design Studio specialists: `export_artifact`, `decompose_to_ui_kit`, `design_save`.
+    export: bool,
+    kit: bool,
+    save_design: bool,
     query: String,
 }
 
 fn build_skill_query(design_format: &str, msgs: &[Value]) -> Scope {
-    let re_plugins = regex::Regex::new(r"(?i)\b(?:plugins?|mcp)\b|/plugin").expect("plugins re");
+    let re_plugins = re!(r"(?i)\b(?:plugins?|mcp)\b|/plugin");
     let re_managers =
-        regex::Regex::new(r"(?i)\b(?:managers?|presets?|node\s+graph)\b|/managers?").expect("managers re");
+        re!(r"(?i)\b(?:managers?|presets?|node\s+graph)\b|/managers?");
     let re_design =
-        regex::Regex::new(r"(?i)/design\b|/brand\b|/component\b|\bdesign\s+(?:system|guide|tokens?|style)\b|\bstyle\s+guide\b")
-            .expect("design re");
+        re!(r"(?i)/design\b|/brand\b|/component\b|\bdesign\s+(?:system|guide|tokens?|style)\b|\bstyle\s+guide\b");
     // The browser_* set is for using real pages (open, click, fill, read). Building a website, form or login page
     // is not that: page_check/page_audit verify a build, and browser_open stays offered, bringing the rest with it.
-    let re_browser = regex::Regex::new(
-        r"(?i)https?://|\b(?:www\.|localhost|127\.0\.0\.1|browser|click|navigate|scrape|screenshot)\b|\b(?:log|sign)\s*in\s*to\b|\bfill\s+(?:in|out)\b",
-    )
-    .expect("browser re");
+    let re_browser = re!(r"(?i)https?://|\b(?:www\.|localhost|127\.0\.0\.1|browser|click|navigate|scrape|screenshot)\b|\b(?:log|sign)\s*in\s*to\b|\bfill\s+(?:in|out)\b");
     let mut wants_plugins = false;
     let mut wants_managers = false;
     let mut wants_design = !design_format.is_empty();
     let mut wants_browser = false;
     // skill_save is offered only when the conversation is about skills (/skill-creator, "save this as a skill").
-    let re_skills = regex::Regex::new(r"(?i)\bskills?\b|skill-creator|skill\.md").expect("skills re");
+    let re_skills = re!(r"(?i)\bskills?\b|skill-creator|skill\.md");
     let mut wants_skills = false;
     // team_portions (the same work on many existing items) only when the conversation sounds like such a job;
     // generous on purpose: a false hit costs one tool definition, a miss costs the job its right tool.
-    let re_portions = regex::Regex::new(
-        r"(?i)\b(?:each|every|batch|bulk|dataset|portions?|caption\w*|tag(?:s|ging)?|label\w*|classif\w*|categori[sz]\w*|translat\w*|transcri\w*|annotat\w*|renam\w*|resiz\w*|convert\w*|jede[nrms]?|alle|übersetz\w*|beschrift\w*)\b|\b\d{2,}\s+(?:\w+\s+)?\w+s\b",
-    )
-    .expect("portions re");
+    let re_portions = re!(r"(?i)\b(?:each|every|batch|bulk|dataset|portions?|caption\w*|tag(?:s|ging)?|label\w*|classif\w*|categori[sz]\w*|translat\w*|transcri\w*|annotat\w*|renam\w*|resiz\w*|convert\w*|jede[nrms]?|alle|übersetz\w*|beschrift\w*)\b|\b\d{2,}\s+(?:\w+\s+)?\w+s\b");
     let mut wants_portions = false;
     // page_check/page_audit (556 tokens) for work on pages; the harness also turns them on once an agent writes
     // a page or stylesheet, so a build that never said "page" still gets them before it needs to check one.
-    let re_web = regex::Regex::new(
-        r"(?i)\.(?:html?|css|jsx|tsx|vue|svelte)\b|\b(?:html|css|web\w*|sites?|pages?|landing|front-?end|ui|ux|layouts?|components?|buttons?|forms?|dashboards?|slides?|decks?|presentations?|games?|canvas|svg|three(?:\.js)?|webgl|3d|charts?|animat\w*|react|vue|svelte|vite|next\.?js|tailwind|browser|localhost|https?|responsive|mobile|apps?|screens?|seiten?|webseiten?|spiele?|folien|präsentation\w*|oberfläche\w*)\b",
-    )
-    .expect("web re");
+    let re_web = re!(r"(?i)\.(?:html?|css|jsx|tsx|vue|svelte)\b|\b(?:html|css|web\w*|sites?|pages?|landing|front-?end|ui|ux|layouts?|components?|buttons?|forms?|dashboards?|slides?|decks?|presentations?|games?|canvas|svg|three(?:\.js)?|webgl|3d|charts?|animat\w*|react|vue|svelte|vite|next\.?js|tailwind|browser|localhost|https?|responsive|mobile|apps?|screens?|seiten?|webseiten?|spiele?|folien|präsentation\w*|oberfläche\w*)\b");
     let mut wants_web = !design_format.is_empty();
-    // design_font (1,095 tokens) and design_remotion (767) are Design Studio specialists; reading a skill that
+    // fonts and video are kept for skill search and tool groups that follow them; reading a skill that
     // names one also turns it on (harness unlock), so a poster that ends up needing a font still gets it.
-    let re_fonts = regex::Regex::new(
-        r"(?i)/font\b|\b(?:fonts?|typefaces?|typo\w*|glyphs?|letter(?:ing|forms?)|alphabets?|ttf|otf|woff2?|schrift\w*)\b",
-    )
-    .expect("fonts re");
+    let re_fonts = re!(r"(?i)/font\b|\b(?:fonts?|typefaces?|typo\w*|glyphs?|letter(?:ing|forms?)|alphabets?|ttf|otf|woff2?|schrift\w*)\b");
     let mut wants_fonts = false;
-    let re_video = regex::Regex::new(
-        r"(?i)\b(?:videos?|remotion|mp4|webm|prores|films?|reels?|clips?|trailers?|motion|animat\w*|render\w*|frames?|intro|outro|kinetic)\b",
-    )
-    .expect("video re");
+    let re_video = re!(r"(?i)\b(?:videos?|remotion|mp4|webm|prores|films?|reels?|clips?|trailers?|motion|animat\w*|render\w*|frames?|intro|outro|kinetic)\b");
     let mut wants_video = design_format == "animation";
+    let re_export = re!(r"(?i)\b(?:export\w*|pdf|png|zip|download\w*|herunterlad\w*|exportier\w*)\b");
+    let mut wants_export = false;
+    let re_kit = re!(r"(?i)\bui[\s-]?kits?\b|\bdecompos\w*|\bhand-?offs?\b|\bcomponent\s+(?:library|kit)\b");
+    let mut wants_kit = false;
+    let re_save_design = re!(r"(?i)/design-creator\b|\bcustom\s+designs?\b|\bsave\b[^.\n]{0,40}\b(?:design|style)\b");
+    let mut wants_save_design = false;
     for m in msgs {
         if let Some(s) = m.get("content").and_then(Value::as_str) {
             if !wants_plugins && re_plugins.is_match(s) {
@@ -265,6 +253,15 @@ fn build_skill_query(design_format: &str, msgs: &[Value]) -> Scope {
             if !wants_video && re_video.is_match(s) {
                 wants_video = true;
             }
+            if !wants_export && re_export.is_match(s) {
+                wants_export = true;
+            }
+            if !wants_kit && re_kit.is_match(s) {
+                wants_kit = true;
+            }
+            if !wants_save_design && re_save_design.is_match(s) {
+                wants_save_design = true;
+            }
         }
     }
     let mut q_parts = Vec::new();
@@ -288,6 +285,9 @@ fn build_skill_query(design_format: &str, msgs: &[Value]) -> Scope {
         web: wants_web,
         fonts: wants_fonts,
         video: wants_video,
+        export: wants_export,
+        kit: wants_kit,
+        save_design: wants_save_design,
         query: q_parts.join(" ").chars().take(800).collect(),
     }
 }
@@ -363,6 +363,9 @@ pub fn prep_send(params: &Value) -> Value {
             "web": scope.web || studio_id == "design",
             "fonts": scope.fonts,
             "video": scope.video,
+            "export": scope.export,
+            "kit": scope.kit,
+            "saveDesign": scope.save_design,
             "skillQuery": scope.query,
         }
     })

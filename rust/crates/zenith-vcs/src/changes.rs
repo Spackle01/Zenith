@@ -427,8 +427,6 @@ impl BeforeFile {
     }
 }
 
-const MAX_TURN_HISTORY: usize = 8;
-
 type WrittenFiles = BTreeMap<String, (PathBuf, BeforeFile)>;
 
 #[derive(Debug)]
@@ -436,7 +434,6 @@ pub struct TurnTracker {
     root: Option<PathBuf>,
     before_scan: Option<BTreeMap<String, FileStamp>>,
     written: WrittenFiles,
-    history: Vec<WrittenFiles>,
 }
 
 impl TurnTracker {
@@ -445,7 +442,6 @@ impl TurnTracker {
             root,
             before_scan: None,
             written: BTreeMap::new(),
-            history: Vec::new(),
         }
     }
 
@@ -466,68 +462,11 @@ impl TurnTracker {
 
     pub fn finish(&mut self) -> ChangesSummary {
         let written = std::mem::take(&mut self.written);
-        if !written.is_empty() {
-            self.history.push(written.clone());
-            if self.history.len() > MAX_TURN_HISTORY {
-                self.history.remove(0);
-            }
-        }
         compute_turn_changes(
             self.root.as_deref(),
             self.before_scan.take().as_ref(),
             written,
         )
-    }
-
-    /// Restore files modified in the most recent completed turn (or active turn if not finished),
-    /// optionally restricted to `filter_paths` (inspired by `OpenCode` `snapshot.ts`, MIT).
-    pub fn revert_last_turn(&mut self, filter_paths: Option<&[String]>) -> Result<Vec<String>, String> {
-        let snapshot = if self.written.is_empty() {
-            self.history
-                .pop()
-                .ok_or_else(|| "No recorded turn changes available to revert.".to_string())?
-        } else {
-            std::mem::take(&mut self.written)
-        };
-        let mut reverted = Vec::new();
-        for (abs, before) in snapshot.into_values() {
-            let rel = self
-                .root
-                .as_deref()
-                .and_then(|r| abs.strip_prefix(r).ok())
-                .map_or_else(
-                    || abs.to_string_lossy().replace('\\', "/"),
-                    |p| p.to_string_lossy().replace('\\', "/"),
-                );
-            if let Some(filters) = filter_paths
-                && !filters.is_empty()
-                && !filters.iter().any(|f| {
-                    let norm = f.replace('\\', "/");
-                    norm == rel || norm == abs.to_string_lossy().replace('\\', "/")
-                })
-            {
-                continue;
-            }
-            match before {
-                BeforeFile::Text(text) => {
-                    if let Some(parent) = abs.parent() {
-                        let _ = fs::create_dir_all(parent);
-                    }
-                    fs::write(&abs, text.as_bytes())
-                        .map_err(|e| format!("Failed to restore {rel}: {e}"))?;
-                    reverted.push(rel);
-                }
-                BeforeFile::Missing => {
-                    match fs::remove_file(&abs) {
-                        Ok(()) => reverted.push(rel),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => reverted.push(rel),
-                        Err(e) => return Err(format!("Failed to remove newly created {rel}: {e}")),
-                    }
-                }
-                BeforeFile::Opaque => {}
-            }
-        }
-        Ok(reverted)
     }
 }
 

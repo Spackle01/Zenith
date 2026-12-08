@@ -12,5 +12,5 @@ sources: pbakaus/impeccable (Apache-2.0); vercel-labs/web-interface-guidelines
 - White space is material: generous margins, not decoration.
 - Containers only where they group or separate: no card around a single thing, no cards inside cards. Radii from one small scale (4 / 8 / 16); an inner radius equals the outer radius minus the padding.
 - Shadows in two layers (tight dark, wide soft), tinted with the background hue; or none.
-- Responsive from the narrow layout up, columns added where the content asks (about 640 / 768 / 1024 px); `clamp()` for fluid type and space; touch targets at least 44 px.
+- Responsive from the narrow layout up, columns added where the content asks (about 640 / 768 / 1024 px); `clamp()` for fluid type and space; click targets at least 24 px, touch targets 44 px.
 - Nothing overflows or overlaps by accident: room to grow, `overflow-wrap: anywhere` for long words, set dimensions on pictures.

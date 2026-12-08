@@ -776,6 +776,5 @@ module.exports = {
   handoffs,
   handoff,
   chart,
-  _slots: () => ({ desk1: slot1, desk2: slot2 }),
   setSender: (fn) => { send = typeof fn === 'function' ? fn : () => {}; },
 };

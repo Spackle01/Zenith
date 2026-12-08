@@ -128,19 +128,29 @@ app.whenReady().then(async () => {
   const kick = json(toolTexts('lead')[0]);
   check('the turn ends without an error', !errorOf(evA), errorOf(evA));
   check('one call starts the team: three at work at once, two queued behind what they need', kick && kick.managers.length === 5 && kick.managers.slice(0, 3).every((m) => m.status === 'working') && /starts when/.test(kick.managers[3].status) && /starts when/.test(kick.managers[4].status), JSON.stringify(kick));
-  check('the lead builds nothing itself: kick-off, then only waiting', leadReqs.length >= 3 && leadReqs.every((e) => (e.reply.calls || []).every((x) => x.name === 'team_start' || x.name === 'subagent_wait')), JSON.stringify(leadReqs.map((e) => (e.reply.calls || []).map((x) => x.name))));
+  check('the tools that address agents come with the team: not before the first agent, from the round after team_start',
+    !['subagent_wait', 'subagent_status', 'subagent_stop', 'blueprint_write'].some((n) => leadReqs[0].tools.includes(n)) && leadReqs[0].tools.includes('team_start') && leadReqs[0].tools.includes('board_post')
+      && ['subagent_wait', 'subagent_status', 'subagent_stop', 'blueprint_write'].every((n) => leadReqs[1].tools.includes(n)), JSON.stringify([leadReqs[0].tools, leadReqs[1] && leadReqs[1].tools]));
+  check('the lead builds nothing itself: kick-off, then only waiting',leadReqs.length >= 3 && leadReqs.every((e) => (e.reply.calls || []).every((x) => x.name === 'team_start' || x.name === 'subagent_wait')), JSON.stringify(leadReqs.map((e) => (e.reply.calls || []).map((x) => x.name))));
   check('idea, research and design started together', Math.max(firstAt(idea), firstAt(facts), firstAt(look)) - Math.min(firstAt(idea), firstAt(facts), firstAt(look)) < 250, [firstAt(idea), firstAt(facts), firstAt(look)].join(','));
   const deckBrief = first(mock.log, deck);
   check('composition starts by itself when all three are ready, with their results as hand-over', /# Hand-over from those you waited for/.test(deckBrief) && /Concept posted/.test(deckBrief) && /FACT-A/.test(deckBrief) && /TOKEN-A/.test(deckBrief), deckBrief.slice(0, 900));
   check('its brief carries the plan, the board and the request', deckBrief.includes(PLAN) && /CONCEPT: a dive log/.test(deckBrief) && deckBrief.includes(REQUEST), deckBrief.slice(-600));
+  const deckReqs = mock.log.filter((e) => e.who === deck && e.attempt === 1);
+  // tools come first in what a provider caches: a list that grows when the first worker starts would send the manager's brief again uncached
+  check('a manager has the tools for its workers from the start, and its tool list stays the same when its first worker starts',
+    deckReqs.length >= 2 && ['subagent_spawn', 'subagent_wait', 'subagent_status', 'subagent_stop', 'subagent_message', 'subagent_result'].every((n) => deckReqs[0].tools.includes(n))
+      && deckReqs[1].tools.join() === deckReqs[0].tools.join(), JSON.stringify(deckReqs.slice(0, 2).map((e) => e.tools)));
   const deckSys = sysOf(deck);
   check('a manager works by its preset and skills, plus the one the lead added', /the Composition Manager/.test(deckSys) && /You answer for the whole fitting together/.test(deckSys) && /## Skill: Structure and contract/.test(deckSys) && /## Skill: Slide decks/.test(deckSys) && /## Skill: Motion/.test(deckSys), deckSys.slice(0, 500));
   check('and is told which skills it can pass on', /Skills you can pass:/.test(deckSys) && /- visual-qa:/.test(deckSys) && /your standard set: clean-code/.test(deckSys), deckSys.slice(deckSys.indexOf('# Your workers'), deckSys.indexOf('# Your workers') + 500));
   const wa = sysOf(deck + '.w1'), wb = sysOf(deck + '.w2');
-  check('a worker gets the skills its manager passed on', /a worker of/.test(wa) && /## Skill: Slide decks/.test(wa) && /## Skill: Motion/.test(wa) && !/## Skill: Structure and contract/.test(wa), wa.slice(0, 400));
+  check('a worker gets the skills its manager passed on', /You are a worker on a team/.test(wa) && /## Skill: Slide decks/.test(wa) && /## Skill: Motion/.test(wa) && !/## Skill: Structure and contract/.test(wa), wa.slice(0, 400));
   check('without a choice a worker gets the manager\'s standard set', /## Skill: Clean code/.test(wb) && !/## Skill: Slide decks/.test(wb), wb.slice(0, 400));
   check('a worker\'s brief carries the plan and the board too', first(mock.log, deck + '.w1').includes(PLAN) && /CONCEPT: a dive log/.test(first(mock.log, deck + '.w1')));
   check('a board post reaches those at work by itself', /Board #1 m1 “Idea” \[concept\]/.test(heard(mock.log, look)) && /Board #1/.test(heard(mock.log, 'lead')), heard(mock.log, look).slice(-400));
+  const factsSys = sysOf(facts);
+  check('research for a build carries the fact-finding skills; the deep method only names how to load it', /## Skill: Web research/.test(factsSys) && /## Skill: Fact sheet/.test(factsSys) && !/## Skill: Deep invention/.test(factsSys) && !/## Skill: Comparative benchmark/.test(factsSys) && /load them with get_skill/.test(factsSys), factsSys.slice(0, 400));
   const factModels = [...new Set(mock.log.filter((e) => e.who === facts).map((e) => e.model))];
   check('a failing model is replaced by Zenith itself', factModels[0] === 'bad-1' && factModels.length === 2, factModels.join(','));
   const chkBrief = first(mock.log, chk);
@@ -212,6 +222,13 @@ app.whenReady().then(async () => {
   const QUALITY_RE = /Never weigh usage, tokens, price/;
   const seen = { lead: QUALITY_RE.test(sysOf('lead')), manager: QUALITY_RE.test(sysOf(idOf('Plain'))), worker: QUALITY_RE.test(sysOf(idOf('Part one'))) };
   check('lead, managers and workers all carry the rule that usage is never weighed', seen.lead && seen.manager && seen.worker, JSON.stringify(seen));
+  const toolsOfAgent = (name) => ((mock.log.find((e) => e.who === idOf(name)) || {}).tools || []);
+  check('the saved designs go to lanes that make pages, not to research: the Design Manager has design_use, the Research Manager none of design_list/get/use',
+    toolsOfAgent('Look').includes('design_use') && !['design_list', 'design_get', 'design_use'].some((n) => toolsOfAgent('Hard').includes(n)) && toolsOfAgent('Plain').includes('design_list'),
+    JSON.stringify({ look: toolsOfAgent('Look'), hard: toolsOfAgent('Hard') }));
+  check('a skill for one subject stays out of a manager whose brief and request do not name it: no game loop for rules, no chart method for styling',
+    /## Skill: Clean code/.test(sysOf(idOf('Plain'))) && !/## Skill: Browser games/.test(sysOf(idOf('Plain'))) && /## Skill: Colou?r/i.test(sysOf(idOf('Look'))) && !/## Skill: [^\n]*(SVG|Charts)/i.test(sysOf(idOf('Look'))),
+    [idOf('Plain'), idOf('Look')].map((id) => (sysOf(id).match(/## Skill: [^\n]+/g) || []).join(' / ')).join(' | '));
   check('no agent is shown tokens, billing or cost: not the model list, the progress note nor the status of an agent',
     /mockA\/good-h \(mockA good-h\): mock/.test(sysOf('lead')) && !/, test\)/.test(sysOf('lead')) && !/tokens so far/.test(toolTexts('lead').join('\n')) && !/"tokens"/.test(toolTexts('lead').join('\n')) && !/cost Zenith reports/.test(sysOf('lead')),
     sysOf('lead').slice(-900));
@@ -333,7 +350,7 @@ app.whenReady().then(async () => {
     const idPart = idOf('Part'), idCoach = idOf('Coach'), idCheck = idOf('Check');
     check('the three start (the checker when the part is done) and finish', !errorOf(evA5) && swarm.list().length === 3 && swarm.list().every((a) => a.status === 'done'), errorOf(evA5) + statuses());
     const coachSaw = toolTexts(idCoach).join('\n');
-    check('the coach sees every other agent with its state, its skills and its task', new RegExp(idPart + ' “Part”, Logic Manager · (working|queued)').test(coachSaw) && /skills: clean-code, web-games, debugging/.test(coachSaw) && new RegExp(idCheck + ' “Check”, Kritik Manager · queued').test(coachSaw) && !new RegExp(idCoach + ' “Coach”').test(coachSaw.split('\n').filter((l) => /^- /.test(l)).join('\n')), coachSaw.slice(0, 700));
+    check('the coach sees every other agent with its state, its skills and its task', new RegExp(idPart + ' “Part”, Logic Manager · (working|queued)').test(coachSaw) && /skills: clean-code, debugging, state-architecture/.test(coachSaw) && new RegExp(idCheck + ' “Check”, Kritik Manager · queued').test(coachSaw) && !new RegExp(idCoach + ' “Coach”').test(coachSaw.split('\n').filter((l) => /^- /.test(l)).join('\n')), coachSaw.slice(0, 700));
     const partMail = mock.log.filter((e) => e.who === idPart).map((e) => JSON.stringify(e.messages)).join('\n');
     check('a running agent gets the skill between two steps, with the reason and the whole skill', /Coach.{0,20} gives you a skill for your task: “Typography” \(typography\): the part is a text-heavy view: set the type first/.test(partMail) && partMail.includes(JSON.stringify(mate.body.slice(0, 40)).slice(1, -1)), partMail.slice(0, 300));
     check('an agent that has not started has the skill in its instructions from its first step, and no mail', new RegExp('## Skill: ' + library.skill('clear-writing').title.replace(/[()]/g, '\\$&') + ' \\(clear-writing\\)').test(sysOf(idCheck)) && !/gives you a skill/.test(JSON.stringify(mock.log.filter((e) => e.who === idCheck).map((e) => e.messages))), sysOf(idCheck).slice(0, 200));
@@ -557,7 +574,7 @@ app.whenReady().then(async () => {
       JSON.stringify(waits).slice(0, 700));
     const w1 = mock.log.find((e) => /^m\d+\.w\d+$/.test(e.who) && /# Your portion: 1 of 3/.test(String(e.messages[0].content))), brief1 = w1 ? w1.messages[0].content : '';       // not "the first request that came in": two workers start together
     check('a portion worker is told its portion, how to work and what the user asked, and is not told about a team, a board or the news',
-      /^# Your task\nFrom m\d+ “Portions”:/.test(brief1) && /# Your portion: 1 of 3 \(3 items\)/.test(brief1) && /- a8\/in\/img-01\.png\n- a8\/in\/img-02\.png\n- a8\/in\/img-03\.png/.test(brief1) &&
+      /\n# Your task\nFrom m\d+ “Portions”:/.test(brief1) && /# Your portion: 1 of 3 \(3 items\)/.test(brief1) && /- a8\/in\/img-01\.png\n- a8\/in\/img-02\.png\n- a8\/in\/img-03\.png/.test(brief1) &&
       /## The goal of the whole job\nEvery picture in a8\/in has a caption file next to it\./.test(brief1) && /# What the user asked, in their words[^\n]*\ncaption the pictures/.test(brief1) && !/# The team right now|# On the board|The work your piece belongs to/.test(brief1) &&
       /one of many workers on a job/.test(w1.sys) && !/news column|news_post|Report in at most 400 words/.test(w1.sys),
       brief1.slice(0, 900));
@@ -605,48 +622,54 @@ app.whenReady().then(async () => {
     swarm.reset();
   }
 
-  /* ---------- A9. the goal comes first: nothing is changed, run or started before the goal is set; a plan that adds what was not asked for is asked about ---------- */
+  /* ---------- A9. the goal comes first: a change made before goal_set takes the request as its goal and asks for a sharper one; a plan that adds what was not asked for is asked about ---------- */
   console.log('\nA9. goal gate and drift guard');
   {
     const P = require('../app/harness/prompts.cjs');
     const names = (defs) => defs.map((d) => d.name);
-    check('goal_set is the lead\'s (and the one agent\'s), not a worker\'s, a manager\'s or plan mode\'s',
-      names(harness.defsFor('main')).includes('goal_set') && names(harness.defsFor('main', { solo: true })).includes('goal_set') && !names(harness.defsFor('main', { plan: true })).includes('goal_set') &&
-      !names(harness.defsFor('worker')).includes('goal_set') && !names(harness.defsFor('manager', { delegate: true })).includes('goal_set'));
-    check('both prompts tell the lead and the one agent to call goal_set before anything is changed, run or started',
-      /call goal_set/.test(P.SOLO) && /Before your first write, command or agent, call goal_set/.test(P.SOLO) && /what you do yourself \(an edit, a command\) starts with goal_set, listed first in the same step/.test(P.TEAM) && /one shell command you run yourself after goal_set/.test(P.TEAM));
+    check('goal_set is the team lead\'s alone (it drives the drift guard), not the one agent\'s (a no-op there), a worker\'s, a manager\'s or plan mode\'s',
+      names(harness.defsFor('main')).includes('goal_set') && !names(harness.defsFor('main', { solo: true })).includes('goal_set') && !names(harness.defsFor('main', { plan: true })).includes('goal_set') &&
+      !names(harness.defsFor('worker')).includes('goal_set') && !names(harness.defsFor('manager', { delegate: true })).includes('goal_set') &&
+      !names(harness.createSessionContext({ studio: 'base', root: ws }).defsFor('main', { solo: true, scoped: true })).includes('goal_set'));
+    const soloCtx = harness.createSessionContext({ studio: 'base', root: ws });
+    check('the one agent (no team) runs reads side by side as the swarm does, and writes, edits and commands one by one',
+      ['read', 'grep', 'glob', 'list', 'web_search'].every((n) => soloCtx.parallel(n, { path: 'a.txt', pattern: 'x', query: 'x' }) === true) &&
+      soloCtx.parallel('web_fetch', { url: 'https://example.com' }) === true && soloCtx.parallel('web_fetch', { url: 'https://example.com', save_as: 'x.html' }) === false &&
+      ['write', 'edit', 'shell', 'apply_patch'].every((n) => soloCtx.parallel(n, { path: 'a.txt', command: 'ls' }) === false));
+    check('the lead\'s prompt asks for goal_set with its own first change; the one agent\'s prompt no longer asks for a no-op call',
+      !/goal_set/.test(P.SOLO) && /what you do yourself \(an edit, a command\) starts with goal_set, listed first in the same step/.test(P.TEAM) && /one shell command you run yourself after goal_set/.test(P.TEAM));
     const lead = { group: 'api', provider: 'mockA', id: 'lead-1', name: 'Lead' };
     const begin = (request, opts) => { swarm.reset(); mock.reset(); mock.brain = () => ({ text: 'ok' }); swarm.begin(lead, null, opts || {}, null, request); };
     process.env.ZENITH_GOAL_GATE = '1';
     try {
       begin('add a title to a9/a.txt');
-      const refused = await swarm.call('main', 'write', { path: 'a9/a.txt', content: 'x' });
-      const shellRefused = await swarm.call('main', 'shell', { command: 'echo hi' });
+      const firstWrite = await swarm.call('main', 'write', { path: 'a9/a.txt', content: 'x' });
+      const shellToo = await swarm.call('main', 'shell', { command: 'echo hi' });
+      const provisional = swarm.exportTeam().goal;
       const set = await swarm.call('main', 'goal_set', { goal: 'a9/a.txt has a title line.', success_when: ['the first line of a9/a.txt is the title'] });
       const written = await swarm.call('main', 'write', { path: 'a9/a.txt', content: 'Title\n' });
-      check('before a goal is set the lead\'s write and shell are sent back to set it; after goal_set they go through, and the goal is kept with its checks',
-        /set the goal first/.test(refused.error || '') && /set the goal first/.test(shellRefused.error || '') && /^Goal set: a9\/a\.txt has a title line\./.test(String(set)) && /1\. the first line of a9\/a\.txt is the title/.test(String(set)) && !(written && written.error) && file('a9/a.txt') === 'Title\n' && swarm.exportTeam().goal === 'a9/a.txt has a title line.' && swarm.exportTeam().success.length === 1,
-        JSON.stringify([refused, shellRefused, set, written, swarm.exportTeam().goal]));
-      // a lead that ignores it is told twice, then let through (a model that never calls goal_set must not be stuck for ever)
-      begin('say hi in a9/b.txt');
-      const r1 = await swarm.call('main', 'write', { path: 'a9/b.txt', content: '1' }), r2 = await swarm.call('main', 'write', { path: 'a9/b.txt', content: '2' }), r3 = await swarm.call('main', 'write', { path: 'a9/b.txt', content: '3' });
-      check('asked twice, a lead that still does not set a goal is let through the third time', /set the goal first/.test(r1.error || '') && /set the goal first/.test(r2.error || '') && !(r3 && r3.error) && file('a9/b.txt') === '3', JSON.stringify([r1, r2, r3]));
+      const noteOf = (r) => JSON.stringify(r || '');
+      check('a lead that writes before setting a goal is never sent back (a refused write is a round and its output lost): the request becomes the goal for now, the result asks for goal_set once, and goal_set then sharpens it',
+        !(firstWrite && firstWrite.error) && /call goal_set with the goal/.test(noteOf(firstWrite)) && !/call goal_set with the goal/.test(noteOf(shellToo)) && !(shellToo && shellToo.error) && provisional === 'add a title to a9/a.txt' &&
+        /^Goal set: a9\/a\.txt has a title line\./.test(String(set)) && /1\. the first line of a9\/a\.txt is the title/.test(String(set)) && !(written && written.error) && file('a9/a.txt') === 'Title\n' && swarm.exportTeam().goal === 'a9/a.txt has a title line.' && swarm.exportTeam().success.length === 1,
+        JSON.stringify([firstWrite, shellToo, provisional, set, written, swarm.exportTeam().goal]));
       // a new request is a new job: the goal of the last turn does not carry over
       begin('now change a9/b.txt');
       await swarm.call('main', 'goal_set', { goal: 'a9/b.txt is changed.' });
       swarm.begin(lead, null, {}, null, 'and another thing');
       const again = await swarm.call('main', 'write', { path: 'a9/b.txt', content: '4' });
-      check('a new turn needs its own goal', /set the goal first/.test(again.error || ''), JSON.stringify(again));
+      check('a new turn needs its own goal: the old one is gone and the new request stands in', !(again && again.error) && /call goal_set with the goal/.test(noteOf(again)) && swarm.exportTeam().goal === 'and another thing', JSON.stringify([again, swarm.exportTeam().goal]));
       // team_start and team_portions carry their own goal; a /goal run has its objective; reading and plan mode are never held back
       begin('make the part', {});
       const tsGoal = await swarm.call('main', 'team_start', { goal: 'A part a9/part.js defines COLOR.', plan: 'One part.', managers: [{ preset: 'logic', name: 'Part', task: 'Write a9/part.js.', done_when: ['a9/part.js exists'], files: ['a9/part.js'] }] });
       const spawnAfter = await swarm.call('main', 'subagent_spawn', { preset: 'tidy', name: 'Side', task: 'Tidy a9/.', files: ['a9/side/'] });
-      check('team_start with a goal is the goal: a manager started after it is not held back', tsGoal && tsGoal.blueprint && !(spawnAfter && /set the goal first/.test(spawnAfter.error || '')), JSON.stringify([tsGoal, spawnAfter]).slice(0, 400));
+      check('team_start with a goal is the goal: a manager started after it is not held back', tsGoal && tsGoal.blueprint && !/call goal_set with the goal/.test(JSON.stringify(spawnAfter || '')), JSON.stringify([tsGoal, spawnAfter]).slice(0, 400));
       begin('look at a9/b.txt');
       const read = await swarm.call('main', 'read', { path: 'a9/b.txt' });
+      const readNoted = /call goal_set with the goal/.test(JSON.stringify(read || ''));
       begin('anything', { goal: true });
       const goalRun = await swarm.call('main', 'write', { path: 'a9/c.txt', content: 'x' });
-      check('reading is free, and a /goal run (its objective is the goal) is not asked for one', !(read && /set the goal first/.test(read.error || '')) && !(goalRun && goalRun.error), JSON.stringify([read, goalRun]));
+      check('reading is free, and a /goal run (its objective is the goal) is not asked for one', !readNoted && !(goalRun && goalRun.error) && !/call goal_set with the goal/.test(JSON.stringify(goalRun || '')), JSON.stringify([read, goalRun]));
 
       // the drift guard: a manager of the lead's own making that is a contract, a ledger, a rulebook... when nobody asked for one
       begin('tag the whole dataset in a9/ and give each agent a portion');
@@ -677,7 +700,7 @@ app.whenReady().then(async () => {
     } finally { process.env.ZENITH_GOAL_GATE = '0'; swarm.reset(); }
   }
 
-  /* ---------- A10. the plan check: a cheap model holds the plan against the request, once; it never stands in the way of work ---------- */
+  /* ---------- A10. the plan check: a cheap model holds the plan against the request beside the work; it never stands in front of it ---------- */
   console.log('\nA10. plan check');
   {
     const P = require('../app/harness/prompts.cjs');
@@ -689,37 +712,43 @@ app.whenReady().then(async () => {
     const plan = { goal: 'Every picture in a10/ has its caption.', plan: 'Tag.', managers: [{ preset: 'logic', name: 'Taggers', task: 'Tag every picture in a10/.', done_when: ['captions exist'], files: ['a10/out/'] }, { preset: 'research', name: 'Tag Research', task: 'Research the best tagging vocabulary on the web.', done_when: ['notes exist'], files: ['a10/notes/'] }] };
     process.env.ZENITH_PLAN_CHECK = '1';
     try {
+      const statusOf = (name) => (swarm.list().find((x) => x.name === name) || {}).status;
       begin('tag the pictures in a10/');
-      answer = () => ({ text: 'Here you go: {"extra":[{"name":"Tag Research","why":"nobody asked for research on tagging"},{"name":"Nobody","why":"not in the plan"}]}' });
-      const held = await swarm.call('main', 'team_start', plan);
-      const none = swarm.list().length;
-      const again = await swarm.call('main', 'team_start', plan);
-      check('a plan the judge finds an extra manager in is sent back once, naming it with the reason and the user\'s words, nothing started; the same call again goes through without asking again',
-        /held against what the user asked \(tag the pictures in a10\/\)/.test(held.error || '') && /“Tag Research” \(nobody asked for research on tagging\)/.test(held.error || '') && !/Nobody/.test(held.error || '') && none === 0 && again && again.blueprint && swarm.list().length === 2 && judged === 1,
-        JSON.stringify([held, again]).slice(0, 500) + ' judged ' + judged);
+      answer = () => ({ delay: 400, text: 'Here you go: {"extra":[{"name":"Tag Research","why":"nobody asked for research on tagging"},{"name":"Nobody","why":"not in the plan"}]}' });
+      mock.brain = (r) => { if (/hold a plan against a request/.test(r.sys)) { judged++; return answer(r); } return { delay: 3000, text: 'ok' }; };
+      const t0 = Date.now(), started = await swarm.call('main', 'team_start', plan), took = Date.now() - t0;
+      const atOnce = swarm.list().length;
+      await swarm.planChecksSettled();
+      const leadNote = swarm.takeInbox().join('\n');
+      check('the plan check never stands in front of the work: the team starts at once, and a manager the judge finds extra is stopped with the reason, the user\'s words reaching the lead',
+        started && started.blueprint && atOnce === 2 && took < 350 && judged === 1 && statusOf('Tag Research') === 'stopped' && statusOf('Taggers') !== 'stopped' &&
+        /held the plan against what the user asked \(tag the pictures in a10\/\) and stopped “Tag Research” \(nobody asked for research on tagging\)/.test(leadNote) && !/Nobody/.test(leadNote),
+        JSON.stringify({ took, atOnce, judged, statuses: swarm.list().map((x) => [x.name, x.status]), leadNote }).slice(0, 600));
       begin('tag the pictures in a10/');
       answer = () => ({ text: '{"extra":[]}' });
-      const fine = await swarm.call('main', 'team_start', plan);
-      check('a plan the judge finds nothing in goes ahead at the first call', fine && fine.blueprint && judged === 1, JSON.stringify(fine).slice(0, 300));
+      const fine = await swarm.call('main', 'team_start', plan); await swarm.planChecksSettled();
+      check('a plan the judge finds nothing in goes ahead untouched', fine && fine.blueprint && judged === 1 && swarm.list().every((x) => x.status !== 'stopped'), JSON.stringify(fine).slice(0, 300));
       begin('tag the pictures in a10/');
       answer = () => ({ text: 'I think it is fine, no JSON here' });
-      const garbage = await swarm.call('main', 'team_start', plan);
+      const garbage = await swarm.call('main', 'team_start', plan); await swarm.planChecksSettled();
+      const garbageOk = swarm.list().every((x) => x.status !== 'stopped');
       begin('tag the pictures in a10/');
       answer = () => ({ status: 500, message: 'judge down' });
-      const down = await swarm.call('main', 'team_start', plan);
-      check('an answer that is not what was asked for, or no answer at all, never stands in the way: the plan goes ahead', garbage && garbage.blueprint && down && down.blueprint, JSON.stringify([garbage, down]).slice(0, 300));
+      const down = await swarm.call('main', 'team_start', plan); await swarm.planChecksSettled();
+      check('an answer that is not what was asked for, or no answer at all, never stands in the way: the plan goes ahead', garbage && garbage.blueprint && garbageOk && down && down.blueprint && swarm.list().every((x) => x.status !== 'stopped'), JSON.stringify([garbage, down]).slice(0, 300));
       process.env.ZENITH_PLAN_CHECK = '0';
       begin('tag the pictures in a10/');
       answer = () => ({ text: '{"extra":[{"name":"Tag Research","why":"x"}]}' });
-      const off = await swarm.call('main', 'team_start', plan);
+      const off = await swarm.call('main', 'team_start', plan); await swarm.planChecksSettled();
       check('with the check switched off no judge is asked', off && off.blueprint && judged === 0, JSON.stringify(off).slice(0, 200) + ' judged ' + judged);
       process.env.ZENITH_PLAN_CHECK = '1';
       begin('tag the pictures in a10/');
+      mock.brain = (r) => { if (/hold a plan against a request/.test(r.sys)) { judged++; return answer(r); } return { delay: 3000, text: 'ok' }; };
       await swarm.call('main', 'goal_set', { goal: 'The pictures are tagged.' });
       answer = () => ({ text: '{"extra":[{"name":"Notes keeper","why":"a report nobody asked for"}]}' });
       const sp1 = await swarm.call('main', 'subagent_spawn', { name: 'Notes keeper', task: 'Keep notes about the tagging.', done_when: ['notes exist'], files: ['a10/n/'] });
-      const sp2 = await swarm.call('main', 'subagent_spawn', { name: 'Notes keeper', task: 'Keep notes about the tagging.', done_when: ['notes exist'], files: ['a10/n/'] });
-      check('a manager the lead starts later is held against the request the same way, once', /held against what the user asked/.test(sp1.error || '') && sp2 && sp2.id, JSON.stringify([sp1, sp2]).slice(0, 300));
+      await swarm.planChecksSettled();
+      check('a manager the lead starts later is held against the request the same way, beside its start', sp1 && sp1.id && statusOf('Notes keeper') === 'stopped' && /stopped “Notes keeper”/.test(swarm.takeInbox().join('\n')), JSON.stringify([sp1, swarm.list().map((x) => [x.name, x.status])]).slice(0, 300));
     } finally { process.env.ZENITH_PLAN_CHECK = '0'; swarm.reset(); }
   }
 
@@ -812,6 +841,29 @@ app.whenReady().then(async () => {
         errorOf(evNudge) + ' | note at step ' + (noteAt && noteAt.step) + ' | ' + toldLook.slice(-400));
     } finally { delete process.env.ZENITH_PUBLISH_NUDGE_MS; swarm.reset(); }
   }
+
+  /* ---------- A13. agents that end together are read in one wait ---------- */
+  console.log('\nA13. agents that end together wake the lead once');
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    if (r.who === 'lead') {
+      if (r.step === 0) return { calls: [c('team_start', { plan: 'Two short notes.', managers: [
+        { preset: 'writing', name: 'Note A', task: 'Write note A.', files: ['a13/a.md'] },
+        { preset: 'writing', name: 'Note B', task: 'Write note B.', files: ['a13/b.md'] },
+      ] })] };
+      return waitLoop(r, 'Both notes are written.');
+    }
+    if (r.name === 'Note A') return { delay: 100, text: 'NOTE-A is written.' };
+    if (r.name === 'Note B') return { delay: 400, text: 'NOTE-B is written.' };
+    return { text: 'unexpected agent ' + r.who + ' ' + r.name };
+  };
+  const ev13 = await turn([{ role: 'user', content: 'write two short notes' }], 'session-a13');
+  const waits13 = mock.log.filter((e) => e.who === 'lead' && (e.reply.calls || []).some((x) => x.name === 'subagent_wait'));
+  const woke13 = mock.log.filter((e) => e.who === 'lead').pop();
+  check('two managers that end 300 ms apart reach the lead in one wait, not one round each',
+    !errorOf(ev13) && waits13.length === 1 && woke13 && /NOTE-A is written/.test(JSON.stringify(woke13.messages.slice(-1))) && /NOTE-B is written/.test(JSON.stringify(woke13.messages.slice(-1))),
+    errorOf(ev13) + ' | waits ' + waits13.length + ' | ' + (woke13 ? JSON.stringify(woke13.messages.slice(-1)).slice(0, 400) : ''));
+  swarm.reset();
 
   /* ---------- B. structure first: composition publishes, builders start, composition assembles ---------- */
   console.log('\nB. structure first, then builders, then assembly');
@@ -955,6 +1007,21 @@ app.whenReady().then(async () => {
   check('a chat without that memory starts from the plain conversation', !other.messages.some((m) => m.role === 'tool') && other.messages.length === 3, JSON.stringify(other.messages.map((m) => m.role)));
   const lastUserOf = (entry) => { const u = entry.messages.filter((m) => m.role === 'user'); return u.length ? String(u[u.length - 1].content) : ''; };
   check('a continuation of a turn that finished carries no break-off note', !/stopped before it was finished|not in this conversation/.test(lastUserOf(second)), lastUserOf(second).slice(0, 200));
+
+  // a history just under the size that is summed up (416K), but over the old 400K keep limit, is still kept
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    const users = r.messages.filter((m) => m.role === 'user').length;
+    if (users === 1) return r.step === 0 ? { calls: [c('read', { path: 'notes/a.txt' })] } : { text: 'It says one.' };
+    return { text: 'Still one.' };
+  };
+  const big1 = [{ role: 'user', content: 'what is in notes/a.txt? ' + 'context '.repeat(50600) }];
+  await turn(big1, 'session-f-big');
+  await turn([...big1, { role: 'assistant', content: 'It says one.' }, { role: 'user', content: 'and now?' }], 'session-f-big');
+  const bigSecond = mock.log[mock.log.length - 1];
+  check('a history of 405K characters is kept for the next turn: its tool results are there and no break-off note',
+    bigSecond.messages.some((m) => m.role === 'tool' && /one/.test(m.content)) && !/not in this conversation|only part of your earlier work/.test(lastUserOf(bigSecond)),
+    JSON.stringify(bigSecond.messages.map((m) => m.role)) + ' ' + lastUserOf(bigSecond).slice(0, 160));
 
   /* ---------- F2. a turn that breaks off: "continue" still knows the task, the lead is told what happened and what the team did meanwhile ---------- */
   console.log('\nF2. a turn that breaks off');
@@ -1298,9 +1365,29 @@ app.whenReady().then(async () => {
   const pj = json(pc);
   check('page_check loads a page, measures an expression and reports a missing script', pj && pj.loaded === true && pj.value === 1.1 && pj.canvases && pj.canvases[0].drawn === true && pj.errors.some((e) => /gone\.js/.test(e)), typeof pc === 'string' ? pc.slice(0, 500) : JSON.stringify(pc));
   fs.writeFileSync(path.join(ws, 'vals.js'), 'const SHARED = { STEM_TOP: [0, 0.55, 0] };\n');
+  {
+    let lastTick = Date.now(), stall = 0; const probe = setInterval(() => { const n = Date.now(); stall = Math.max(stall, n - lastTick); lastTick = n; }, 5);
+    const loud = await harness.call('main', 'page_check', { html: '<h1>x</h1><script>for (let i = 0; i < 20000; i++) console.log("tick " + i); console.warn("careful"); console.error("real problem");</script>', wait_ms: 200 });
+    clearInterval(probe);
+    const lj = json(typeof loud === 'string' ? loud : JSON.stringify(loud));
+    check('page_check on a page that logs 20,000 lines keeps the app responsive and still reports its error and warning',
+      lj && lj.loaded === true && lj.errors.some((e) => /real problem/.test(e)) && JSON.stringify(lj).includes('careful') && stall < 1500,
+      'longest stall ' + stall + ' ms | ' + JSON.stringify(lj).slice(0, 300));
+  }
   const ph = await harness.call('main', 'page_check', { html: '<script src="vals.js"></script><script>window.v = SHARED.STEM_TOP[1];</script>', expression: 'v', wait_ms: 200 });
   const phj = json(ph);
   check('page_check tries a page given as text, with the workspace files in reach, and leaves nothing behind', phj && phj.loaded === true && phj.value === 0.55 && !phj.errors.length && !fs.readdirSync(ws).some((n) => /zenith-check/.test(n)), typeof ph === 'string' ? ph.slice(0, 400) : JSON.stringify(ph));
+  {
+    // without wait_ms a page is read once it settles: a static one well before the fixed 1.5 s, one that starts on a
+    // short timer or runs a fade only after that has happened
+    const timed = async (args) => { const t0 = Date.now(), r = json(await harness.call('main', 'page_check', args)); return { r, ms: Date.now() - t0 }; };
+    const fixed = await timed({ html: '<h1>Still</h1>', wait_ms: 1500 }), quick = await timed({ html: '<h1>Still</h1>' });
+    const late = await timed({ html: '<body><script>setTimeout(() => { window.v = 7; document.body.append("ready"); }, 700);</script></body>', expression: 'v' });
+    const fade = await timed({ html: '<h1 id="h" style="transition:opacity .8s">Hi</h1><script>requestAnimationFrame(() => requestAnimationFrame(() => { h.style.opacity = "0.2"; }));</script>', expression: 'Number(getComputedStyle(h).opacity)' });
+    check('without wait_ms page_check reads a still page as soon as it settles, and waits for a short timer and a fade',
+      quick.r && quick.r.loaded === true && quick.ms < fixed.ms - 600 && late.r && late.r.value === 7 && fade.r && fade.r.value === 0.2,
+      JSON.stringify({ fixed: fixed.ms, quick: quick.ms, late: [late.ms, late.r && late.r.value], fade: [fade.ms, fade.r && fade.r.value] }));
+  }
   fs.writeFileSync(path.join(ws, 'deck.html'), '<!doctype html><title>Deck</title><style>body{margin:0;background:#101820;color:#f2f2f2;font:24px Georgia}section{display:none;width:100vw;height:100vh;overflow:hidden}section.on{display:block}.box{width:200px;height:40px;overflow:hidden;white-space:nowrap}.faint{color:#1a2630}</style>' +
     '<section id="s1"><h1>One clear slide</h1><p>With a readable line of text.</p></section>' +
     '<section id="s2"><div class="box">This sentence is far too long for the small box it sits in</div><p class="faint">Hard to read</p></section>' +
@@ -1326,7 +1413,7 @@ app.whenReady().then(async () => {
   check('GitHub blob URLs convert to raw URLs and GitHub API search/tree JSON compacts out noise fields',
     ghRaw === 'https://raw.githubusercontent.com/obra/superpowers/blob/../main/skills/brainstorming/SKILL.md'.replace('/blob/..', '') &&
     ghRaw === 'https://raw.githubusercontent.com/obra/superpowers/main/skills/brainstorming/SKILL.md' &&
-    ghSearchCompact && !/forks_url|keys_url/.test(ghSearchCompact) && /"license": "MIT"/.test(ghSearchCompact) &&
+    ghSearchCompact && !/forks_url|keys_url/.test(ghSearchCompact) && /"license": ?"MIT"/.test(ghSearchCompact) &&
     ghTreeCompact && /"skills\/demo\/SKILL\.md"/.test(ghTreeCompact) && ghTreeCompact.indexOf('SKILL.md') < ghTreeCompact.indexOf('src/util.js'),
     JSON.stringify([ghRaw, ghSearchCompact, ghTreeCompact]).slice(0, 300));
   check('web pages are read as text, and addresses of this computer or network are refused', page.title === 'Sea & horse' && /# Seahorses/.test(page.text) && /They swim upright\. See the study \(https:\/\/e\.example\/x\)/.test(page.text) && !/bad\(\)|Menu/.test(page.text) && /local network/.test(local.error || '') && /local network/.test(lan.error || ''), JSON.stringify([page.title, page.text.slice(0, 120), local, lan]));
@@ -1531,10 +1618,11 @@ app.whenReady().then(async () => {
     viaGet && /TuiCss/i.test(viaGet.text) && viaGetBad && viaGetBad.error && viaUse && viaUse.copied && viaUse.read === 'design/98css/DESIGN.md' && /design\/98css\/DESIGN\.md/.test(viaUse.note) && fs.existsSync(path.join(ws, 'design', '98css', 'DESIGN.md')),
     JSON.stringify([viaGet && viaGet.text && viaGet.text.slice(0, 80), viaGetBad, viaUse]));
   const toolNames = (role, opts) => harness.defsFor(role, opts).map((d) => d.name);
-  check('every role that builds can read a design and copy it in, only the lead and its managers can save one, planning only reads',
+  check('every role that builds can read a design and copy it in, only the lead and its managers can save one (when the conversation is about saving one), planning only reads',
     ['design_list', 'design_get', 'design_use'].every((n) => toolNames('worker').includes(n) && toolNames('main').includes(n) && toolNames('manager').includes(n)) &&
     !toolNames('worker').includes('design_save') && toolNames('main').includes('design_save') && toolNames('manager').includes('design_save') &&
-    toolNames('main', { plan: true }).includes('design_get') && !toolNames('main', { plan: true }).includes('design_use'),
+    toolNames('main', { plan: true }).includes('design_get') && !toolNames('main', { plan: true }).includes('design_use') &&
+    !toolNames('manager', { scoped: true, design: true }).includes('design_save') && toolNames('manager', { scoped: true, design: true, saveDesign: true }).includes('design_save'),
     toolNames('worker').join(','));
 
   /* ---------- N. AI work mode: one agent does the whole job ---------- */
@@ -1575,17 +1663,56 @@ app.whenReady().then(async () => {
   const afterLook = namesOf('main', { scoped: true });
   harness.resetSkillTracking();
   check('seeing a page in the project (a list, glob, grep or read that shows one) turns the page checks on too', afterLook.includes('page_check'), afterLook.join(','));
+  harness.resetSkillTracking(['page_check', 'page_audit']);
+  const keptTurn = namesOf('main', { scoped: true });
+  const keptSession = harness.createSessionContext({ studio: 'base', root: ws, unlocked: ['page_check', 'page_audit'] }).defsFor('main', { solo: true, scoped: true }).map((d) => d.name);
+  harness.resetSkillTracking();
+  check('a turn can start with the tools its conversation turned on before (team and one-agent harness)',
+    keptTurn.includes('page_check') && keptTurn.includes('page_audit') && keptSession.includes('page_check') && !namesOf('main', { scoped: true }).includes('page_check'),
+    JSON.stringify({ keptTurn, keptSession }));
+  // in a team, one agent's page does not change the tools of an agent at work (tools come first in what a provider
+  // caches): the writer gets the page checks from its next round, an agent that starts later from its first, the lead too
+  const gated = (agent) => namesOf('worker', { scoped: true, design: true, gateAgent: agent });
+  const runningBefore = gated('m1.w1'), writerBefore = gated('m1.w2');
+  await harness.call('m1.w2', 'write', { path: 'gate/b.html', content: '<!doctype html><title>b</title>' });
+  const runningAfter = gated('m1.w1'), writerAfter = gated('m1.w2'), later = gated('m1.w3'), leadAfter = namesOf('main', { scoped: true, gateAgent: 'main' });
+  harness.resetSkillTracking();
+  check('a page one team agent writes turns the page checks on for it, the agents that start later and the lead, not for one already at work',
+    runningBefore.join() === runningAfter.join() && !runningAfter.includes('page_check') && !writerBefore.includes('page_check') && writerAfter.includes('page_check')
+      && later.includes('page_check') && later.includes('page_audit') && leadAfter.includes('page_check'),
+    JSON.stringify({ runningAfter: runningAfter.includes('page_check'), writerAfter: writerAfter.includes('page_check'), later: later.includes('page_check'), lead: leadAfter.includes('page_check') }));
+  // Through the chat: a page written in one turn keeps the page checks in the next turn of the same conversation, so
+  // the tool list, which comes first in every request, does not shrink back and drop the history's prompt cache.
+  mock.brain = (r) => (r.who !== 'lead' ? { text: 'unexpected helper' } : r.step === 0 && /write the gate/.test(r.last) ? { calls: [c('write', { path: 'gate/index.html', content: '<!doctype html><title>gate</title>' })] } : { text: 'Done.' });
+  const evU1 = await turn([{ role: 'user', content: 'write the gate' }], 'session-unlock', { work: 'agent' });
+  const u1 = mock.log.filter((e) => e.who === 'lead');
+  const evU2 = await turn([{ role: 'user', content: 'write the gate' }, { role: 'assistant', content: 'Done.' }, { role: 'user', content: 'thanks, now say hi' }], 'session-unlock', { work: 'agent' });
+  const u2 = mock.log.filter((e) => e.who === 'lead').pop();
+  const evU3 = await turn([{ role: 'user', content: 'say hi' }], 'session-unlock-new', { work: 'agent' });
+  const u3 = mock.log.filter((e) => e.who === 'lead').pop();
+  check('tools a conversation turned on stay on in its next turn, and a new conversation starts without them',
+    !errorOf(evU1) && !errorOf(evU2) && !errorOf(evU3) && u1.length >= 2 && !u1[u1.length - 2].tools.includes('page_check') && u1[u1.length - 1].tools.includes('page_check') &&
+    u2.tools.includes('page_check') && u2.tools.join() === u1[u1.length - 1].tools.join() && !u3.tools.includes('page_check'),
+    [errorOf(evU1), errorOf(evU2), errorOf(evU3)].join(' ') + ' | ' + JSON.stringify(u1.slice(-2).map((e) => e.tools.filter((n) => /^page_/.test(n)))) + ' | u2 ' + (u2 && u2.tools.filter((n) => /^page_/.test(n))) + ' | u3 ' + (u3 && u3.tools.filter((n) => /^page_/.test(n))));
   fs.rmSync(path.join(ws, 'gate'), { recursive: true, force: true });
   const dctx = harness.createSessionContext({ studio: 'design', root: ws });
-  const dNames = (o) => dctx.defsFor('main', o).map((d) => d.name).filter((n) => /^design_(font|remotion)$|^skill_save$/.test(n));
-  const dPlain = dNames({ scoped: true, design: true, web: true }), dFont = dNames({ scoped: true, design: true, web: true, fonts: true });
-  const dVideo = dNames({ scoped: true, video: true }), dAnim = dNames({ scoped: true, format: 'animation' });
-  await dctx.call('main', 'get_skill', { id: 'custom-font-foundry' });
-  const dAfterSkill = dNames({ scoped: true, design: true, web: true });
-  check('the Design Studio offers the font foundry and the Remotion workflow for font or video work, or once a skill that uses one is read',
-    dPlain.length === 0 && dFont.join() === 'design_font' && dVideo.join() === 'design_remotion' && dAnim.join() === 'design_remotion'
-      && dAfterSkill.join() === 'design_font' && dNames({}).length === 3,
-    JSON.stringify({ dPlain, dFont, dVideo, dAnim, dAfterSkill, all: dNames({}) }));
+  const RARE_D = /^(?:export_artifact|decompose_to_ui_kit|design_save|present|goal_set)$/;
+  const dNames = (o) => dctx.defsFor('main', o).map((d) => d.name).filter((n) => RARE_D.test(n)).sort();
+  const dPlain = dNames({ scoped: true, design: true, web: true });
+  const dAsked = dNames({ scoped: true, design: true, web: true, export: true, kit: true, saveDesign: true });
+  const dAll = dNames({});
+  check('the Design Studio keeps export, UI kit and design_save until the conversation asks for them, never offers present or goal_set, and job tools only with a job',
+    dPlain.length === 0 && dAsked.join() === 'decompose_to_ui_kit,design_save,export_artifact' && dAll.join() === 'decompose_to_ui_kit,design_save,export_artifact',
+    JSON.stringify({ dPlain, dAsked, dAll }));
+  await dctx.call('main', 'shell', { command: 'echo hi', background: true });
+  const dAfterJob = dctx.defsFor('main', { scoped: true, design: true, web: true }).map((d) => d.name).filter((n) => /^job_/.test(n)).sort();
+  const freshJobs = harness.createSessionContext({ studio: 'base', root: ws });
+  const noJobYet = harness.jobs().some((j) => j.status === 'running') || !freshJobs.defsFor('main', { solo: true, scoped: true }).some((d) => /^job_/.test(d.name));
+  check('a background job turns job_output, job_input and job_kill on (and they are not offered before one exists)', dAfterJob.join() === 'job_input,job_kill,job_output' && noJobYet, dAfterJob.join());
+  const s1 = await dctx.call('main', 'skill', { name: 'craft-polish' }), s2 = await dctx.call('main', 'skill', { name: 'craft-polish' });
+  const dctx2 = harness.createSessionContext({ studio: 'design', root: ws }), s3 = await dctx2.call('main', 'skill', { name: 'craft-polish' });
+  check('a design skill is sent once per turn, and again in a new turn (not "already loaded" about a skill the new chat never saw)',
+    typeof s1 === 'string' && s1.length > 200 && /already loaded above in this turn/.test(String(s2)) && s3 === s1, JSON.stringify([String(s1).slice(0, 80), String(s2).slice(0, 120), String(s3).slice(0, 80)]));
   fs.rmSync(path.join(ws, 'solo.txt'), { force: true });
   const soloTodo = (status) => c('todo_write', { todos: [{ content: 'Verify solo.txt', status }] });
   mock.brain = (r) => {
@@ -1833,6 +1960,27 @@ app.whenReady().then(async () => {
   check('the lead sees the job through and the brain write does not break it',
     !errorOf(evQ) && /brain was used/i.test(evQ.filter((e) => e.type === 'delta').map((e) => e.text).join('')) && !!noteQ,
     errorOf(evQ) + ' ' + evQ.map((e) => e.type + ':' + e.text).join(' | ').slice(0, 300));
+  // The brain's live state (brains, latest notes, task lists) rides with the request, so the lead's system prompt stays
+  // the same from turn to turn while agents write notes, and the provider's cache keeps the whole history warm.
+  const BRAIN_NOW = '[Zenith: the brain as this message is sent]';
+  const userTexts = (e) => (e ? e.messages.filter((m) => m.role === 'user').map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))) : []);
+  const leadBn1 = mock.log.find((e) => e.who === 'lead' && userTexts(e).some((t) => t.includes('use the brain for the auth work')));
+  const saidBn = evQ.filter((e) => e.type === 'delta').map((e) => e.text).join('');
+  mock.brain = (r) => (r.who === 'lead' ? { text: 'The brain holds the token decision and the new fact.' } : { text: 'unexpected agent' });
+  const evBn2 = await turn([{ role: 'user', content: 'use the brain for the auth work' }, { role: 'assistant', content: saidBn }, { role: 'user', content: 'use the brain for the auth work again' }], 'session-q', { brain: true });
+  const leadBn2 = mock.log.filter((e) => e.who === 'lead').pop();
+  const lastUser = (e) => userTexts(e).pop() || '';
+  check('the brain as it is goes with the request, not in the lead\'s system prompt, which stays the same after a note is written',
+    !errorOf(evBn2) && leadBn1 && leadBn2 && leadBn1 !== leadBn2 && !/Brains in this project/.test(leadBn1.sys) && /Brain mode is on/.test(leadBn1.sys) &&
+    userTexts(leadBn1)[0].includes(BRAIN_NOW) && /Brains in this project/.test(userTexts(leadBn1)[0]) && leadBn2.sys === leadBn1.sys &&
+    lastUser(leadBn2).includes(BRAIN_NOW) && /Auth is checked in the session service/.test(lastUser(leadBn2)),
+    errorOf(evBn2) + ' | same sys: ' + Boolean(leadBn1 && leadBn2 && leadBn1.sys === leadBn2.sys) + ' | q1: ' + (leadBn1 ? userTexts(leadBn1)[0].slice(-300) : 'none') + ' | q2: ' + lastUser(leadBn2).slice(-300));
+  mock.brain = (r) => (r.who === 'lead' ? { text: 'Nothing new.' } : { text: 'unexpected agent' });
+  const evBn3 = await turn([{ role: 'user', content: 'use the brain for the auth work' }, { role: 'assistant', content: saidBn }, { role: 'user', content: 'use the brain for the auth work again' }, { role: 'assistant', content: 'The brain holds the token decision and the new fact.' }, { role: 'user', content: 'use the brain for the auth work once more' }], 'session-q', { brain: true });
+  const leadBn3 = mock.log.filter((e) => e.who === 'lead').pop();
+  check('a brain that has not changed since the last message is not sent again',
+    !errorOf(evBn3) && leadBn3 && leadBn3 !== leadBn2 && !lastUser(leadBn3).includes(BRAIN_NOW) && userTexts(leadBn3).filter((t) => t.includes(BRAIN_NOW)).length >= 1 && leadBn3.sys === leadBn1.sys,
+    errorOf(evBn3) + ' | ' + lastUser(leadBn3).slice(-300));
   check('a turn that wrote to a brain gets no checkpoint reminder',
     !mock.log.some((e) => /Brain checkpoint/.test((e.messages[e.messages.length - 1] || {}).content || '')),
     mock.log.map((e) => e.who + ':' + String((e.messages[e.messages.length - 1] || {}).content || '').slice(0, 60)).join(' | '));
@@ -1892,13 +2040,14 @@ app.whenReady().then(async () => {
       return { calls: [c('subagent_wait', { timeout: 30 })] };
     }
     if (r.name === 'Slide writer') {
-      if (r.step === 0) return { calls: [c('brain_task', { action: 'claim', ids: ['T2', 'T3'] })] };
+      if (r.step === 0) { try { const bd = fs.readdirSync(path.join(ws2, 'Brains'))[0]; writerStartList = file2('Brains/' + bd + '/Tasks/Deck builder.md') || ''; } catch (e) {} return { calls: [c('brain_task', { action: 'claim', ids: ['T2', 'T3'] })] }; }
       if (r.step === 1) return { calls: [c('write', { path: 'slides.html', content: '<h1>Seahorses</h1>' })] };
       if (r.step === 2) return { calls: [c('brain_task', { action: 'done', ids: ['T2'], result: 'slides.html has the title slide' })] };
       return { text: 'Wrote slides.html.' };
     }
     return { text: 'unexpected agent' };
   };
+  let writerStartList = '';
   const evR = await turn([{ role: 'user', content: 'make me a seahorse deck' }], 'session-r', { brain: true });
   const brainDir = fs.existsSync(path.join(ws2, 'Brains')) ? fs.readdirSync(path.join(ws2, 'Brains'))[0] : '';
   const leadR = mock.log.filter((e) => e.who === 'lead')[0];
@@ -1916,6 +2065,15 @@ app.whenReady().then(async () => {
     leadR && /The brain is the todo list; there is no todo_write/.test(leadR.sys) && /You are the lead\. team_start makes the job/.test(leadR.sys) && !/keep a todo_write checklist/.test(leadR.sys) &&
     builderR && /Your list was made for you/.test(builderR.sys) && writerR && /Your items are in your manager's list/.test(writerR.sys),
     leadR ? leadR.sys.slice(-300) : 'no lead');
+  const sysSets = {}; mock.log.filter((e) => e.who !== 'lead').forEach((e) => { (sysSets[e.who] = sysSets[e.who] || new Set()).add(e.sys); });
+  check('a team agent keeps one system prompt while the lists change: the job\'s task counts stay out of it (its brief has its list)',
+    builderR && writerR && Object.values(sysSets).every((set) => set.size === 1) && ![builderR, writerR].some((e) => /Task lists of this job/.test(e.sys)),
+    JSON.stringify(Object.fromEntries(Object.entries(sysSets).map(([k, v]) => [k, v.size]))));
+  const builderFirst = builderR && builderR.messages && String(builderR.messages[0].content || '');
+  check('a manager starts from its brief: its list and the open threads are in it, so the prompt asks for no read first',
+    builderFirst && /# The team’s task list/.test(builderFirst) && /Your list: \[\[/.test(builderFirst) && /No thread is open yet\.|Open threads:/.test(builderFirst) &&
+    !/First read it with brain_tasks|First step: brain_talks/.test(builderR.sys) && /your brief shows it with your items/.test(builderR.sys),
+    builderFirst && builderFirst.slice(0, 400));
   const jobFiles = fs.existsSync(path.join(ws2, 'Brains', brainDir, 'Tasks')) ? fs.readdirSync(path.join(ws2, 'Brains', brainDir, 'Tasks')) : [];
   const jobName = jobFiles.find((f) => /seahorse deck/i.test(f)) || '';
   const jobText = file2('Brains/' + brainDir + '/Tasks/' + jobName) || '';
@@ -1932,6 +2090,10 @@ app.whenReady().then(async () => {
   check('a worker\'s brief carries its list and its items; claiming took them before the work began',
     writerR && /T2 Write the title slide @m1\.w1/.test(writerR.messages[0].content) && /\[\[Deck builder\]\]/.test(writerR.messages[0].content) && toolTexts('m1.w1').some((t) => /^Took T2, T3/.test(t)),
     writerR ? writerR.messages[0].content.slice(0, 700) : 'no worker');
+  check('a worker\'s items are already started when its first request goes out, and its brief says so (no claim round needed)',
+    /- \[\/\] T2 Write the title slide @m1\.w1/.test(writerStartList) && /- \[\/\] T3 Write the facts slide @m1\.w1/.test(writerStartList) &&
+    writerR && /marked started for you as you begin/.test(writerR.messages[0].content) && /do not claim them again/.test(writerR.sys),
+    writerStartList);
   check('what an agent left open is closed with its report, and the manager\'s tick shows',
     /- \[x\] T3 Write the facts slide @m1\.w1.* → Wrote slides\.html/.test(listText) && /- \[x\] T1 deck\.html exists @m1 → slides\.html written by the worker/.test(listText) && /- \[x\] T1 \[\[Deck builder\]\].*@m1 → /.test(jobText),
     listText + ' || ' + jobText);
@@ -1959,11 +2121,151 @@ app.whenReady().then(async () => {
     errorOf(evS) + ' | nudges ' + nudgeS.length + ' | ' + twoSteps);
   const soloBrain = mock.log.find((entry) => entry.who === 'lead');
   check('a solo Brain turn gets the project memory and Brain checklist without team instructions',
-    soloBrain && /Search the brain for the task/.test(soloBrain.sys) && /## Skill: .*\(brain-keep\)/.test(soloBrain.sys) &&
+    soloBrain && /start one with brain_task_plan/.test(soloBrain.sys) && /## Skill: .*\(brain-keep\)/.test(soloBrain.sys) &&
+    (soloBrain.sys.match(/brain_task claims an item/g) || []).length === 1 && !/never read, write or edit/.test(soloBrain.sys) &&
     !/team_start|brain_talk|subagent_/.test(soloBrain.sys) && soloBrain.tools.includes('brain_task_plan') && !soloBrain.tools.includes('todo_write'),
     soloBrain && soloBrain.tools.join(','));
   chat.configure({ root: () => ws });
   harness.setBrain(false);
+
+  /* ---------- R3. the step limit ---------- */
+  console.log('\nR3. the last round of a turn');
+  {
+    mock.reset();
+    mock.brain = (r) => (/step limit of this turn/.test(r.last) ? { text: 'Stopped at the limit: read a.txt twice.' } : { calls: [c('read', { path: 'a.txt' })] });
+    const readDef = { name: 'read', description: 'Read a file', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } };
+    let ran = 0;
+    engine.registerCaller('limit-test', { list: () => [readDef], call: async () => { ran++; return 'file text'; } });
+    const out = await engine.turn({ model: LEAD, sys: 'You are the lead.', caller: 'limit-test', signal: new AbortController().signal, maxRounds: 3,
+      tools: [readDef], callTool: async () => { ran++; return 'file text'; }, messages: [{ role: 'user', content: 'read it' }] }).catch((e) => 'err:' + e.message);
+    engine.unregisterCaller('limit-test');
+    const reqs = mock.log;
+    check('the last round of a turn keeps the tool list (the cached start of the request, and what Anthropic needs with tool calls in the history), asks for the answer and runs no call',
+      out === 'Stopped at the limit: read a.txt twice.' && reqs.length === 3 && reqs.every((e) => e.tools.join() === 'read') && ran === 2 &&
+      /step limit of this turn/.test(String(reqs[2].messages[reqs[2].messages.length - 1].content)),
+      out + ' | ' + reqs.map((e) => e.tools.join('+') || '(none)').join(' / ') + ' | ran ' + ran);
+  }
+
+  /* ---------- R4. a result already in the history is not sent again ---------- */
+  console.log('\nR4. the same result twice');
+  {
+    fs.writeFileSync(path.join(ws, 'long.txt'), 'a line of the long file\n'.repeat(120));
+    mock.reset();
+    mock.brain = (r) => {
+      if (r.step === 0 || r.step === 1) return { calls: [c('read', { path: 'long.txt' })] };
+      if (r.step === 2) { fs.appendFileSync(path.join(ws, 'long.txt'), 'one more line\n'); return { calls: [c('read', { path: 'long.txt' })] }; }
+      return { text: 'Read it three times.' };
+    };
+    const evSame = await turn([{ role: 'user', content: 'read long.txt' }], 'session-same', { work: 'agent' });
+    const last = mock.log[mock.log.length - 1], toolMsgs = last ? last.messages.filter((m) => m.role === 'tool').map((m) => String(m.content)) : [];
+    check('a file read again unchanged comes as a short note pointing at the earlier result; read after a change it comes in full',
+      !errorOf(evSame) && toolMsgs.length === 3 && toolMsgs[0].length > 2500 && /^\[Zenith: the same result, character for character, as an earlier read result/.test(toolMsgs[1]) &&
+      /the file has not changed since/.test(toolMsgs[1]) && toolMsgs[1].length < 300 && /one more line/.test(toolMsgs[2]),
+      errorOf(evSame) + ' | ' + toolMsgs.map((t) => t.length + ':' + t.slice(0, 80)).join(' || '));
+  }
+
+  /* ---------- R2. OpenAI's own API gets a cache key per conversation ---------- */
+  console.log('\nR2. prompt cache key');
+  {
+    const { net } = require('electron'), realFetch = net.fetch, sent = [], realTarget = providers.chatTarget;
+    net.fetch = (url, init) => {
+      const official = /^https:\/\/api\.openai\.com\//.test(url);
+      if (init && typeof init.body === 'string') sent.push({ official, body: JSON.parse(init.body) });
+      return realFetch(official ? mock.url : url, init);
+    };
+    providers.chatTarget = (prov) => (prov === 'mockA' ? { url: 'https://api.openai.com/v1/chat/completions', key: 'test', api: 'openai' } : realTarget(prov));
+    mock.reset(); mock.brain = () => ({ text: 'ok' });
+    try {
+      await turn([{ role: 'user', content: 'hi' }], 'session-key-1', { work: 'agent' });
+      await turn([{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'again' }], 'session-key-1', { work: 'agent' });
+      await turn([{ role: 'user', content: 'hi' }], 'session-key-2', { work: 'agent' });
+      providers.chatTarget = () => ({ url: mock.url, key: 'test' });
+      mock.reset();
+      await turn([{ role: 'user', content: 'hi' }], 'session-key-3', { work: 'agent' });
+    } finally { net.fetch = realFetch; providers.chatTarget = () => ({ url: mock.url, key: 'test' }); }
+    const keys = sent.filter((x) => x.official).map((x) => x.body.prompt_cache_key), others = sent.filter((x) => !x.official);
+    check('requests to OpenAI\'s own API carry one cache key per conversation, made from no name; other addresses get none',
+      keys.length === 3 && keys.every((k) => /^zenith-[0-9a-f]{24}$/.test(k)) && keys[0] === keys[1] && keys[2] !== keys[0] &&
+      others.length >= 1 && others.every((x) => !('prompt_cache_key' in x.body)),
+      JSON.stringify(keys) + ' | others ' + others.length);
+    // an address that refuses the field: sent again without it at once, and not offered it again
+    sent.length = 0; let refusals = 0;
+    net.fetch = (url, init) => {
+      const official = /^https:\/\/api\.openai\.com\//.test(url);
+      if (init && typeof init.body === 'string') sent.push({ official, body: JSON.parse(init.body) });
+      return realFetch(official ? mock.url : url, init);
+    };
+    providers.chatTarget = (prov) => (prov === 'mockA' ? { url: 'https://api.openai.com/v1/chat/completions', key: 'test', api: 'openai' } : realTarget(prov));
+    mock.reset(); mock.brain = () => (sent.length && 'prompt_cache_key' in sent[sent.length - 1].body ? (refusals++, { status: 400, message: 'Unrecognized request argument supplied: prompt_cache_key' }) : { text: 'fine' });
+    let evRef = [], evRef2 = [];
+    try {
+      evRef = await turn([{ role: 'user', content: 'hi' }], 'session-key-4', { work: 'agent' });
+      evRef2 = await turn([{ role: 'user', content: 'hi' }], 'session-key-5', { work: 'agent' });
+    } finally { net.fetch = realFetch; providers.chatTarget = () => ({ url: mock.url, key: 'test' }); }
+    check('an address that refuses the cache key gets the request again without it, and later requests leave it out',
+      !errorOf(evRef) && !errorOf(evRef2) && refusals === 1 && sent.length === 3 && !('prompt_cache_key' in sent[1].body) && !('prompt_cache_key' in sent[2].body),
+      errorOf(evRef) + ' | refusals ' + refusals + ' | ' + sent.map((x) => 'prompt_cache_key' in x.body).join(','));
+  }
+
+  /* ---------- R5. reading a long page in parts fetches it once ---------- */
+  console.log('\nR5. web_fetch keeps a page it just fetched');
+  {
+    const { net } = require('electron'), realFetch = net.fetch, realNow = Date.now, hits = [];
+    const body = '<html><body><main>' + Array.from({ length: 400 }, (_, i) => '<p>Paragraph ' + i + ' of the long guide, with enough words in it to fill a line.</p>').join('') + '</main></body></html>';
+    net.fetch = async (url) => { hits.push(String(url)); return new Response(body, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }); };
+    const wt = require('../app/harness/web-tools.cjs').createWebTools({});
+    const url = 'https://docs.zenith-cache-test.example/guide';
+    let p1, p2, p3, p4, p5;
+    try {
+      p1 = await wt.call('main', 'web_fetch', { url });
+      p2 = await wt.call('main', 'web_fetch', { url, offset: 12000 });
+      p3 = await wt.call('main', 'web_fetch', { url });
+      const t = realNow(); Date.now = () => t + 120000;           // two minutes on
+      p4 = await wt.call('main', 'web_fetch', { url, offset: 24000 });
+      p5 = await wt.call('main', 'web_fetch', { url });
+    } finally { net.fetch = realFetch; Date.now = realNow; }
+    check('a page read in parts is fetched once; its start again only once the copy is over 90 s old',
+      hits.length === 2 && /Paragraph 0 /.test(p1) && !/Paragraph 0 /.test(p2) && /Paragraph 1\d\d /.test(p2) && p3 === p1 && /Paragraph \d+ /.test(p4) && p5 === p1,
+      hits.length + ' fetches | ' + [p1, p2, p3, p4, p5].map((x) => String(x).slice(0, 60)).join(' || '));
+  }
+
+  /* ---------- R5b. the same search is answered from memory, and a turned-away engine is asked second ---------- */
+  console.log('\nR5b. web_search remembers');
+  {
+    const { net } = require('electron'), realFetch = net.fetch, hits = [];
+    const bing = '<ol><li class="b_algo"><h2><a href="https://example.org/zenith-search">Zenith search result</a></h2><p>A snippet about it.</p></li></ol>';
+    net.fetch = async (url) => { hits.push(/duckduckgo/.test(String(url)) ? 'duck' : 'bing'); return /duckduckgo/.test(String(url)) ? new Response('<html>anomaly</html>', { status: 202 }) : new Response(bing, { status: 200, headers: { 'content-type': 'text/html' } }); };
+    const wt = require('../app/harness/web-tools.cjs').createWebTools({});
+    let s1, s2, s3;
+    try {
+      s1 = await wt.call('main', 'web_search', { query: 'zenith cache test one' });
+      s2 = await wt.call('m1', 'web_search', { query: 'Zenith cache test one' });
+      s3 = await wt.call('main', 'web_search', { query: 'zenith cache test two' });
+    } finally { net.fetch = realFetch; }
+    check('a search another agent just made is not sent again, and after DuckDuckGo turned one away Bing is asked first',
+      /zenith-search/.test(String(s1)) && s2 === s1 && /zenith-search/.test(String(s3)) && hits.join() === 'duck,bing,bing', hits.join() + ' | ' + String(s1).slice(0, 120));
+  }
+
+  /* ---------- R6. workers of one manager share their system text up to who they are ---------- */
+  console.log('\nR6. one system text for sibling workers');
+  {
+    mock.reset(); swarm.reset();
+    mock.brain = (r) => {
+      if (r.who === 'lead') return r.step === 0 ? { calls: [c('team_start', { plan: 'Three parts.', managers: [{ name: 'Parts', task: 'Make three parts.', done_when: ['a.txt, b.txt and c.txt exist'], files: ['a.txt', 'b.txt', 'c.txt'] }] })] } : waitLoop(r, 'Done.');
+      if (r.name === 'Parts') return r.step === 0 ? { calls: ['a', 'b', 'c'].map((k) => c('subagent_spawn', { name: 'Part ' + k, task: 'Write ' + k + '.txt.', done_when: [k + '.txt exists'], files: [k + '.txt'] })) } : waitLoop(r, 'Parts done.');
+      if (/^Part /.test(r.name || '')) return r.step === 0 ? { calls: [c('write', { path: r.name.slice(-1) + '.txt', content: 'x\n' })] } : { text: 'written.' };
+      return { text: 'ok' };
+    };
+    const evR6 = await turn([{ role: 'user', content: 'make three parts' }], 'session-r6', {});
+    const firstOf = (name) => mock.log.find((x) => x.name === name) || { sys: '', messages: [{ content: '' }] };
+    const sibs = ['Part a', 'Part b', 'Part c'].map(firstOf), briefs = sibs.map((e) => String(e.messages[0].content));
+    const shared = (x) => x.slice(0, x.indexOf('# Who you are\n'));
+    check('sibling workers get the same system text, and their briefs the same start up to who each is; the task comes last',
+      !errorOf(evR6) && sibs.every((e) => e.sys.length > 2000) && sibs.every((e) => e.sys === sibs[0].sys) && !/Part a|m1\.w/.test(sibs[0].sys) &&
+      shared(briefs[0]).length > 200 && briefs.every((x) => shared(x) === shared(briefs[0])) && /^# What the user asked/.test(briefs[0]) &&
+      /# Who you are\nYou are “Part a” \(m1\.w\d\), a worker of m1 “Parts”\./.test(briefs[0]) && /\n# Your task\nFrom m1 “Parts”:\n\nWrite a\.txt\.[\s\S]*# Time\n[^#]*$/.test(briefs[0]),
+      errorOf(evR6) + ' | ' + briefs.map((x) => x.length + '/' + shared(x).length).join(' ') + ' | ' + JSON.stringify(briefs[0].slice(0, 300)));
+  }
 
   /* ---------- S. a turn that breaks before its first request ends with an error, not with a chat stuck on "thinking" ---------- */
   console.log('\nS. a turn that cannot start');

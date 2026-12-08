@@ -9,40 +9,38 @@ use std::sync::{Arc, Mutex};
 use zenith_codex::{
     catalog as codex_catalog, chat as codex_chat, clis as codex_clis, engine as codex_engine,
     history::{
-        checkpoint_cut, compact_history, history_size_chars, history_text, normalize_history,
+        compact_history, history_size_chars, normalize_history,
         prepare_checkpoint, prepare_history, transcript_text,
     },
-    patch::{Hunk, apply_hunks, normalize_unicode_punctuation, parse_patch, patch_targets},
+    patch::{Hunk, apply_hunks, parse_patch, patch_targets},
     retry::{compute_retry_wait_ms, parse_retry_after_ms},
     scheduler::{ProviderGroup, Scheduler},
-    truncation::{clean_terminal, truncate_head_tail},
 };
 use zenith_core::{
     app_meta as core_meta,
     attachments as core_attachments,
     fsutil::{write_atomic, write_json},
     providers as core_providers,
-    secrets::{contains_secret, redact_secrets},
     textutil::{
-        clip, decode_text, name_of, one_line, safe_head, safe_tail, shown_version, slug, squash,
+        clip, decode_text, name_of, one_line, shown_version, slug, squash,
     },
     updater as core_updater, vision as core_vision,
 };
 use zenith_harness::{
-    defs::{DeclaredRoleInput, declared_for_role, design_studio_defs, shared_core_defs},
+    defs::{DeclaredRoleInput, declared_for_role, shared_core_defs},
     describe::{describe as describe_tool, is_looking as is_looking_tool},
     prompts as harness_prompts, runtime as harness_runtime,
 };
 use zenith_knowledge::{
-    automations::{Cadence, next_run_ms, parse_schedule},
-    brain::{self as kb_brain, extract_wikilinks, safe_note_rel, scan_brain, validate_brain_name},
+    automations::{Cadence, parse_schedule},
+    brain::{self as kb_brain, extract_wikilinks, safe_note_rel, validate_brain_name},
     brain_talk as kb_talk,
     brain_tasks::{self, ParsedTaskDoc, TasksState},
-    history::{HistoryIndex, get_chat, list_chats, remove_chat, save_chat, title_of},
+    history::{HistoryIndex, get_chat, list_chats, remove_chat, save_chat},
     library::{
         self as kb_library, PresetDoc, SkillDoc, load_skills, parse_frontmatter, search_skills,
     },
-    projects::{ProjectsState, clean_name, ensure_project, folder_name, load_state, save_state},
+    projects::clean_name,
 };
 use zenith_plugins::{
     claude as plugin_claude, hooks as plugin_hooks, inspect as plugin_inspect, llm as plugin_llm,
@@ -50,25 +48,11 @@ use zenith_plugins::{
 };
 use zenith_studios::{
     brand_engine::{
-        Hsl, Rgb, build_design_md, build_kit_html, build_seed, build_tokens_json,
-        build_variables_css, contrast_ratio, generate_ladder, hex_to_rgb, hsl_to_rgb, luminance,
-        rgb_to_hex, rgb_to_hsl, scrape_css_and_html,
-    },
-    bridge::inject_preview_bridge,
-    components::{
-        self as studio_components, DesignComponent, find_workspace_token_files,
-        inject_workspace_tokens, list_components, read_workspace_tokens_css, save_component,
-        wrap_component_preview,
+        build_seed,
+        build_variables_css, contrast_ratio, generate_ladder, scrape_css_and_html,
     },
     design_docs,
-    designs::{self as studio_designs, remove_design, save_bundle, strip_frontmatter, update_meta},
-    preview::{inspect_html_file, patch_html_tweaks, scan_workspace_previews},
-    prompt::{DesignPromptInput, build_design_prompt},
-    registry,
-    scaffolds::{
-        ScaffoldOptions, build_animation_scaffold, build_document_scaffold, build_slides_scaffold,
-        build_website_scaffold, read_active_tokens,
-    },
+    designs::{self as studio_designs, remove_design, update_meta},
     validate::{validate_design_md, validate_html_artifact},
 };
 use zenith_swarm::{
@@ -176,13 +160,6 @@ impl BackendState {
                 "arch": std::env::consts::ARCH,
                 "os": std::env::consts::OS,
             })),
-            "system.redact_secrets" => {
-                let text = req_str(&p, "text")?;
-                Ok(json!({
-                    "containsSecret": contains_secret(text),
-                    "text": redact_secrets(text),
-                }))
-            }
             "codex.clis.probe" => {
                 let probe = serde_json::from_value(p)?;
                 Ok(self.cli_probes.call(probe).await.unwrap_or(Value::Null))
@@ -343,19 +320,6 @@ impl BackendState {
                 })
                 .await?
             }
-            "vcs.changes.track.revert" => {
-                let paths = opt_str_vec(p, "paths");
-                tokio::task::spawn_blocking(move || {
-                    let filter = (!paths.is_empty()).then_some(paths.as_slice());
-                    let reverted = tracker
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("Change tracker unavailable"))?
-                        .revert_last_turn(filter)
-                        .map_err(|e| anyhow::anyhow!("{e}"))?;
-                    Ok(json!({ "reverted": reverted }))
-                })
-                .await?
-            }
             _ => bail!("Unknown change tracking operation: {op}"),
         }
     }
@@ -431,10 +395,6 @@ impl BackendState {
                 let text = req_str(p, "text")?;
                 Ok(serde_json::to_value(patch_targets(text))?)
             }
-            "codex.patch.norm_unicode" => {
-                let text = req_str(p, "text")?;
-                Ok(json!(normalize_unicode_punctuation(text)))
-            }
             "codex.history.normalize" => {
                 let msgs = req_array(p, "messages")?;
                 Ok(Value::Array(normalize_history(msgs)))
@@ -453,15 +413,6 @@ impl BackendState {
                     context_chars,
                 ))?)
             }
-            "codex.history.checkpoint_cut" => {
-                let msgs = req_array(p, "messages")?;
-                let tail = opt_usize(p, "tail").unwrap_or(0);
-                Ok(json!(checkpoint_cut(&msgs, tail)))
-            }
-            "codex.history.history_text" => {
-                let msgs = req_array(p, "messages")?;
-                Ok(json!(history_text(&msgs)))
-            }
             "codex.history.transcript" => {
                 let msgs = req_array(p, "messages")?;
                 Ok(json!(transcript_text(&msgs)))
@@ -479,19 +430,6 @@ impl BackendState {
                     base_ms,
                     retry_after_ms,
                     jitter_unit
-                )))
-            }
-            "codex.truncation.clean_terminal" => {
-                let raw = req_str(p, "raw")?;
-                Ok(json!(clean_terminal(raw)))
-            }
-            "codex.truncation.head_tail" => {
-                let text = req_str(p, "text")?;
-                let head_bytes = opt_usize(p, "headBytes").unwrap_or(1500);
-                let tail_bytes = opt_usize(p, "tailBytes").unwrap_or(1500);
-                let note = opt_str(p, "note").unwrap_or("\n… [truncated] …\n");
-                Ok(json!(truncate_head_tail(
-                    text, head_bytes, tail_bytes, note
                 )))
             }
             "codex.scheduler.init" => {
@@ -559,9 +497,10 @@ impl BackendState {
                     .lock()
                     .map_err(|_| anyhow::anyhow!("Scheduler lock poisoned"))?;
                 let sched = guard.entry(id.to_string()).or_default();
+                let from = sched.cap_of(provider);
                 let (cap, granted, event, queued) =
                     sched.note_with_event(provider, group, limited, ok, sent_at_ms, now_ms);
-                Ok(json!({ "cap": cap, "granted": granted, "event": event, "queued": queued }))
+                Ok(json!({ "cap": cap, "from": from, "granted": granted, "event": event, "queued": queued }))
             }
             "codex.scheduler.stats" => {
                 let id = opt_str(p, "schedulerId").unwrap_or("default");
@@ -708,12 +647,6 @@ impl BackendState {
                 let args = opt_str_vec(p, "args");
                 Ok(json!(codex_engine::quote_win_cmd(bin, &args)))
             }
-            "codex.engine.parse_codex_line" => Ok(codex_engine::parse_codex_line(
-                opt_str(p, "line").unwrap_or(""),
-            )),
-            "codex.engine.parse_claude_line" => Ok(codex_engine::parse_claude_line(
-                opt_str(p, "line").unwrap_or(""),
-            )),
             "codex.engine.agy_parse_models" => Ok(Value::Array(codex_engine::agy_parse_models(
                 opt_str(p, "text").unwrap_or(""),
             ))),
@@ -755,21 +688,6 @@ impl BackendState {
                 let m = p.get("model").cloned().unwrap_or(Value::Null);
                 Ok(codex_chat::clean_model(&m).unwrap_or(Value::Null))
             }
-            "codex.chat.map_effort" => Ok(json!(codex_chat::map_effort(
-                opt_str(p, "want").unwrap_or("")
-            ))),
-            "codex.chat.build_turn_note" => {
-                let kind = opt_str(p, "kind").unwrap_or("");
-                let objective = opt_str(p, "objective").unwrap_or("");
-                let round =
-                    u32::try_from(p.get("round").and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0);
-                let max =
-                    u32::try_from(p.get("max").and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0);
-                let reason = opt_str(p, "reason").unwrap_or("");
-                Ok(json!(codex_chat::build_turn_note(
-                    kind, objective, round, max, reason
-                )))
-            }
             "codex.chat.prep_send" => Ok(codex_chat::prep_send(p)),
             "codex.chat.follow_up_nudges" => Ok(codex_chat::follow_up_nudges(p).unwrap_or(Value::Null)),
             "codex.chat.assemble_send_input" => Ok(codex_chat::assemble_send_input(p)),
@@ -784,13 +702,46 @@ impl BackendState {
         }
     }
 
+    // The swarm's task lists ask whether an item's owner still works. The orchestrator is here, so the answer
+    // is too: an agent is alive while working or queued, an id it does not know is not (the swarm's own rule),
+    // instead of a { needAlive } trip back to the app and one info call per owner.
+    fn tasks_run_alive_from_swarm(&self, p: &Value) -> Result<Value> {
+        let mut alive = p.get("aliveMap").and_then(Value::as_object).cloned().unwrap_or_default();
+        {
+            let orch = self
+                .swarm_orch
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Swarm orchestrator lock poisoned"))?;
+            for (id, a) in &orch.agents {
+                alive
+                    .entry(id.clone())
+                    .or_insert_with(|| json!(zenith_swarm::orchestrator::SwarmEngine::is_pending(a)));
+            }
+        }
+        let mut q = p.clone();
+        for _ in 0..3 {
+            q["aliveMap"] = Value::Object(alive.clone());
+            let res = dispatch_knowledge_tasks(&q)?;
+            let need: Vec<String> = res
+                .get("result")
+                .and_then(|r| r.get("needAlive"))
+                .and_then(Value::as_array)
+                .map(|n| n.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            if need.is_empty() {
+                return Ok(res);
+            }
+            for id in need {
+                alive.insert(id, json!(false));
+            }
+        }
+        q["aliveMap"] = Value::Object(alive);
+        dispatch_knowledge_tasks(&q)
+    }
+
     #[allow(clippy::too_many_lines)]
     fn dispatch_knowledge(&self, op: &str, p: &Value) -> Result<Value> {
         match op {
-            "knowledge.history.title_of" => {
-                let msgs = req_array(p, "messages")?;
-                Ok(json!(title_of(&msgs)))
-            }
             "knowledge.history.list" => {
                 let dir = Path::new(req_str(p, "chatsDir")?);
                 Ok(serde_json::to_value(list_chats(dir))?)
@@ -824,29 +775,6 @@ impl BackendState {
             }
             "knowledge.projects.clean_name" => {
                 Ok(json!(clean_name(opt_str(p, "raw").unwrap_or(""))))
-            }
-            "knowledge.projects.folder_name" => {
-                Ok(json!(folder_name(opt_str(p, "name").unwrap_or(""))))
-            }
-            "knowledge.projects.load_state" => {
-                let file = Path::new(req_str(p, "file")?);
-                Ok(serde_json::to_value(load_state(file))?)
-            }
-            "knowledge.projects.save_state" => {
-                let file = Path::new(req_str(p, "file")?);
-                let state: ProjectsState =
-                    serde_json::from_value(p.get("state").cloned().unwrap_or_else(|| json!({})))?;
-                save_state(file, &state).map_err(|e| anyhow::anyhow!("{e}"))?;
-                Ok(json!(true))
-            }
-            "knowledge.projects.ensure" => {
-                let state_file = Path::new(req_str(p, "stateFile")?);
-                let base_dir = Path::new(req_str(p, "baseDir")?);
-                let suggested = opt_str(p, "suggestedName").unwrap_or("Design System");
-                let uid = req_str(p, "uid")?;
-                let (created, project) = ensure_project(state_file, base_dir, suggested, uid)
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
-                Ok(json!({ "created": created, "project": project }))
             }
             "knowledge.projects.op" => {
                 let cmd = req_str(p, "cmd")?;
@@ -885,12 +813,6 @@ impl BackendState {
                     }
                     Err(msg) => Ok(json!({ "error": msg })),
                 }
-            }
-            "knowledge.automations.next_run_ms" => {
-                let cadence: Cadence =
-                    serde_json::from_value(p.get("cadence").cloned().unwrap_or_else(|| json!({})))?;
-                let base_ms = p.get("baseMs").and_then(Value::as_i64).unwrap_or(0);
-                Ok(json!(next_run_ms(&cadence, base_ms)))
             }
             "knowledge.automations.when_of" => Ok(json!(zenith_knowledge::automations::when_of(
                 p.get("task").unwrap_or(&Value::Null)
@@ -945,10 +867,6 @@ impl BackendState {
             "knowledge.brain.extract_wikilinks" => {
                 let md = opt_str(p, "markdown").unwrap_or("");
                 Ok(serde_json::to_value(extract_wikilinks(md))?)
-            }
-            "knowledge.brain.scan" => {
-                let dir = Path::new(req_str(p, "brainDir")?);
-                Ok(serde_json::to_value(scan_brain(dir))?)
             }
             "knowledge.brain.names" => {
                 let proj = Path::new(req_str(p, "project")?);
@@ -1122,12 +1040,6 @@ impl BackendState {
                     opt_str(p, "selected"),
                 ))
             }
-            "knowledge.brain.tag_of" => {
-                Ok(json!(kb_brain::tag_of(opt_str(p, "raw").unwrap_or(""))))
-            }
-            "knowledge.brain.file_name_of" => Ok(json!(kb_brain::file_name_of(
-                opt_str(p, "title").unwrap_or("")
-            ))),
             "knowledge.brain.split_text" => {
                 let (head, body, has) = kb_brain::split_text(opt_str(p, "text").unwrap_or(""));
                 Ok(json!({ "head": head, "body": body, "has": has }))
@@ -1246,28 +1158,6 @@ impl BackendState {
                     replace,
                 ))
             }
-            "knowledge.library.save_preset" => {
-                let presets_dir = Path::new(req_str(p, "presetsDir")?);
-                let spec: PresetDoc =
-                    serde_json::from_value(p.get("spec").cloned().unwrap_or_else(|| json!({})))?;
-                match kb_library::save_preset(presets_dir, &spec) {
-                    Ok(file) => Ok(
-                        json!({ "ok": true, "id": spec.id, "file": file.to_string_lossy().into_owned(), "preset": spec }),
-                    ),
-                    Err(e) => Ok(json!({ "error": e })),
-                }
-            }
-            "knowledge.library.delete_preset" => {
-                let b_presets = Path::new(req_str(p, "builtinPresetsDir")?);
-                let e_presets = Path::new(req_str(p, "extPresetsDir")?);
-                let b_skills = Path::new(req_str(p, "builtinSkillsDir")?);
-                let e_skills = opt_str(p, "extSkillsDir").map(Path::new);
-                let id = req_str(p, "id")?;
-                match kb_library::delete_preset(b_presets, e_presets, b_skills, e_skills, id) {
-                    Ok(reverted) => Ok(json!({ "ok": true, "id": id, "reverted": reverted })),
-                    Err(e) => Ok(json!({ "error": e })),
-                }
-            }
             "knowledge.library.search_skills" => {
                 let builtin = Path::new(req_str(p, "builtinDir")?);
                 let ext = opt_str(p, "extensionDir").map(Path::new);
@@ -1291,7 +1181,14 @@ impl BackendState {
                 let brain = p.get("brain").and_then(Value::as_bool).unwrap_or(false);
                 let limit = opt_usize(p, "limit").unwrap_or(8);
                 let docs = kb_library::load_skills_with_extras(builtin, ext, &extra_skills);
-                let res = kb_library::smart_search_skills(&docs, query, &tags, brain, limit);
+                let mut res = kb_library::smart_search_skills(&docs, query, &tags, brain, limit);
+                // A caller that only lists matches asks for them without the bodies (up to 12 KB each), which
+                // otherwise cross the pipe and are parsed on every send and every skill search.
+                if p.get("slim").and_then(Value::as_bool).unwrap_or(false) {
+                    for k in res.hits.iter_mut().map(|h| &mut h.skill).chain(res.suggestions.iter_mut()) {
+                        k.body.clear();
+                    }
+                }
                 Ok(serde_json::to_value(res)?)
             }
             "knowledge.library.skill_tree" => {
@@ -1349,16 +1246,6 @@ impl BackendState {
                 let ext = opt_str(p, "extSkillsDir").filter(|s| !s.is_empty()).map(Path::new);
                 let id = req_str(p, "id")?;
                 Ok(kb_library::validate_skill(builtin, ext, id))
-            }
-            "knowledge.library.load_studio_skills" => {
-                let studio = opt_str(p, "studioDir").filter(|s| !s.is_empty()).map(Path::new);
-                let fallbacks = opt_str_vec(p, "fallbackIds");
-                let builtin = Path::new(req_str(p, "builtinSkillsDir")?);
-                let ext = opt_str(p, "extSkillsDir").filter(|s| !s.is_empty()).map(Path::new);
-                let extra = p.get("extraSkills").and_then(Value::as_array).cloned().unwrap_or_default();
-                Ok(serde_json::to_value(kb_library::load_studio_skills(
-                    studio, &fallbacks, builtin, ext, &extra,
-                ))?)
             }
             "knowledge.library.search_studio_skills" => {
                 let skills = p.get("skills").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
@@ -1441,12 +1328,6 @@ impl BackendState {
                     obs_dir, obs_id, reason,
                 ))
             }
-            "knowledge.tasks.parse_item" => {
-                let line = opt_str(p, "line").unwrap_or("");
-                let no =
-                    isize::try_from(p.get("no").and_then(Value::as_i64).unwrap_or(0)).unwrap_or(0);
-                Ok(serde_json::to_value(brain_tasks::parse_item(line, no))?)
-            }
             "knowledge.tasks.parse_doc" => {
                 let body = opt_str(p, "body").unwrap_or("");
                 Ok(serde_json::to_value(brain_tasks::parse_doc(body))?)
@@ -1461,15 +1342,13 @@ impl BackendState {
                 let clock = opt_str(p, "clock").unwrap_or("00:00");
                 Ok(json!(brain_tasks::serialize_doc(&doc, log, clock)))
             }
-            "knowledge.tasks.count_of" => {
-                let items: Vec<brain_tasks::BrainTaskItem> =
-                    serde_json::from_value(p.get("items").cloned().unwrap_or_else(|| json!([])))?;
-                Ok(serde_json::to_value(brain_tasks::count_of(&items))?)
-            }
             "knowledge.tasks.progress" => {
                 let items: Vec<brain_tasks::BrainTaskItem> =
                     serde_json::from_value(p.get("items").cloned().unwrap_or_else(|| json!([])))?;
                 Ok(json!(brain_tasks::progress(&items)))
+            }
+            "knowledge.tasks.run" if p.get("aliveFromSwarm").and_then(Value::as_bool) == Some(true) => {
+                self.tasks_run_alive_from_swarm(p)
             }
             "knowledge.tasks.run" => dispatch_knowledge_tasks(p),
             _ if op.starts_with("knowledge.talk.") => dispatch_knowledge_talk(op, p),
@@ -1680,11 +1559,10 @@ impl BackendState {
                     .get("allowOutside")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let guard = self
+                let loc = self
                     .fs_tools
                     .lock()
-                    .map_err(|_| anyhow::anyhow!("FsToolEngine lock poisoned"))?;
-                let loc = guard
+                    .map_err(|_| anyhow::anyhow!("FsToolEngine lock poisoned"))?
                     .locate(
                         root.as_deref(),
                         &extra,
@@ -1696,10 +1574,14 @@ impl BackendState {
                 if loc.outside && !allow_outside {
                     bail!("Path is outside the workspace: {raw_path}");
                 }
-                let out = guard
-                    .list_dir(&loc.abs, &loc.rel, depth)
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
-                Ok(json!({ "rel": loc.rel, "output": out }))
+                // walks run without the engine lock and off the runtime's threads (as glob and grep)
+                let rel = loc.rel.clone();
+                let out = tokio::task::spawn_blocking(move || {
+                    FsToolEngine::list_dir(&loc.abs, &loc.rel, depth)
+                })
+                .await?
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+                Ok(json!({ "rel": rel, "output": out }))
             }
             "tools.fs.glob_files" => {
                 let root = opt_str(p, "root").map(PathBuf::from);
@@ -1718,11 +1600,10 @@ impl BackendState {
                     .unwrap_or(false);
                 let raw_path = opt_str(p, "path").unwrap_or(".");
                 let pattern = req_str(p, "pattern")?;
-                let guard = self
+                let loc = self
                     .fs_tools
                     .lock()
-                    .map_err(|_| anyhow::anyhow!("FsToolEngine lock poisoned"))?;
-                let loc = guard
+                    .map_err(|_| anyhow::anyhow!("FsToolEngine lock poisoned"))?
                     .locate(
                         root.as_deref(),
                         &extra,
@@ -1734,10 +1615,13 @@ impl BackendState {
                 if loc.outside && !allow_outside {
                     bail!("Path is outside the workspace: {raw_path}");
                 }
-                let base = root.as_deref().unwrap_or(&loc.abs);
-                let out = guard
-                    .glob_files(base, &loc.abs, pattern)
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                let base = root.unwrap_or_else(|| loc.abs.clone());
+                let pattern = pattern.to_string();
+                let out = tokio::task::spawn_blocking(move || {
+                    FsToolEngine::glob_files(&base, &loc.abs, &pattern)
+                })
+                .await?
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
                 Ok(json!({ "output": out }))
             }
             "tools.fs.grep" => {
@@ -1764,11 +1648,10 @@ impl BackendState {
                     .unwrap_or(false);
                 let context = opt_usize(p, "context").unwrap_or(0);
                 let files_only = p.get("filesOnly").and_then(Value::as_bool).unwrap_or(false);
-                let guard = self
+                let loc = self
                     .fs_tools
                     .lock()
-                    .map_err(|_| anyhow::anyhow!("FsToolEngine lock poisoned"))?;
-                let loc = guard
+                    .map_err(|_| anyhow::anyhow!("FsToolEngine lock poisoned"))?
                     .locate(
                         root.as_deref(),
                         &extra,
@@ -1780,24 +1663,25 @@ impl BackendState {
                 if loc.outside && !allow_outside {
                     bail!("Path is outside the workspace: {raw_path}");
                 }
-                let base = root.as_deref().unwrap_or(&loc.abs);
-                let out = guard
-                    .grep(
-                        base,
+                // a search over a big tree holds neither the engine lock (every agent's reads and
+                // edits wait on it) nor one of the runtime's few threads
+                let base = root.unwrap_or_else(|| loc.abs.clone());
+                let pattern = pattern.to_string();
+                let include = include.map(str::to_string);
+                let out = tokio::task::spawn_blocking(move || {
+                    FsToolEngine::grep(
+                        &base,
                         &loc.abs,
-                        pattern,
-                        include,
+                        &pattern,
+                        include.as_deref(),
                         ignore_case,
                         context,
                         files_only,
                     )
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                })
+                .await?
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
                 Ok(json!({ "output": out }))
-            }
-            "tools.shell.classify" => {
-                let command = opt_str(p, "command").unwrap_or("");
-                let (risk, reason) = zenith_tools::shell_tools::classify_command_risk(command);
-                Ok(json!({ "risk": risk, "reason": reason }))
             }
             "tools.shell.run" => {
                 let agent_id = opt_str(p, "agentId").unwrap_or("main");
@@ -1893,13 +1777,6 @@ impl BackendState {
                     serde_json::from_value(p.get("entries").cloned().unwrap_or_else(|| json!([])))?;
                 Ok(json!(tools_mcp::format_instructions(&entries)))
             }
-            "tools.mcp.resolve_win_cmd" => {
-                let found = req_str(p, "found")?;
-                let args = opt_str_vec(p, "args");
-                tools_mcp::resolve_win_cmd_quote(found, &args)
-                    .map(|q| json!(q))
-                    .map_err(|e| anyhow::anyhow!("{e}"))
-            }
             "tools.mcp.format_resource_parts" => {
                 let uri = opt_str(p, "uri").unwrap_or("");
                 let contents = p
@@ -1977,14 +1854,22 @@ impl BackendState {
                 let bitmap_b64 = req_str(p, "bitmapBase64")?;
                 let w = opt_usize(p, "w").unwrap_or(0);
                 let h = opt_usize(p, "h").unwrap_or(0);
-                let rect = p.get("rect").and_then(|r| {
+                let rect_of = |r: &Value| {
                     Some((
                         r.get("x").and_then(Value::as_f64)?,
                         r.get("y").and_then(Value::as_f64)?,
                         r.get("w").and_then(Value::as_f64)?,
                         r.get("h").and_then(Value::as_f64)?,
                     ))
-                });
+                };
+                if let Some(list) = p.get("rects").and_then(Value::as_array) {
+                    let rects: Vec<_> = list
+                        .iter()
+                        .map(|r| rect_of(r).unwrap_or((0.0, 0.0, 0.0, 0.0)))
+                        .collect();
+                    return Ok(tools_view_audit::picture_stats_many(bitmap_b64, w, h, &rects));
+                }
+                let rect = p.get("rect").and_then(rect_of);
                 Ok(tools_view_audit::picture_stats(bitmap_b64, w, h, rect))
             }
             "tools.view.format_audit_report" => {
@@ -2057,16 +1942,6 @@ impl BackendState {
                     .unwrap_or_default();
                 Ok(json!(tools_browser::quick_elements_lines(&elements)))
             }
-            "tools.browser.clean_title" => {
-                let raw_title = opt_str(p, "rawTitle").unwrap_or("");
-                let display_url = opt_str(p, "displayUrl").unwrap_or("");
-                let is_newtab = p.get("isNewtab").and_then(Value::as_bool).unwrap_or(false);
-                Ok(json!(tools_browser::clean_title(
-                    raw_title,
-                    display_url,
-                    is_newtab
-                )))
-            }
             "tools.browser.classify_input" => {
                 let raw_url = opt_str(p, "url").unwrap_or("");
                 let raw_path = opt_str(p, "path").unwrap_or("");
@@ -2106,18 +1981,6 @@ impl BackendState {
             "tools.browser.theme_script" => Ok(json!(tools_browser::theme_script(
                 opt_str(p, "theme").unwrap_or("dark")
             ))),
-            "tools.browser.clamp_bounds" => Ok(tools_browser::clamp_bounds(p)),
-            "tools.browser.state" => Ok(tools_browser::browser_state(p)),
-            "tools.browser.snapshot_payload" => Ok(tools_browser::snapshot_payload(
-                p,
-                opt_usize(p, "offset").unwrap_or(0),
-                opt_usize(p, "maxChars").unwrap_or(6000),
-            )),
-            "tools.browser.slice_snapshot_text" => Ok(tools_browser::slice_snapshot_text(
-                opt_str(p, "text").unwrap_or(""),
-                opt_usize(p, "offset").unwrap_or(0),
-                opt_usize(p, "maxChars").unwrap_or(6000),
-            )),
             _ if op.starts_with("tools.browser.session.") => {
                 let sid = p.get("sid").and_then(Value::as_u64).unwrap_or(0);
                 let mut map = self
@@ -2165,18 +2028,6 @@ impl BackendState {
             .map_err(|e| anyhow::anyhow!("{e}")),
             "tools.mcp.resolve_runner" => {
                 tools_mcp::resolve_mcp_runner(p).map_err(|e| anyhow::anyhow!("{e}"))
-            }
-            "tools.mcp.normalize_tools" => {
-                let batch = p.get("batch").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-                Ok(Value::Array(tools_mcp::normalize_tools(batch)))
-            }
-            "tools.mcp.normalize_resources" => {
-                let batch = p.get("batch").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-                Ok(Value::Array(tools_mcp::normalize_resources(batch)))
-            }
-            "tools.mcp.normalize_templates" => {
-                let batch = p.get("batch").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-                Ok(Value::Array(tools_mcp::normalize_templates(batch)))
             }
             "tools.mcp.normalize_resource_contents" => {
                 let batch = p.get("contents").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
@@ -2240,16 +2091,6 @@ fn dispatch_core(op: &str, p: &Value) -> Result<Value> {
             };
             Ok(json!(decode_text(&bytes)))
         }
-        "core.safe_head" => {
-            let text = opt_str(p, "text").unwrap_or("");
-            let max_bytes = opt_usize(p, "maxBytes").unwrap_or(1500);
-            Ok(json!(safe_head(text, max_bytes)))
-        }
-        "core.safe_tail" => {
-            let text = opt_str(p, "text").unwrap_or("");
-            let max_bytes = opt_usize(p, "maxBytes").unwrap_or(1500);
-            Ok(json!(safe_tail(text, max_bytes)))
-        }
         "core.write_atomic" => {
             let target = Path::new(req_str(p, "path")?);
             let bytes = if let Some(b64) = opt_str(p, "dataBase64") {
@@ -2303,41 +2144,12 @@ fn dispatch_core(op: &str, p: &Value) -> Result<Value> {
         "core.vision.guess" => Ok(json!(core_vision::guess_vision(
             opt_str(p, "id").unwrap_or("")
         ))),
-        "core.vision.can_see" => {
-            let model = p.get("model").filter(|v| !v.is_null());
-            let learned = p.get("learned").and_then(Value::as_bool);
-            let declared = p.get("declared").and_then(Value::as_bool);
-            Ok(json!(core_vision::can_see(model, learned, declared)))
-        }
         "core.vision.refused" => Ok(json!(core_vision::is_refusal(
             opt_str(p, "text").unwrap_or("")
         ))),
         "core.vision.check_picture_png" => Ok(core_vision::check_picture_png(
             opt_str(p, "digits").unwrap_or("1234"),
         )),
-        "core.vision.plan_describers" => {
-            let models = p
-                .get("models")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let limited = opt_str_vec(p, "limited");
-            let learned: BTreeMap<String, bool> = p
-                .get("learned")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()?
-                .unwrap_or_default();
-            let declared: BTreeMap<String, bool> = p
-                .get("declared")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()?
-                .unwrap_or_default();
-            Ok(core_vision::plan_describers(
-                &models, &limited, &learned, &declared,
-            ))
-        }
         "core.vision.canvas_decode_script" => Ok(json!(core_vision::canvas_decode_script(
             opt_str(p, "dataUrl").unwrap_or(""),
             p.get("isSvg").and_then(Value::as_bool).unwrap_or(false),
@@ -2489,12 +2301,6 @@ fn dispatch_core(op: &str, p: &Value) -> Result<Value> {
                 .map_or(&[][..], Vec::as_slice),
             p.get("uiErrors").unwrap_or(&Value::Null),
         )),
-        "core.meta.studio_file_op" => Ok(core_meta::studio_file_op(
-            opt_str(p, "op").unwrap_or(""),
-            Path::new(opt_str(p, "root").unwrap_or("")),
-            opt_str(p, "rel").unwrap_or(""),
-            p.get("content").and_then(Value::as_str),
-        )),
         "core.meta.tray_automation_label" => Ok(json!(core_meta::tray_automation_label(
             usize::try_from(p.get("count").and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0),
         ))),
@@ -2634,10 +2440,6 @@ fn dispatch_vcs(op: &str, p: &Value) -> Result<Value> {
 #[allow(clippy::too_many_lines)]
 fn dispatch_studios(op: &str, p: &Value) -> Result<Value> {
     match op {
-        "studios.list" => Ok(serde_json::to_value(registry::list())?),
-        "studios.get" => Ok(serde_json::to_value(registry::get(
-            opt_str(p, "id").unwrap_or("base"),
-        ))?),
         "studios.validate.design_md" => {
             let src = opt_str(p, "source").unwrap_or("");
             Ok(serde_json::to_value(validate_design_md(src))?)
@@ -2647,37 +2449,6 @@ fn dispatch_studios(op: &str, p: &Value) -> Result<Value> {
             let kind = opt_str(p, "requestedKind").unwrap_or("");
             Ok(serde_json::to_value(validate_html_artifact(html, kind))?)
         }
-        "studios.brand.hex_to_rgb" => {
-            let rgb = hex_to_rgb(req_str(p, "hex")?);
-            Ok(json!({ "r": rgb.r, "g": rgb.g, "b": rgb.b }))
-        }
-        "studios.brand.rgb_to_hex" => {
-            let rgb = Rgb {
-                r: u8::try_from(p.get("r").and_then(Value::as_u64).unwrap_or(0).min(255))?,
-                g: u8::try_from(p.get("g").and_then(Value::as_u64).unwrap_or(0).min(255))?,
-                b: u8::try_from(p.get("b").and_then(Value::as_u64).unwrap_or(0).min(255))?,
-            };
-            Ok(json!(rgb_to_hex(rgb)))
-        }
-        "studios.brand.rgb_to_hsl" => {
-            let rgb = Rgb {
-                r: u8::try_from(p.get("r").and_then(Value::as_u64).unwrap_or(0).min(255))?,
-                g: u8::try_from(p.get("g").and_then(Value::as_u64).unwrap_or(0).min(255))?,
-                b: u8::try_from(p.get("b").and_then(Value::as_u64).unwrap_or(0).min(255))?,
-            };
-            let hsl = rgb_to_hsl(rgb);
-            Ok(json!({ "h": hsl.h, "s": hsl.s, "l": hsl.l }))
-        }
-        "studios.brand.hsl_to_rgb" => {
-            let hsl = Hsl {
-                h: p.get("h").and_then(Value::as_f64).unwrap_or(0.0),
-                s: p.get("s").and_then(Value::as_f64).unwrap_or(0.0),
-                l: p.get("l").and_then(Value::as_f64).unwrap_or(0.0),
-            };
-            let rgb = hsl_to_rgb(hsl);
-            Ok(json!({ "r": rgb.r, "g": rgb.g, "b": rgb.b }))
-        }
-        "studios.brand.luminance" => Ok(json!(luminance(req_str(p, "hex")?))),
         "studios.brand.contrast_ratio" => {
             Ok(json!(contrast_ratio(req_str(p, "a")?, req_str(p, "b")?)))
         }
@@ -2715,78 +2486,17 @@ fn dispatch_studios(op: &str, p: &Value) -> Result<Value> {
             let seed = serde_json::from_value(p.get("seed").cloned().unwrap_or_else(|| json!({})))?;
             Ok(json!(build_variables_css(&seed)))
         }
-        "studios.brand.build_design_md" => {
-            let seed = serde_json::from_value(p.get("seed").cloned().unwrap_or_else(|| json!({})))?;
-            let css = opt_str(p, "cssText").unwrap_or("");
-            Ok(json!(build_design_md(&seed, css)))
-        }
-        "studios.brand.build_kit_html" => {
-            let seed = serde_json::from_value(p.get("seed").cloned().unwrap_or_else(|| json!({})))?;
-            let css = opt_str(p, "cssText").unwrap_or("");
-            Ok(json!(build_kit_html(&seed, css)))
-        }
-        "studios.brand.build_tokens_json" => {
-            let seed = serde_json::from_value(p.get("seed").cloned().unwrap_or_else(|| json!({})))?;
-            Ok(json!(build_tokens_json(&seed)))
-        }
         "studios.brand.generate_system" => {
             let opts = p.get("opts").unwrap_or(&Value::Null);
             let fetched = opt_str(p, "fetchedHtml").unwrap_or("");
             let root = opt_str(p, "root").filter(|s| !s.is_empty()).map(Path::new);
             Ok(zenith_studios::brand_engine::generate_brand_system(opts, fetched, root))
         }
-        "studios.bridge.inject" => {
-            let html = opt_str(p, "html").unwrap_or("");
-            Ok(json!(inject_preview_bridge(html)))
-        }
-        "studios.prompt.build" => {
-            let input: DesignPromptInput = serde_json::from_value(p.clone())?;
-            Ok(json!(build_design_prompt(&input)))
-        }
-        "studios.prompt.content" => {
-            let model = opt_str(p, "model").unwrap_or("");
-            let plan = p.get("plan").and_then(Value::as_bool).unwrap_or(false);
-            let goal = p.get("goal").and_then(Value::as_bool).unwrap_or(false);
-            Ok(json!(zenith_studios::prompt::build_content_prompt(model, plan, goal)))
-        }
         "studios.prompt.automation" => {
             let model = opt_str(p, "model").unwrap_or("");
             let plan = p.get("plan").and_then(Value::as_bool).unwrap_or(false);
             let goal = p.get("goal").and_then(Value::as_bool).unwrap_or(false);
             Ok(json!(zenith_studios::prompt::build_automation_prompt(model, plan, goal)))
-        }
-        "studios.scaffolds.read_tokens" => {
-            let root = opt_str(p, "root").map(Path::new);
-            Ok(serde_json::to_value(read_active_tokens(root))?)
-        }
-        "studios.scaffolds.build" => {
-            let tpl = req_str(p, "template")?;
-            let root = opt_str(p, "root").map(Path::new);
-            let opts: ScaffoldOptions =
-                serde_json::from_value(p.get("opts").cloned().unwrap_or_else(|| json!({})))?;
-            let html = match tpl {
-                "slides" => build_slides_scaffold(&opts, root),
-                "animation" => build_animation_scaffold(&opts, root),
-                "website" => build_website_scaffold(&opts, root),
-                "document" => build_document_scaffold(&opts),
-                _ => bail!("Unknown scaffold template: {tpl}"),
-            };
-            Ok(json!(html))
-        }
-        "studios.preview.scan" => {
-            let root = opt_str(p, "root").map(Path::new);
-            Ok(serde_json::to_value(scan_workspace_previews(root))?)
-        }
-        "studios.preview.inspect" => {
-            let html = opt_str(p, "html").unwrap_or("");
-            Ok(serde_json::to_value(inspect_html_file(html))?)
-        }
-        "studios.preview.tweak" => {
-            let html = req_str(p, "html")?;
-            let patch = p.get("tweaks").cloned().unwrap_or_else(|| json!({}));
-            let (updated, tweaks) =
-                patch_html_tweaks(html, &patch).map_err(|e| anyhow::anyhow!("{e}"))?;
-            Ok(json!({ "html": updated, "tweaks": tweaks }))
         }
         "studios.docs.parse" => {
             let md = opt_str(p, "md").unwrap_or("");
@@ -2816,71 +2526,6 @@ fn dispatch_studios(op: &str, p: &Value) -> Result<Value> {
             let md = opt_str(p, "md").unwrap_or("");
             let limit = opt_usize(p, "limit").unwrap_or(3800);
             Ok(json!(design_docs::brief(desc, md, limit)))
-        }
-        "studios.components.token_files" => {
-            let root = Path::new(req_str(p, "root")?);
-            let files: Vec<String> = find_workspace_token_files(root)
-                .into_iter()
-                .map(|f| f.to_string_lossy().into_owned())
-                .collect();
-            Ok(serde_json::to_value(files)?)
-        }
-        "studios.components.tokens_css" => {
-            let root = opt_str(p, "root").map(Path::new);
-            Ok(json!(read_workspace_tokens_css(root)))
-        }
-        "studios.components.inject_tokens" => {
-            let html = opt_str(p, "html").unwrap_or("");
-            let root = opt_str(p, "root").map(Path::new);
-            Ok(json!(inject_workspace_tokens(html, root)))
-        }
-        "studios.components.save" => {
-            let lib_dir = Path::new(req_str(p, "libDir")?);
-            let root = opt_str(p, "workspaceRoot").map(Path::new);
-            let comp: DesignComponent =
-                serde_json::from_value(p.get("input").cloned().unwrap_or_else(|| json!({})))?;
-            let saved = save_component(lib_dir, comp, root).map_err(|e| anyhow::anyhow!("{e}"))?;
-            Ok(serde_json::to_value(saved)?)
-        }
-        "studios.components.list" => {
-            let lib_dir = Path::new(req_str(p, "libDir")?);
-            let root = opt_str(p, "workspaceRoot").map(Path::new);
-            Ok(serde_json::to_value(list_components(lib_dir, root))?)
-        }
-        "studios.components.list_full" => {
-            let lib_dir = Path::new(req_str(p, "libDir")?);
-            let root = opt_str(p, "workspaceRoot").map(Path::new);
-            Ok(studio_components::list_components_full(lib_dir, root))
-        }
-        "studios.components.get_full" => {
-            let lib_dir = Path::new(req_str(p, "libDir")?);
-            let key = opt_str(p, "idOrName").unwrap_or("");
-            let root = opt_str(p, "workspaceRoot").map(Path::new);
-            Ok(studio_components::get_component_full(lib_dir, key, root))
-        }
-        "studios.components.use_full" => {
-            let lib_dir = Path::new(req_str(p, "libDir")?);
-            let key = opt_str(p, "idOrName").unwrap_or("");
-            let root = opt_str(p, "workspaceRoot").map(Path::new);
-            let target_rel = opt_str(p, "targetRel");
-            Ok(studio_components::use_component_full(
-                lib_dir, key, root, target_rel,
-            ))
-        }
-        "studios.components.remove_full" => {
-            let lib_dir = Path::new(req_str(p, "libDir")?);
-            let key = opt_str(p, "idOrName").unwrap_or("");
-            let root = opt_str(p, "workspaceRoot").map(Path::new);
-            Ok(studio_components::remove_component_full(lib_dir, key, root))
-        }
-        "studios.components.preview_html" => {
-            let comp: DesignComponent =
-                serde_json::from_value(p.get("comp").cloned().unwrap_or_else(|| json!({})))?;
-            let root = opt_str(p, "workspaceRoot").map(Path::new);
-            Ok(json!(wrap_component_preview(&comp, root)))
-        }
-        "studios.designs.strip_frontmatter" => {
-            Ok(json!(strip_frontmatter(opt_str(p, "md").unwrap_or(""))))
         }
         "studios.designs.list_all" => {
             let builtin = Path::new(req_str(p, "builtinDir")?);
@@ -2944,14 +2589,6 @@ fn dispatch_studios(op: &str, p: &Value) -> Result<Value> {
                 custom, id, &rec, &png, sub,
             ))
         }
-        "studios.designs.save_bundle" => {
-            let bundle_dir = Path::new(req_str(p, "bundleDir")?);
-            let ws_root = Path::new(req_str(p, "workspaceRoot")?);
-            let rel = req_str(p, "designDirRel")?;
-            let files =
-                save_bundle(bundle_dir, ws_root, rel).map_err(|e| anyhow::anyhow!("{e}"))?;
-            Ok(serde_json::to_value(files)?)
-        }
         "studios.designs.update_meta" => {
             let designs_dir = Path::new(req_str(p, "designsDir")?);
             let id = req_str(p, "id")?;
@@ -2967,19 +2604,10 @@ fn dispatch_studios(op: &str, p: &Value) -> Result<Value> {
             let id = req_str(p, "id")?;
             Ok(json!(remove_design(designs_dir, id)))
         }
-        "studios.designs.scan_dirs" => {
-            let root = Path::new(req_str(p, "workspaceRoot")?);
-            Ok(Value::Array(studio_designs::scan_project_design_dirs(root)))
-        }
         "studios.designs.pick_open_path" => {
             let root = Path::new(req_str(p, "workspaceRoot")?);
             let prefer = opt_str(p, "preferDir").unwrap_or("");
             Ok(json!(studio_designs::pick_open_path(root, prefer)))
-        }
-        "studios.designs.resolve_workspace" => {
-            let rec = p.get("rec").unwrap_or(&Value::Null);
-            let projs = p.get("projects").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-            Ok(studio_designs::resolve_design_workspace(rec, projs))
         }
         "studios.designs.systems_list" => {
             let custom = p.get("custom").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
@@ -3003,52 +2631,12 @@ fn dispatch_studios(op: &str, p: &Value) -> Result<Value> {
             p.get("raw").unwrap_or(&Value::Null),
             p.get("nowMs").and_then(Value::as_u64).unwrap_or(0),
         )),
-        "studios.tools.call" => {
-            let name = req_str(p, "name")?;
-            let args = p.get("args").unwrap_or(&Value::Null);
-            let root = opt_str(p, "root").filter(|s| !s.is_empty()).map(Path::new);
-            let lib_dir = Path::new(req_str(p, "libDir")?);
-            Ok(zenith_studios::preview::call_design_tool(name, args, root, lib_dir))
-        }
         "studios.designs.plan_open_system" => {
             let custom = p.get("custom").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
             let projs = p.get("projects").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
             let custom_dir = Path::new(req_str(p, "customDir")?);
             let req = p.get("req").unwrap_or(&Value::Null);
             Ok(studio_designs::plan_open_system(custom, projs, custom_dir, req))
-        }
-        "studios.remotion.status" => {
-            let root = opt_str(p, "root").filter(|s| !s.is_empty()).map(Path::new);
-            let project_dir = opt_str(p, "projectDir").filter(|s| !s.is_empty());
-            Ok(serde_json::to_value(
-                zenith_studios::remotion::inspect_remotion_project(root, project_dir),
-            )?)
-        }
-        "studios.remotion.init" => {
-            let root = Path::new(req_str(p, "root")?);
-            let opts: zenith_studios::remotion::RemotionInitOptions =
-                serde_json::from_value(p.get("args").cloned().unwrap_or_else(|| json!({})))
-                    .unwrap_or_default();
-            match zenith_studios::remotion::scaffold_remotion_project(root, &opts) {
-                Ok(rep) => Ok(serde_json::to_value(rep)?),
-                Err(e) => Ok(json!({ "ok": false, "error": e })),
-            }
-        }
-        "studios.remotion.validate" => {
-            let root = Path::new(req_str(p, "root")?);
-            let project_dir = opt_str(p, "projectDir").filter(|s| !s.is_empty());
-            Ok(serde_json::to_value(
-                zenith_studios::remotion::audit_remotion_project(root, project_dir),
-            )?)
-        }
-        "studios.remotion.plan_cli" => {
-            let action = req_str(p, "action")?;
-            let root = Path::new(req_str(p, "root")?);
-            let args = p.get("args").unwrap_or(&Value::Null);
-            match zenith_studios::remotion::plan_remotion_cli(action, root, args) {
-                Ok(plan) => Ok(json!({ "ok": true, "plan": plan })),
-                Err(e) => Ok(json!({ "ok": false, "error": e })),
-            }
         }
         "studios.skillcreator.scaffold" => {
             let id = opt_str(p, "id").unwrap_or("");
@@ -3193,6 +2781,10 @@ fn dispatch_swarm_stateless(op: &str, p: &Value) -> Result<Value> {
             let text = opt_str(p, "text").unwrap_or("");
             let agents = p.get("agents").cloned().unwrap_or_else(|| json!([]));
             let team = p.get("team").cloned().unwrap_or(Value::Null);
+            // held until the save is written
+            let Some(_turn) = team_save_turn(dir, session, p) else {
+                return Ok(json!(true));
+            };
             Ok(json!(swarm_team_save::save(
                 dir, session, text, &agents, &team
             )))
@@ -3200,6 +2792,7 @@ fn dispatch_swarm_stateless(op: &str, p: &Value) -> Result<Value> {
         "swarm.team_save.take" => {
             let dir = Path::new(req_str(p, "dir")?);
             let session = opt_str(p, "session").unwrap_or("");
+            let _turn = team_save_turn(dir, session, p);
             Ok(swarm_team_save::take(dir, session))
         }
         "swarm.wires.anthropic_turns" => {
@@ -3213,22 +2806,6 @@ fn dispatch_swarm_stateless(op: &str, p: &Value) -> Result<Value> {
         "swarm.wires.build" => {
             let wire_id = req_str(p, "wireId")?;
             Ok(swarm_wires::build_request(wire_id, p))
-        }
-        "swarm.wires.remap" => {
-            let wire_id = req_str(p, "wireId")?;
-            let body = p.get("body").cloned().unwrap_or_else(|| json!({}));
-            let msgs = req_array(p, "messages")?;
-            let system = opt_str(p, "system").unwrap_or("");
-            Ok(swarm_wires::remap_body(wire_id, &body, &msgs, system))
-        }
-        "swarm.wires.openai_usage" => {
-            let u = p.get("usage").cloned().unwrap_or_else(|| json!({}));
-            Ok(swarm_wires::openai_usage(&u))
-        }
-        "swarm.wires.sse_step" => {
-            let wire_id = opt_str(p, "wireId").unwrap_or("openai");
-            let ev = p.get("ev").unwrap_or(&Value::Null);
-            Ok(swarm_wires::sse_step(wire_id, ev))
         }
         "swarm.decision.clean_prefs" => {
             let raw = p.get("raw").cloned().unwrap_or(Value::Null);
@@ -3293,9 +2870,6 @@ fn dispatch_harness_prompts(op: &str, p: &Value) -> Result<Value> {
         "harness.prompts.standing" => Ok(json!(harness_prompts::standing(
             opt_str(p, "text").unwrap_or("")
         ))),
-        "harness.prompts.standing_changed" => Ok(json!(harness_prompts::standing_changed(
-            opt_str(p, "text").unwrap_or("")
-        ))),
         "harness.prompts.resumed" => Ok(json!(harness_prompts::resumed(
             opt_str(p, "reason").unwrap_or(""),
             p.get("remembered")
@@ -3314,9 +2888,6 @@ fn dispatch_harness_prompts(op: &str, p: &Value) -> Result<Value> {
             u32::try_from(p.get("round").and_then(Value::as_u64).unwrap_or(1)).unwrap_or(1),
             u32::try_from(p.get("max").and_then(Value::as_u64).unwrap_or(1)).unwrap_or(1),
         ))),
-        "harness.prompts.talk_words" => Ok(json!(harness_prompts::talk_words(
-            opt_str(p, "text").unwrap_or("")
-        ))),
         "harness.prompts.brain_todo" => Ok(json!(harness_prompts::brain_todo(
             opt_str(p, "text").unwrap_or("")
         ))),
@@ -3331,16 +2902,6 @@ fn dispatch_harness_prompts(op: &str, p: &Value) -> Result<Value> {
             opt_str(p, "digest").unwrap_or(""),
             opt_str(p, "todo").unwrap_or(""),
             opt_str(p, "skills").unwrap_or(""),
-        ))),
-        "harness.prompts.brain_open" => Ok(json!(harness_prompts::brain_open_prompt(
-            p.get("left")
-                .and_then(Value::as_array)
-                .map_or(&[][..], Vec::as_slice),
-        ))),
-        "harness.prompts.talk_open" => Ok(json!(harness_prompts::talk_open_prompt(
-            p.get("list")
-                .and_then(Value::as_array)
-                .map_or(&[][..], Vec::as_slice),
         ))),
         "harness.prompts.todo_open" => Ok(json!(harness_prompts::todo_open_prompt(
             p.get("left")
@@ -3361,7 +2922,6 @@ fn dispatch_harness(op: &str, p: &Value) -> Result<Value> {
             Ok(serde_json::to_value(declared_for_role(&input))?)
         }
         "harness.defs.shared_core" => Ok(shared_core_defs()),
-        "harness.defs.design_studio" => Ok(Value::Array(design_studio_defs())),
         "harness.describe" => {
             let studio = opt_str(p, "studio").unwrap_or("base");
             let name = req_str(p, "name")?;
@@ -3473,15 +3033,6 @@ fn dispatch_plugins(op: &str, p: &Value) -> Result<Value> {
             let repo = req_str(p, "repo")?;
             let part = opt_str(p, "part");
             Ok(json!(plugin_store::id_for(owner, repo, part)))
-        }
-        "plugins.store.prefixed_id" => {
-            let name = opt_str(p, "name").unwrap_or("");
-            let fallback = opt_str(p, "fallback").unwrap_or("mcp");
-            let max_base = opt_usize(p, "maxBase").unwrap_or(40);
-            let seed = opt_str(p, "seed").unwrap_or("");
-            Ok(json!(plugin_store::prefixed_id(
-                name, fallback, max_base, seed
-            )))
         }
         "plugins.store.safe_relative" => Ok(json!(plugin_store::safe_relative(
             opt_str(p, "path").unwrap_or("")
@@ -3617,30 +3168,12 @@ fn dispatch_plugins(op: &str, p: &Value) -> Result<Value> {
             let extra = p.get("extra").filter(|v| !v.is_null());
             plugin_inspect::inspect_package(root, extra).map_err(|e| anyhow::anyhow!("{e}"))
         }
-        "plugins.store.sparse_literal" => {
-            let rel = opt_str(p, "rel").unwrap_or("");
-            let dir = p.get("dir").and_then(Value::as_bool).unwrap_or(false);
-            Ok(json!(plugin_inspect::sparse_literal(rel, dir)))
-        }
-        "plugins.store.package_patterns" => {
-            let pkg = p.get("pkg").unwrap_or(&Value::Null);
-            Ok(
-                plugin_inspect::package_patterns(pkg).map_or(Value::Null, |v| {
-                    serde_json::to_value(v).unwrap_or(Value::Null)
-                }),
-            )
-        }
         "plugins.store.prune_to" => {
             let dir = Path::new(req_str(p, "dir")?);
             let patterns = opt_str_vec(p, "patterns");
             plugin_inspect::prune_to(dir, &patterns)
                 .map(|()| json!(true))
                 .map_err(|e| anyhow::anyhow!("{e}"))
-        }
-        "plugins.store.sanitize_record" => {
-            let raw = p.get("raw").unwrap_or(&Value::Null);
-            let root = Path::new(req_str(p, "root")?);
-            Ok(plugin_inspect::sanitize_record(raw, root).unwrap_or(Value::Null))
         }
         "plugins.store.read_registry" => zenith_plugins::store::read_registry(
             Path::new(req_str(p, "root")?),
@@ -3677,26 +3210,6 @@ fn dispatch_plugins(op: &str, p: &Value) -> Result<Value> {
             let input = p.get("input").unwrap_or(&Value::Null);
             plugin_inspect::validate_npm_mcp(input).map_err(|e| anyhow::anyhow!("{e}"))
         }
-        "plugins.runtime.parse_frontmatter" => {
-            let text = opt_str(p, "text").unwrap_or("");
-            Ok(serde_json::to_value(plugin_runtime::parse_frontmatter(
-                text,
-            ))?)
-        }
-        "plugins.runtime.scan_markdown_tree" => {
-            let root = Path::new(req_str(p, "root")?);
-            let rels = opt_str_vec(p, "rels");
-            plugin_runtime::scan_markdown_tree(root, &rels)
-                .map_err(|e| anyhow::anyhow!("{e}"))
-                .and_then(|v| Ok(serde_json::to_value(v)?))
-        }
-        "plugins.runtime.required_inject" => {
-            let inject = p.get("inject").unwrap_or(&Value::Null);
-            let ok: BTreeSet<String> = opt_str_vec(p, "ok").into_iter().collect();
-            plugin_runtime::required_inject(inject, &ok)
-                .map(|v| json!(v))
-                .map_err(|e| anyhow::anyhow!("{e}"))
-        }
         "plugins.runtime.to_json_schema" => {
             let params = p.get("parameters").unwrap_or(&Value::Null);
             plugin_runtime::to_json_schema(params).map_err(|e| anyhow::anyhow!("{e}"))
@@ -3714,31 +3227,12 @@ fn dispatch_plugins(op: &str, p: &Value) -> Result<Value> {
                 .map(|s| json!(s))
                 .map_err(|e| anyhow::anyhow!("{e}"))
         }
-        "plugins.runtime.read_assets" => {
-            let root = Path::new(req_str(p, "root")?);
-            let rels = opt_str_vec(p, "rels");
-            let kind = req_str(p, "kind")?;
-            plugin_runtime::read_plugin_assets(root, &rels, kind)
-                .map(|v| json!(v))
-                .map_err(|e| anyhow::anyhow!("{e}"))
-        }
         "plugins.runtime.normalize_skill" => {
             let plugin_id = req_str(p, "pluginId")?;
             let raw = p.get("raw").unwrap_or(&Value::Null);
             let fallback_id = opt_str(p, "fallbackId").unwrap_or("");
             let existing: BTreeSet<String> = opt_str_vec(p, "existingIds").into_iter().collect();
             plugin_runtime::normalize_skill(plugin_id, raw, fallback_id, &existing)
-                .map(|o| o.unwrap_or(Value::Null))
-                .map_err(|e| anyhow::anyhow!("{e}"))
-        }
-        "plugins.runtime.normalize_preset" => {
-            let plugin_id = req_str(p, "pluginId")?;
-            let raw = p.get("raw").unwrap_or(&Value::Null);
-            let fallback_id = opt_str(p, "fallbackId").unwrap_or("");
-            let own: BTreeSet<String> = opt_str_vec(p, "ownSkills").into_iter().collect();
-            let builtins: BTreeSet<String> = opt_str_vec(p, "builtinSkills").into_iter().collect();
-            let existing: BTreeSet<String> = opt_str_vec(p, "existingIds").into_iter().collect();
-            plugin_runtime::normalize_preset(plugin_id, raw, fallback_id, &own, &builtins, &existing)
                 .map(|o| o.unwrap_or(Value::Null))
                 .map_err(|e| anyhow::anyhow!("{e}"))
         }
@@ -3880,10 +3374,6 @@ fn dispatch_knowledge_talk(op: &str, p: &Value) -> Result<Value> {
         "knowledge.talk.parse_thread" => {
             Ok(serde_json::to_value(kb_talk::parse_thread(opt_str(p, "body").unwrap_or("")))?)
         }
-        "knowledge.talk.entry_line" => {
-            let entry: kb_talk::TalkEntry = serde_json::from_value(p.get("entry").cloned().unwrap_or_else(|| json!({})))?;
-            Ok(json!(kb_talk::entry_line(&entry)))
-        }
         "knowledge.talk.status_of" => {
             let entries: Vec<kb_talk::TalkEntry> = serde_json::from_value(p.get("entries").cloned().unwrap_or_else(|| json!([])))?;
             Ok(json!(kb_talk::status_of(&entries)))
@@ -3944,10 +3434,6 @@ fn dispatch_tools_oauth_and_portions(op: &str, p: &Value) -> Result<Value> {
         "tools.oauth.canonical" => Ok(json!(tools_oauth::canonical_resource(
             opt_str(p, "url").unwrap_or(""),
         ))),
-        "tools.oauth.check_endpoint" => match tools_oauth::check_endpoint(opt_str(p, "url").unwrap_or("")) {
-            Ok(u) => Ok(json!({ "ok": true, "url": u })),
-            Err(e) => Ok(json!({ "ok": false, "error": e })),
-        },
         "tools.oauth.discovery_urls" => {
             let kind = opt_str(p, "kind").unwrap_or("prm");
             let origin = opt_str(p, "origin").unwrap_or("");
@@ -4168,6 +3654,11 @@ fn dispatch_knowledge_tasks(p: &Value) -> Result<Value> {
             let v = brain_tasks::open_for(project, &st, agent, &alive_map);
             (v, Vec::new())
         }
+        // Everything a swarm snapshot shows, for all agents in one call: open items, free work and to-dos.
+        "views" => (
+            brain_tasks::views(project, &st, &opt_str_vec(p, "agents"), &alive_map),
+            Vec::new(),
+        ),
         "freeFor" => {
             let agent = opt_str(p, "agent").unwrap_or("");
             (
@@ -4290,4 +3781,28 @@ fn dispatch_knowledge_tasks(p: &Value) -> Result<Value> {
         "result": result,
         "events": events,
     }))
+}
+
+/// Team saves of one chat, in the order the app made them. The app saves while a team works without waiting
+/// for the answer (team-save.cjs), so a save can reach the backend after a newer one, or after the chat's
+/// take; each carries the app's sequence number, and one older than what was already written or taken is
+/// dropped. The guard holds the lock for the write, so two saves of one chat never write at once.
+/// `None` means skip; a request without a number (an older app) always goes through.
+fn team_save_turn(
+    dir: &Path,
+    session: &str,
+    p: &Value,
+) -> Option<std::sync::MutexGuard<'static, std::collections::HashMap<String, u64>>> {
+    static SEEN: std::sync::LazyLock<Mutex<std::collections::HashMap<String, u64>>> =
+        std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(seq) = p.get("seq").and_then(Value::as_u64) {
+        let key = format!("{}\u{0}{session}", dir.display());
+        let last = seen.entry(key).or_insert(0);
+        if seq < *last {
+            return None;
+        }
+        *last = seq;
+    }
+    Some(seen)
 }

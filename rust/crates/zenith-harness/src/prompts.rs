@@ -80,7 +80,6 @@ pub fn solo_prompt() -> String {
     [
         "You are an AI agent powered by Zenith, running on the {{model}} model. Own the whole job end to end.",
         "Answer questions and small asks directly; for real work, look at the relevant files first, then act. When key choices depend on the user (scope, style, stack, format), call ask_user with clickable options instead of guessing.",
-        "Before your first write, command or agent, call goal_set (end state + 1-4 checks), in the same step as your other calls.",
         "Verify the real entry point and edge cases before you say it works. Finish with what you delivered, how to check it, and what is open.",
         "Commands: /design -> design_use; /design-creator -> style guide + sample + design_save; /skill-creator -> get_skill { id: \"skill-creator\" } + skill_save; /managers -> manager_* tools.",
         QUALITY,
@@ -145,7 +144,7 @@ pub fn portion_prompt() -> String {
 // `packages/core/src/session/compaction.ts` (MIT) and Zenith `P.COMPACT`.
 pub fn compact_prompt() -> String {
     [
-        "Condense the conversation above into a structured checkpoint another agent can resume from without losing essential context.",
+        "Condense the conversation in the message below into a structured checkpoint another agent can resume from without losing essential context.",
         "Output ONLY these Markdown sections in order using terse single-line bullets (\"(none)\" for empty sections; no preamble, no tool calls, no mention of compaction):",
         "## Objective\n- original and updated user goals; preserve exact wording for unanswered requests",
         "## Requirements & Decisions\n- stated constraints, preferences, scope boundaries, and decisions made (with why)",
@@ -323,14 +322,17 @@ pub fn brain_prompt_text(
     skills: &str,
 ) -> String {
     const HEAD_1: &str = "Brain mode is on. This project's brain is an Obsidian-style vault of short Markdown notes joined by [[links]]. It holds project knowledge and task lists, and the user watches it grow as a graph.";
-    const HEAD_2: &str = "The brain is the todo list; there is no todo_write. The lists are files in Tasks/, checklists whose lines read `- [ ] T3 what to do @owner (after T1) \u{2192} result` ([ ] open, [/] being worked on, [x] done, [!] blocked). brain_tasks reads them; brain_task claims an item before you start it, ticks it done with the result once checked, blocks it with the reason and adds missing work. The user sees the lists in the graph and may tick them too.";
+    const HEAD_2: &str = "The brain is the todo list; there is no todo_write. The lists are files in Tasks/, checklists whose lines read `- [ ] T3 what to do @owner (after T1) \u{2192} result` ([ ] open, [/] being worked on, [x] done, [!] blocked). The user sees the lists in the graph and may tick them too.";
+    const TASK_USE: &str = "brain_tasks reads them; brain_task claims an item before you start it, ticks it done with the result once checked, blocks it with the reason and adds missing work.";
     const MEM_1: &str = "Read first, when you get the task, before you change an area you have not touched, before you decide, before you ask the user and when an error repeats: brain_search the nouns of the task (it covers every brain of the project) and name the notes you used, or say \"nothing recorded\".";
     const MEM_2: &str = "Write as you work, in the same step: a decision and why, a verified fact, a command that worked, a surprise that cost time, a source that settled a question. One brain_write per thing; update the note that covers it; under 140 lines.";
     const MEM_3: &str = "The file name is the title (Decisions/Refresh tokens rotate on use.md) and a link is [[Refresh tokens rotate on use]]. Every note lives in a folder (Tasks, Project, Decisions, How-to, Gotchas, Concepts, Sources: each a coloured group in the graph), links to at least two others, and the answer of brain_write lists dead links to fix.";
-    const TAIL: &str = "Use the brain tools only, never read, write or edit; a different subject gets its own brain (brain_new). No secrets, transcripts or copies of the code.";
+    const TAIL: &str = "Change the brain only with the brain tools, never with read, write or edit; a different subject gets its own brain (brain_new). No secrets, transcripts or copies of the code.";
 
-    let rules = format!("{HEAD_1}\n{HEAD_2}\n{MEM_1}\n{MEM_2}\n{MEM_3}\n{TAIL}");
-    let rules_with_skills = format!("{HEAD_1}\n{HEAD_2}\n{TAIL}");
+    let rules = format!("{HEAD_1}\n{HEAD_2} {TASK_USE}\n{MEM_1}\n{MEM_2}\n{MEM_3}\n{TAIL}");
+    // The brain skills (brain-start, brain-keep) say how to use the lists, brain_new and the tools-only rule, so with
+    // them the mode text keeps only what they do not.
+    let rules_with_skills = format!("{HEAD_1}\n{HEAD_2}");
 
     if plan {
         if !has_root {
@@ -365,13 +367,13 @@ pub fn brain_prompt_text(
             "You are the lead. team_start makes the job's list (one item per manager, ticked by Zenith when it finishes) and each manager's list. Read via brain_tasks. Add new requests in this chat to the same list (brain_task add). For work you do alone, start with brain_task_plan (3 to 8 items); claim and tick as you go. Before answering, tick, block with reason or drop remaining items.",
         ),
         "manager" => Some(
-            "Your list was made for you (your brief names it) and is your plan. First read it with brain_tasks. Before spawning, brain_task add one item per independently buildable piece, with its check. Spawn in one step, each task naming its items (\"Do T3 and T4 in [[your list]]\"); use needs for items with prerequisites (after T3). Spawns without numbers get their own line. Assign, drop or tick additions from workers. Zenith flags unowned items when you wait. Tick your verified items and reread the list before reporting.",
+            "Your list was made for you and is your plan: your brief shows it with your items, so start from there (brain_tasks rereads it later). Spawn all ready pieces in one step. A spawn whose task names no item gets its own line in your list (name, task and its first done_when check), so it needs no brain_task add first; to hand over items that exist, name them (\"Do T3 and T4 in [[your list]]\"), and use needs for prerequisites (after T3). Assign, drop or tick additions from workers. Zenith flags unowned items when you wait. Tick your verified items and reread the list before reporting.",
         ),
         "worker" => Some(
-            "Your items are in your manager's list (your brief names it). Claim them with brain_task; mark done with a verified result or block with reason. Add missing work for your manager to assign. Reread before reporting.",
+            "Your items are in your manager's list (your brief names them); Zenith marks them started as you begin, so do not claim them again. Mark each done with a verified result or block it with the reason; claim any other item before you take it. Add missing work for your manager to assign. Reread before reporting.",
         ),
         "solo" => Some(
-            "Search the brain for the task's subject before starting substantial work. Reuse a matching task list or start one with brain_task_plan. Claim each item before starting and mark it done with proof, blocked with a reason, or drop it if no longer needed. Record reusable findings and decisions in the brain as you work.",
+            "For substantial work reuse a matching task list or start one with brain_task_plan (3 to 8 items). Before answering, tick, block with reason or drop the items left.",
         ),
         _ => None,
     };
@@ -384,7 +386,7 @@ pub fn brain_prompt_text(
                 "The team talks in the brain, and so do you: no board, no team_message; threads (brain_talk), what is open in brain_talks. Managers post decisions others build on with decide: true. Answer and settle disagreements in the same thread. If a report, thread or check invalidates the blueprint (Plan/<job> plan), use blueprint_write before directing work; note what changed and why, then tell owners and update lists (brain_task add, reopen, drop). Return flawed work via brain_task reopen with the defect and subagent_message.",
             ),
             "manager" => Some(
-                "First step: brain_talks. Post decisions others need with decide: true before building on them. Answer workers in-thread and decide what they cannot. Update your plan via brain_task add/drop; report job-wide changes to the lead in thread \"Plan\" with facts and proposed changes.",
+                "Your brief shows the threads open at your start, and new posts reach you between steps: no need to read brain_talks first. Post decisions others need with decide: true before building on them. Answer workers in-thread and decide what they cannot. Update your plan via brain_task add/drop; report job-wide changes to the lead in thread \"Plan\" with facts and proposed changes.",
             ),
             "worker" => Some(
                 "For unresolved shared details, read brain_talks, then ask your manager or owner in a thread and continue independent work. Post changes others build on with decide: true.",
@@ -405,50 +407,6 @@ pub fn brain_prompt_text(
         parts.push(skills.to_string());
     }
     parts.join("\n\n")
-}
-
-/// Format open brain task checkpoint prompt (`prompts.cjs` `brainOpen`).
-#[must_use]
-pub fn brain_open_prompt(left: &[serde_json::Value]) -> String {
-    let rows: Vec<String> = left
-        .iter()
-        .take(12)
-        .map(|i| {
-            let id = i.get("id").and_then(serde_json::Value::as_str).unwrap_or("");
-            let text = squash_ws(
-                i.get("text").and_then(serde_json::Value::as_str).unwrap_or(""),
-                120,
-            );
-            let file = i.get("file").and_then(serde_json::Value::as_str).unwrap_or("");
-            format!("- {id} {text} ({file})")
-        })
-        .collect();
-    format!(
-        "Task list checkpoint: open items in the brain:\n{}\nUse brain_task: done with result, block with reason, or drop if unnecessary. Do skipped work that remains necessary. Do not answer the user again.",
-        rows.join("\n")
-    )
-}
-
-/// Format unanswered brain talk checkpoint prompt (`prompts.cjs` `talkOpen`).
-#[must_use]
-pub fn talk_open_prompt(list: &[serde_json::Value]) -> String {
-    let rows: Vec<String> = list
-        .iter()
-        .take(8)
-        .map(|q| {
-            let name = q.get("name").and_then(serde_json::Value::as_str).unwrap_or("");
-            let from = q.get("from").and_then(serde_json::Value::as_str).unwrap_or("");
-            let text = squash_ws(
-                q.get("text").and_then(serde_json::Value::as_str).unwrap_or(""),
-                140,
-            );
-            format!("- [[{name}]] {from}: {text}")
-        })
-        .collect();
-    format!(
-        "Talk checkpoint: unanswered team questions in the brain:\n{}\nAnswer in each brain_talk thread (same topic; decide: true if others build on it), or say why you cannot. Do not answer the user again.",
-        rows.join("\n")
-    )
 }
 
 /// Format open todo checklist checkpoint prompt (`prompts.cjs` `todoOpen`).

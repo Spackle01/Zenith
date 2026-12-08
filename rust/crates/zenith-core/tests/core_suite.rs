@@ -282,16 +282,4 @@ fn providers_and_app_meta_contracts() {
     let conf = app_meta::updater_confirm_spec("0.0.34-a", "0.0.35-a", 10_485_760, "Bug fixes");
     assert!(conf["message"].as_str().is_some_and(|s| s.contains("0.0.35")));
     assert_eq!(conf["buttons"].as_array().map(Vec::len), Some(2));
-
-    let td = TempDir::new("meta-studio");
-    let root = std::fs::canonicalize(td.path()).unwrap_or_else(|_| td.path().to_path_buf());
-    std::fs::create_dir_all(root.join("components")).expect("mkdir");
-    let wr = app_meta::studio_file_op("write", &root, "components/btn.html", Some("<button/>"));
-    assert_eq!(wr["ok"], true, "wr={wr}");
-    assert_eq!(wr["isComponent"], true);
-    let rd = app_meta::studio_file_op("read", &root, "components/btn.html", None);
-    assert_eq!(rd["ok"], true);
-    assert_eq!(rd["content"], "<button/>");
-    let esc = app_meta::studio_file_op("read", &root, "../../etc/passwd", None);
-    assert_eq!(esc["ok"], false);
 }

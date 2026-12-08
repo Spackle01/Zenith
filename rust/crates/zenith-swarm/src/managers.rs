@@ -1157,7 +1157,7 @@ pub fn save_graph(
         } else {
             String::new()
         };
-        let mut cur_skills =
+        let cur_skills =
             load_skills_with_extras(p_builtin_sk(paths), Some(&ext_sk), extra_skills);
         let existing = if sid.is_empty() {
             None
@@ -1289,9 +1289,6 @@ pub fn save_graph(
             );
             if res.get("ok").and_then(Value::as_bool) == Some(true) {
                 updated_skill_ids.push((idx, sid.clone()));
-                cur_skills =
-                    load_skills_with_extras(p_builtin_sk(paths), Some(&ext_sk), extra_skills);
-                let _ = cur_skills;
                 return (sid, compiled_body);
             }
         }
@@ -1597,6 +1594,7 @@ pub fn save_graph(
         after: prev.map(|p| p.after.clone()).unwrap_or_default(),
         skills: skills_out,
         worker_skills,
+        deep_skills: prev.map(|p| p.deep_skills.clone()).unwrap_or_default(),
         body: full_body,
         plugin: None,
     };
@@ -1725,6 +1723,7 @@ pub fn create_manager(
         phase,
         skills,
         worker_skills,
+        deep_skills: Vec::new(),
         level: raw
             .and_then(|m| m.get("level"))
             .and_then(Value::as_str)

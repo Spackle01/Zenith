@@ -16,6 +16,24 @@ use std::sync::LazyLock;
 use uuid::Uuid;
 use zenith_codex::catalog::{EFFORTS, LEVELS, find_model, lift, lift_level};
 
+// Method skills of a preset that serve one subject: inlined when the brief or the user's request names it,
+// otherwise left to get_skill (the preset's text and the skill list still name them). A Logic Manager on a
+// form, or a Composition Manager on a report, no longer carries a game loop or a slide stage every round.
+static TOPIC_SKILLS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
+    [
+        ("web-games", r"(?i)\b(games?|gaming|arcade|platformer|shooter|spiel\w*)\b"),
+        ("slide-decks", r"(?i)\b(decks?|slides?|slideshow|presentations?|keynote|pr\x{e4}sentation\w*|folien?|vortrag)\b"),
+        ("svg-and-charts", r"(?i)\b(charts?|graphs?|diagrams?|svg|plots?|data ?vi[sz]\w*|visuali[sz]\w*|infographics?|dashboards?|diagramm\w*|grafik\w*)\b"),
+    ]
+    .into_iter()
+    .map(|(id, re)| (id, Regex::new(re).expect("valid TOPIC_SKILLS")))
+    .collect()
+});
+
+// A brief that asks for finding out as the job itself: a preset's deep_skills (long method skills) come with it.
+static DEPTH_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(investigat\w*|find(?:ing)? out|figure out|compar\w*|versus|vs\.?|benchmark\w*|deriv\w*|verif\w*|audit\w*|evaluat\w*|assess\w*|trade-?offs?|how best|best (?:way|approach|option|method|choice)|which (?:one|is|of)|why|prove|proof|falsif\w*|experiment\w*|original|invent\w*|novel|feasib\w*|root cause|deep\w*|hard|rigorous\w*|untersuch\w*|vergleich\w*|herausfind\w*|finde heraus|pr\x{fc}f\w*|bewert\w*|warum|beweis\w*|tief\w*)\b").expect("valid DEPTH_RE")
+});
 static INVENTED_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(contracts?|ledgers?|rulebooks?|style ?guides?|vocabular(?:y|ies)|taxonom(?:y|ies)|glossar(?:y|ies)|schemas?|frameworks?|toolkits?|tooling|harness|scaffold(?:ing)?|pipelines?|dashboards?|measurements?|validators?|linters?|registry|manifest|reconcil\w*|aggregat\w*|consolidat\w*)\b").expect("valid INVENTED_RE")
 });
@@ -72,11 +90,9 @@ fn find_preset<'a>(presets: &'a [Value], id: &str) -> Option<&'a Value> {
 
 fn known_skill_ids(skills_catalog: &[Value], asked: &[String]) -> (Vec<String>, Vec<String>) {
     let mut known_map: BTreeMap<String, String> = BTreeMap::new();
-    let mut all_ids = Vec::new();
     for s in skills_catalog {
         if let Some(id) = s.get("id").and_then(Value::as_str) {
             known_map.insert(id.to_lowercase(), id.to_string());
-            all_ids.push(id.to_string());
         }
     }
     let mut valid = Vec::new();
@@ -95,7 +111,6 @@ fn known_skill_ids(skills_catalog: &[Value], asked: &[String]) -> (Vec<String>, 
             unknown.push(raw.clone());
         }
     }
-    let _ = all_ids;
     (valid, unknown)
 }
 
@@ -282,6 +297,23 @@ impl SwarmEngine {
             }
         } else {
             let mut combined = preset.map(|p| str_vec(p.get("skills"))).unwrap_or_default();
+            if let Some(p) = preset {
+                let probe = format!(
+                    "{} {task} {}",
+                    args.get("name").and_then(Value::as_str).unwrap_or(""),
+                    split_clean_lines(args.get("done_when").unwrap_or(&Value::Null)).join(" ")
+                );
+                if DEPTH_RE.is_match(&probe) {
+                    combined.extend(str_vec(p.get("deepSkills")));
+                }
+                let subject = format!("{probe} {}", self.main_request);
+                combined.retain(|id| {
+                    TOPIC_SKILLS
+                        .iter()
+                        .find(|(t, _)| *t == id.as_str())
+                        .is_none_or(|(_, re)| re.is_match(&subject))
+                });
+            }
             combined.extend(asked_valid);
             known_skill_ids(&ctx.skills, &combined).0
         };
@@ -732,7 +764,11 @@ impl SwarmEngine {
         }))
     }
 
-    pub fn goal_gate(&mut self, caller: &str, name: &str, gate_enabled: bool) -> Option<Value> {
+    /// The lead's first change (write, command, agent) of a turn without a goal. It is never sent back:
+    /// a refused write makes the model write the whole file again, a round and all its output lost. The
+    /// request becomes the goal for now, the call goes through, and its result carries a note to set a
+    /// sharper goal with `goal_set` in the next step.
+    pub fn goal_gate(&mut self, caller: &str, name: &str, gate_enabled: bool) -> Option<String> {
         const GATED: &[&str] = &[
             "write",
             "edit",
@@ -749,13 +785,13 @@ impl SwarmEngine {
         {
             return None;
         }
-        self.lead.goal_asks += 1;
-        if self.lead.goal_asks > 2 {
+        let request = one_line(&self.main_request, 600);
+        if request.is_empty() {
             return None;
         }
-        Some(json!({
-            "error": "Not done yet: set the goal first. Call goal_set with the goal (what exists and works when the job is done, from the user's own words and nothing more) and 1-4 checks, then repeat this call. The goal is what you do not leave."
-        }))
+        self.team.goal = request;
+        self.team.turn_goal = true;
+        Some("Note from Zenith: no goal was set, so the request is the goal for now. Next step, call goal_set with the goal (what exists and works when the job is done, from the user's own words and nothing more) and 1-4 checks, together with your next call.".to_string())
     }
 
     pub fn set_goal_internal(&mut self, args: &Value) -> bool {
@@ -788,7 +824,6 @@ impl SwarmEngine {
         if !self.set_goal_internal(args) {
             return json!({ "error": "Give the goal: what exists and works when the job is done, in one or two sentences." });
         }
-        self.lead.goal_asks = 0;
         let done_part = if self.team.success.is_empty() {
             String::new()
         } else {
@@ -828,7 +863,6 @@ impl SwarmEngine {
         text: &str,
         shared: Option<&Value>,
         note: &str,
-        ctx: &HostContext,
     ) -> Value {
         let Some((early, architect, first)) = self
             .agents
@@ -926,7 +960,6 @@ impl SwarmEngine {
             "chars": text.len(),
             "shared": shared_paths,
         });
-        let _ = ctx;
         effects
     }
 
@@ -978,7 +1011,7 @@ impl SwarmEngine {
                 .map(|o| format!("{} {}", o.id, label_of(&o.name)))
                 .collect();
             let shared_arg = args.get("shared").filter(|v| v.is_array());
-            let eff = self.publish_structure(&ctx.root, caller, text, shared_arg, &note, ctx);
+            let eff = self.publish_structure(&ctx.root, caller, text, shared_arg, &note);
             let missing = missing_of(&self.team.shared, caller, &ctx.root);
             let started_note = if queued.is_empty() {
                 "Everyone working was sent it.".to_string()

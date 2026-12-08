@@ -432,41 +432,6 @@ pub fn project_plugin_state(records: &[Value], ui_errors: &Value) -> Value {
     Value::Array(out)
 }
 
-/// Read or write a workspace-relative Design Studio file safely.
-#[must_use]
-pub fn studio_file_op(op: &str, root: &Path, rel: &str, content: Option<&str>) -> Value {
-    let Some(loc) = safe_studio_path(root, rel) else {
-        return json!({ "ok": false, "error": "Invalid workspace file path." });
-    };
-    let abs = loc["abs"].as_str().unwrap_or("");
-    let clean_rel = loc["rel"].as_str().unwrap_or("");
-    match op {
-        "read" => match std::fs::read_to_string(abs) {
-            Ok(text) => json!({ "ok": true, "path": clean_rel, "content": text }),
-            Err(_) => json!({ "ok": false, "error": format!("Could not read {clean_rel}") }),
-        },
-        "write" => {
-            let Some(text) = content else {
-                return json!({ "ok": false, "error": "Missing content." });
-            };
-            let abs_path = Path::new(abs);
-            if let Some(parent) = abs_path.parent()
-                && let Err(e) = std::fs::create_dir_all(parent)
-            {
-                return json!({ "ok": false, "error": e.to_string() });
-            }
-            if let Err(e) = std::fs::write(abs_path, text) {
-                return json!({ "ok": false, "error": e.to_string() });
-            }
-            let lower = clean_rel.to_ascii_lowercase();
-            let is_component =
-                lower.starts_with("components/") || lower.starts_with("design/components/");
-            json!({ "ok": true, "path": clean_rel, "isComponent": is_component })
-        }
-        _ => json!({ "ok": false, "error": "Unknown studio file op." }),
-    }
-}
-
 /// Format tray automation count label (`main.cjs` `refreshTray`).
 #[must_use]
 pub fn tray_automation_label(count: usize) -> String {

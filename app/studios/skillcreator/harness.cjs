@@ -52,7 +52,6 @@ function defsFor(role, opts = {}, baseCtx) {
     ...(nd.defs || []),
     ...webDefs,
     shared.TODO,
-    shared.GOAL_SET,
     shared.PRESENT,
     shared.ASK_USER,
     ...(opts.goal ? [shared.GOAL] : []),

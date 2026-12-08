@@ -3,7 +3,7 @@
  * Google DESIGN.md parser, validator, serializer, and CSS token extractor.
  * Exact port of packages/shared/src/design-md.ts + packages/core/src/brand/.
  */
-const { parse: parseYaml, stringify: stringifyYaml } = require('yaml');
+const { parse: parseYaml } = require('yaml');
 
 const FRONTMATTER_MAX_CHARS = 64 * 1024;
 const BODY_PROMPT_MAX_CHARS = 2200;
@@ -201,16 +201,6 @@ function orderedSections(sections) {
   return [...known, ...unknown];
 }
 
-function serializeDesignMd({ frontmatter, sections = [] }) {
-  const fields = {};
-  for (const k of FRONTMATTER_FIELDS) {
-    if (frontmatter && frontmatter[k] !== undefined) fields[k] = frontmatter[k];
-  }
-  const fm = stringifyYaml(fields, { lineWidth: 0 }).trimEnd();
-  const body = orderedSections(sections).map((s) => `## ${s.heading}\n\n${s.content}`.trimEnd()).join('\n\n');
-  return body ? `---\n${fm}\n---\n\n${body}\n` : `---\n${fm}\n---\n`;
-}
-
 function formatDesignMdForPrompt(raw) {
   try {
     const doc = parseDesignMd(raw);
@@ -249,21 +239,9 @@ function extractSummaryFromDesignMd(raw) {
   return { ok: errors.length === 0, name, description, colors, fonts, errors, warnings };
 }
 
-function extractFromCssVars(cssText) {
-  const vars = {};
-  const re = /--([a-zA-Z0-9_-]+)\s*:\s*([^;}{]+);/g;
-  let m;
-  while ((m = re.exec(String(cssText || ''))) !== null) {
-    vars[m[1]] = m[2].trim();
-  }
-  return vars;
-}
-
 module.exports = {
   parseDesignMd,
   validateDesignMd,
-  serializeDesignMd,
   formatDesignMdForPrompt,
   extractSummaryFromDesignMd,
-  extractFromCssVars,
 };

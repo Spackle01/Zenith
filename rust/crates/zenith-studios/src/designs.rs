@@ -47,52 +47,6 @@ pub fn strip_frontmatter(md: &str) -> String {
     md.to_string()
 }
 
-/// Snapshot workspace `design/<slug>/` and `components/*.html` into permanent app storage `userData/designs/<id>/`.
-pub fn save_bundle(
-    bundle_dir: &Path,
-    ws_root: &Path,
-    design_dir_rel: &str,
-) -> Result<Vec<String>, String> {
-    let mut copied = Vec::new();
-    let src_design = ws_root.join(design_dir_rel);
-    if !src_design.is_dir() {
-        return Ok(copied);
-    }
-    let dst_design = bundle_dir.join(design_dir_rel);
-    copy_dir_filtered(&src_design, &dst_design, &mut copied, ws_root)?;
-    let src_comps = ws_root.join("components");
-    if src_comps.is_dir() {
-        let dst_comps = bundle_dir.join("components");
-        copy_dir_filtered(&src_comps, &dst_comps, &mut copied, ws_root)?;
-    }
-    Ok(copied)
-}
-
-fn copy_dir_filtered(
-    src: &Path,
-    dst: &Path,
-    copied: &mut Vec<String>,
-    ws_root: &Path,
-) -> Result<(), String> {
-    fs::create_dir_all(dst).map_err(|e| e.to_string())?;
-    let rd = fs::read_dir(src).map_err(|e| e.to_string())?;
-    for ent in rd.flatten() {
-        let p = ent.path();
-        let target = dst.join(ent.file_name());
-        if p.is_dir() {
-            copy_dir_filtered(&p, &target, copied, ws_root)?;
-        } else if p.is_file() {
-            fs::copy(&p, &target).map_err(|e| e.to_string())?;
-            let rel = p.strip_prefix(ws_root).map_or_else(
-                |_| p.to_string_lossy().into_owned(),
-                |r| r.to_string_lossy().replace('\\', "/"),
-            );
-            copied.push(rel);
-        }
-    }
-    Ok(())
-}
-
 /// Update metadata JSON file atomically if it exists.
 pub fn update_meta(
     designs_dir: &Path,

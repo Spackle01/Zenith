@@ -36,7 +36,7 @@ const getLibrary = () => (_library ||= (() => { const l = require('./harness/lib
 const broadcastDecision = () => { const s = getDecision().status(); broadcast('decision:changed', s); return s; };
 const broadcastProviders = () => { if (_catalog) _catalog.invalidate(); broadcast('providers:changed', getProviders().list()); };
 const broadcastClis = () => { if (_catalog) _catalog.invalidate(); broadcast('clis:changed', getClis().list()); };
-const broadcastHistory = () => broadcast('history:changed', getHistory().list());
+const broadcastHistory = () => getHistory().listAsync().then((l) => broadcast('history:changed', l), () => {});
 const pluginState = (records) => rust.callSync('core.meta.project_plugin_state', { records: records || plugins.list(), uiErrors: Object.fromEntries(pluginUiErrors) });
 function applyPluginUi(contents) {
   const ui = plugins.ui();
@@ -474,10 +474,10 @@ bindRaw([
   ['chat:stats', () => require('./swarm.cjs').usage()],
   ['swarm:list', () => getSwarm().list()],
   ['swarm:reset', () => { if (_chat) _chat.sessionEnd('clear', 3000); getSwarm().reset(); return true; }],
-  ['history:list', () => getHistory().list()],
-  ['history:get', (_e, id) => getHistory().get(id)],
+  ['history:list', () => getHistory().listAsync()],
+  ['history:get', (_e, id) => getHistory().getAsync(id)],
   ['history:search', (_e, q) => getHistory().search(typeof q === 'string' ? q.slice(0, 200) : '')],
-  ['history:save', (_e, c) => { const r = getHistory().save(c); if (r.ok) broadcastHistory(); return r; }],
+  ['history:save', async (_e, c) => { const r = await getHistory().saveAsync(c); if (r.ok) broadcastHistory(); return r; }],
   ['history:remove', (_e, id) => { const r = getHistory().remove(id); if (r.ok) broadcastHistory(); return r; }],
   ['designs:list', () => getDesigns().list()],
   ['designs:get', (_e, n, sec) => getDesigns().get(String(n || ''), sec ? String(sec) : undefined)],
@@ -594,7 +594,7 @@ bindRaw([
     broadcast('designStudio:files', { root: activeRoot });
     return { ok: true, workspacePath: activeRoot, projectName: proj ? proj.name : path.basename(activeRoot), openPath: pickOpenPath(activeRoot, plan.designDir) };
   }],
-  ['library:list', () => { const l = getLibrary(); l.reload(); const sk = (id) => { const k = l.skill(id); return k ? { id: k.id, title: k.title, own: k.source === 'extension' } : null; }; return l.presets().map((p) => ({ id: p.id, title: p.title, own: p.source === 'extension', phase: p.phase, skills: p.skills.map(sk).filter(Boolean) })); }],
+  ['library:list', () => { const l = getLibrary(); l.reload(); const sk = (id) => { const k = l.skill(id); return k ? { id: k.id, title: k.title, own: k.source === 'extension' } : null; }; return l.presets().map((p) => ({ id: p.id, title: p.title, own: p.source === 'extension', phase: p.phase, skills: [...p.skills, ...(p.deepSkills || [])].map(sk).filter(Boolean) })); }],
   ['skills:list', () => getStudios().get('skillcreator').backend.listSkills()],
   ['skills:tree', () => getStudios().get('skillcreator').backend.tree()],
   ['skills:get', (_e, id) => getStudios().get('skillcreator').backend.getSkill(id)],
@@ -734,6 +734,8 @@ app.on('before-quit', (event) => {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  // the backend's worker thread and process start now, while Electron gets ready (~40 ms the first call would block on)
+  rust.prewarm();
   app.on('second-instance', () => openWindow());
   app.whenReady().then(() => {
     const cacheCleared = session.defaultSession.clearCache().catch(() => {});

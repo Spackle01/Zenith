@@ -1,10 +1,11 @@
 //! Background-capable cross-platform shell runner with ANSI cleaning, bounded output,
 //! process-tree cleanup, interactive stdin writing, and lock-free async scheduling.
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
@@ -17,65 +18,62 @@ const MAX_OUT_CHARS: usize = 30_000;
 const HEAD_OUT_CHARS: usize = 8_000;
 const TAIL_OUT_CHARS: usize = 22_000;
 
-/// Lightweight command risk tier inspired by Codex `execpolicy` (Apache-2.0) and
-/// `OpenCode` `permission/policy.ts` (MIT).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CommandRisk {
-    Safe,
-    Standard,
-    Destructive,
+/// A dev server run in the foreground says it is ready and then runs until stopped: waiting for it to exit held
+/// the agent for the whole timeout (two minutes by default). Output that reads like a ready server, then quiet for
+/// `SERVER_QUIET` while the process lives on, makes it a job at once.
+const SERVER_QUIET: Duration = Duration::from_millis(1500);
+const WATCH_STEP: Duration = Duration::from_millis(200);
+static SERVER_READY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\blistening (?:on|at)\b|\bserver (?:is )?(?:now )?(?:running|started|listening|ready)\b|\bready (?:in|on) \d|\blocal:\s+https?://|\bserving (?:http )?(?:on|at)\b|\brunning (?:on|at):? https?://|\bstarted (?:development |dev )?server\b|\bavailable on:|\bcompiled successfully\b|https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::\d+)?",
+    )
+    .expect("server ready re")
+});
+
+const NON_INTERACTIVE: [(&str, &str); 8] = [
+    ("npm_config_yes", "true"),
+    ("npm_config_update_notifier", "false"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("GIT_PAGER", "cat"),
+    ("PAGER", "cat"),
+    ("PIP_NO_INPUT", "1"),
+    ("DEBIAN_FRONTEND", "noninteractive"),
+    ("HOMEBREW_NO_AUTO_UPDATE", "1"),
+];
+
+/// The same for a command that asks a question (stdin stays open for `job_input`, so it would wait out the timeout):
+/// its last line reads like a prompt and nothing has come for `PROMPT_QUIET`.
+const PROMPT_QUIET: Duration = Duration::from_millis(2500);
+static ASKS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\(y/n\)|\[y/n\]|\(yes/no\)|\[yes/no\]|\bok to proceed\b|\bpress (?:any key|enter|return)\b|\b(?:password|passphrase|username)\b[^\n]*:\s*$|^\?\s+\S[^\n]*(?:›|»|:)|\?\s*(?:\([^)\n]*\)|›[^\n]*|»[^\n]*)?\s*$",
+    )
+    .expect("asks re")
+});
+
+fn last_line_asks(text: &str) -> Option<String> {
+    let mut from = text.len().saturating_sub(600);
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    let tail = clean_terminal(&text[from..]);
+    let last = tail.trim_end_matches(['\n', '\r', ' ']).rsplit('\n').next().unwrap_or("").trim().to_string();
+    (!last.is_empty() && ASKS.is_match(&last)).then_some(last)
 }
 
-/// Classify a shell command into `Safe` (read-only), `Standard`, or `Destructive`.
-#[must_use]
-pub fn classify_command_risk(command: &str) -> (CommandRisk, &'static str) {
-    let trimmed = command.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    let destructive_patterns: &[(&str, &str)] = &[
-        ("rm -rf /", "recursive delete from filesystem root"),
-        ("rm -fr /", "recursive delete from filesystem root"),
-        ("rm -rf ~", "recursive delete of home directory"),
-        ("git reset --hard", "discards uncommitted git changes"),
-        ("git push --force", "force-pushes git history"),
-        ("git push -f", "force-pushes git history"),
-        ("git clean -fd", "permanently deletes untracked files"),
-        ("mkfs.", "formats a filesystem"),
-        ("dd if=", "raw disk write"),
-        ("remove-item -recurse -force c:\\", "recursive delete from C:\\"),
-    ];
-    for &(pat, reason) in destructive_patterns {
-        if lower.contains(pat) {
-            return (CommandRisk::Destructive, reason);
-        }
+fn reads_like_ready_server(text: &str) -> bool {
+    let mut from = text.len().saturating_sub(4000);
+    while !text.is_char_boundary(from) {
+        from += 1;
     }
-    if trimmed.is_empty()
-        || trimmed.contains(['|', ';', '>', '<', '`', '\n'])
-        || trimmed.contains("&&")
-        || trimmed.contains("||")
-        || trimmed.contains("$(")
-    {
-        return (CommandRisk::Standard, "compound or redirecting command");
-    }
-    let mut parts = trimmed.split_whitespace();
-    let first = parts.next().unwrap_or("").to_ascii_lowercase();
-    let second = parts.next().unwrap_or("").to_ascii_lowercase();
-    let is_safe = match first.as_str() {
-        "ls" | "dir" | "pwd" | "cat" | "head" | "tail" | "wc" | "which" | "where" | "rg"
-        | "grep" | "echo" | "get-childitem" | "get-content" | "get-location" => true,
-        "git" => matches!(
-            second.as_str(),
-            "status" | "diff" | "log" | "branch" | "rev-parse" | "show" | "ls-files"
-        ),
-        "cargo" => matches!(second.as_str(), "check" | "clippy" | "test" | "metadata"),
-        "node" => second == "--check" || second == "-v" || second == "--version",
-        _ => false,
-    };
-    if is_safe {
-        (CommandRisk::Safe, "read-only inspection command")
-    } else {
-        (CommandRisk::Standard, "standard shell command")
-    }
+    SERVER_READY.is_match(&text[from..])
+}
+
+enum Waited {
+    Exited(std::io::Result<std::process::ExitStatus>),
+    TimedOut,
+    ServerReady,
+    Asks(String),
 }
 
 /// Public snapshot of a tracked shell job.
@@ -402,6 +400,13 @@ impl ShellManager {
             c.args(["-lc", command]);
             c
         };
+        // No one sits at this terminal: tools that would ask (npx's "Ok to proceed?", git's password prompt, pip,
+        // apt) take their default or fail at once, and pagers print instead of waiting for a key.
+        for (key, value) in NON_INTERACTIVE {
+            if std::env::var_os(key).is_none() {
+                cmd.env(key, value);
+            }
+        }
         cmd.current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -439,11 +444,36 @@ impl ShellManager {
             self.track_fg(fg_key.clone(), p);
         }
         let wait_dur = Duration::from_millis(timeout_ms.clamp(1, 600_000));
-        let outcome = timeout(wait_dur, child.wait()).await;
+        let deadline = tokio::time::Instant::now() + wait_dur;
+        let (mut seen, mut quiet_since) = (0usize, tokio::time::Instant::now());
+        let outcome = loop {
+            let step = WATCH_STEP.min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+            tokio::select! {
+                r = child.wait() => break Waited::Exited(r),
+                () = tokio::time::sleep(step) => {
+                    let now = tokio::time::Instant::now();
+                    if now >= deadline {
+                        break Waited::TimedOut;
+                    }
+                    let out = out_buf.lock().await;
+                    let end = out.end_cursor();
+                    if end != seen {
+                        (seen, quiet_since) = (end, now);
+                    } else if end > 0 && now - quiet_since >= SERVER_QUIET {
+                        if reads_like_ready_server(&out.buf) {
+                            break Waited::ServerReady;
+                        }
+                        if now - quiet_since >= PROMPT_QUIET && let Some(q) = last_line_asks(&out.buf) {
+                            break Waited::Asks(q);
+                        }
+                    }
+                }
+            }
+        };
         self.untrack_fg(&fg_key);
 
         match outcome {
-            Ok(Ok(status)) => {
+            Waited::Exited(Ok(status)) => {
                 let drain = async {
                     if let Some(t) = out_task {
                         let _ = t.await;
@@ -458,8 +488,10 @@ impl ShellManager {
                 let code = status.code().unwrap_or(0);
                 Ok(format!("Exit code {code}\n\n{cleaned}"))
             }
-            Ok(Err(e)) => Err(format!("Command wait failed: {e}")),
-            Err(_) => {
+            Waited::Exited(Err(e)) => Err(format!("Command wait failed: {e}")),
+            Waited::TimedOut | Waited::ServerReady | Waited::Asks(_) => {
+                let ready = matches!(outcome, Waited::ServerReady);
+                let asks = if let Waited::Asks(q) = &outcome { Some(zenith_core::textutil::clip(q, 200)) } else { None };
                 let (text, read_cursor) = out_buf.lock().await.snapshot_all();
                 let cleaned = format_output_with_spill(&text, spill_dir, &id);
                 self.insert_job(ShellJob {
@@ -475,6 +507,18 @@ impl ShellManager {
                     stdin,
                     child: Some(child),
                 })?;
+                if let Some(q) = asks {
+                    let secs = now_ms().saturating_sub(started_at).div_ceil(1000);
+                    return Ok(format!(
+                        "Waiting for input after {secs}s (it asks: {q}); it continues as job {id}. Answer with job_input (end with \\n), or job_kill it and run it with a flag that skips the question (--yes, -y, CI=1).\n\n{cleaned}"
+                    ));
+                }
+                if ready {
+                    let secs = now_ms().saturating_sub(started_at).div_ceil(1000);
+                    return Ok(format!(
+                        "Ready after {secs}s and still running (a server, by its output); it continues as job {id}. Use job_output to read it or job_kill to stop it.\n\n{cleaned}"
+                    ));
+                }
                 Ok(format!(
                     "Still running after {}s; it continues as job {id}. Use job_output to collect it or job_kill to stop it.\n\n{cleaned}",
                     timeout_ms / 1000
@@ -618,5 +662,80 @@ fn format_output_with_spill(raw: &str, spill_dir: Option<&std::path::Path>, job_
         truncate_head_tail(&cleaned, HEAD_OUT_CHARS, TAIL_OUT_CHARS, &marker)
     } else {
         cleaned
+    }
+}
+
+#[cfg(all(test, unix))]
+mod server_ready_tests {
+    use super::{ShellManager, last_line_asks, reads_like_ready_server};
+    use std::time::Instant;
+
+    #[test]
+    fn ready_lines_of_common_servers_are_recognised() {
+        for line in [
+            "  VITE v5.0.0  ready in 312 ms\n\n  ➜  Local:   http://localhost:5173/",
+            "Serving HTTP on 0.0.0.0 port 8000 (http://0.0.0.0:8000/) ...",
+            "Server listening on port 3000",
+            "webpack 5.0 compiled successfully in 812 ms",
+            "Starting up http-server, serving ./\nAvailable on:\n  http://127.0.0.1:8080",
+        ] {
+            assert!(reads_like_ready_server(line), "{line}");
+        }
+        for line in ["Compiling zenith v0.1.0", "Running 42 tests", "npm install: added 120 packages"] {
+            assert!(!reads_like_ready_server(line), "{line}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn commands_run_without_prompts_or_pagers() {
+        let shell = ShellManager::default();
+        let out = shell.run_shell("e", "echo \"[$npm_config_yes] [$GIT_TERMINAL_PROMPT] [$PAGER]\"", &std::env::temp_dir(), 10_000, false).await.expect("env");
+        // a value the user set themselves is kept
+        for (key, want) in [("npm_config_yes", "true"), ("GIT_TERMINAL_PROMPT", "0"), ("PAGER", "cat")] {
+            let want = std::env::var(key).unwrap_or_else(|_| want.to_string());
+            assert!(out.contains(&format!("[{want}]")), "{key}: {out}");
+        }
+    }
+
+    #[test]
+    fn questions_on_the_last_line_are_recognised() {
+        for text in ["Need to install create-vite\nOk to proceed? (y) ", "Overwrite? [y/N] ", "? Project name: › my-app", "Password: ", "Continue (yes/no)? "] {
+            assert!(last_line_asks(text).is_some(), "{text}");
+        }
+        for text in ["Compiling...\n", "Is it done? yes, it is\nBuilding", "watching for changes\n"] {
+            assert!(last_line_asks(text).is_none(), "{text}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_question_becomes_a_job_that_job_input_answers() {
+        let dir = std::env::temp_dir();
+        let shell = ShellManager::default();
+        let t0 = Instant::now();
+        let out = shell.run_shell("q", "printf 'Ok to proceed? (y) '; read a; echo \"got $a\"", &dir, 20_000, false).await.expect("asks");
+        assert!(out.starts_with("Waiting for input after") && out.contains("Ok to proceed? (y)") && out.contains("as job"), "{out}");
+        assert!(t0.elapsed().as_millis() < 6_000, "took {:?}", t0.elapsed());
+        let id = out.split("as job ").nth(1).and_then(|r| r.split('.').next()).expect("job id").to_string();
+        let answered = shell.job_input("q", &id, "y\n", 1_000).await.expect("input");
+        let all = format!("{answered}{}", shell.job_output("q", &id, 1_000).await.unwrap_or_default());
+        assert!(all.contains("got y"), "{all}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_ready_server_becomes_a_job_and_a_quiet_build_is_waited_for() {
+        let dir = std::env::temp_dir();
+        let shell = ShellManager::default();
+        let t0 = Instant::now();
+        let out = shell
+            .run_shell("t", "echo 'Server listening on http://localhost:4321'; sleep 30", &dir, 20_000, false)
+            .await
+            .expect("server");
+        assert!(out.starts_with("Ready after") && out.contains("as job"), "{out}");
+        assert!(t0.elapsed().as_millis() < 5_000, "took {:?}", t0.elapsed());
+        assert!(shell.kill_agent("t").await >= 1);
+        let t1 = Instant::now();
+        let built = shell.run_shell("t", "echo building; sleep 2.5; echo built", &dir, 20_000, false).await.expect("build");
+        assert!(built.starts_with("Exit code 0") && built.contains("built"), "{built}");
+        assert!(t1.elapsed().as_millis() >= 2_400, "{:?}", t1.elapsed());
     }
 }

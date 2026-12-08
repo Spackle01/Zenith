@@ -199,22 +199,6 @@ function parseTweakSchema(source) {
   return out;
 }
 
-function replaceTweakSchema(source, schema) {
-  const src = String(source || '');
-  const json = JSON.stringify(schema, null, 2);
-  if (findMarkerBlock(src, 'TWEAK-SCHEMA')) {
-    return replaceMarkerBlock(src, 'TWEAK-SCHEMA', json);
-  }
-  const marked = findMarkerBlock(src, 'EDITMODE');
-  if (marked) {
-    const semi = src.indexOf(';', marked.end);
-    const insertAt = semi >= 0 ? semi + 1 : marked.end;
-    const block = `\nconst TWEAK_SCHEMA = /*TWEAK-SCHEMA-BEGIN*/${json}/*TWEAK-SCHEMA-END*/;`;
-    return `${src.slice(0, insertAt)}${block}${src.slice(insertAt)}`;
-  }
-  return src;
-}
-
 function inferControlForToken(key, value, schemaEntry) {
   if (schemaEntry) return schemaEntry;
   if (typeof value === 'boolean') return { kind: 'boolean' };
@@ -324,7 +308,6 @@ module.exports = {
   replaceEditmodeBlock,
   normalizeLegacyEditmodeBlock,
   parseTweakSchema,
-  replaceTweakSchema,
   inspectTweakSource,
   applyTweakPatchToFile,
 };

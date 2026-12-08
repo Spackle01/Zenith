@@ -217,7 +217,8 @@
       "path": "decks/slide-16-9.html",
       "category": "deck",
       "license": "MIT-internal",
-      "source": "Open CoDesign built-in scaffold"
+      "source": "Open CoDesign built-in scaffold",
+      "aliases": ["slide-16-9", "deck", "slides", "pitch-deck"]
     },
     "executive-brief-report": {
       "description": "Self-contained HTML one-page executive brief/report starter; keep as .html when scaffolded.",
@@ -225,7 +226,7 @@
       "category": "report",
       "license": "MIT-internal",
       "source": "Open CoDesign built-in scaffold",
-      "aliases": ["one-page-report", "decision-brief"]
+      "aliases": ["executive-brief", "one-page-report", "decision-brief"]
     },
     "design-system-starter": {
       "description": "Google-compatible DESIGN.md starter for workspace design-system baton files; copy to DESIGN.md.",
@@ -233,14 +234,15 @@
       "category": "design-system",
       "license": "MIT-internal",
       "source": "Open CoDesign built-in scaffold",
-      "aliases": ["design-md", "tokens-starter"]
+      "aliases": ["design-md", "tokens-starter", "design-system"]
     },
     "landing-hero": {
       "description": "Landing page hero with eyebrow chip, headline, sub, and dual CTAs.",
       "path": "landing/hero.jsx",
       "category": "landing",
       "license": "MIT-internal",
-      "source": "Open CoDesign built-in scaffold"
+      "source": "Open CoDesign built-in scaffold",
+      "aliases": ["hero"]
     }
   }
 }

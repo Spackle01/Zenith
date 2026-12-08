@@ -565,9 +565,19 @@ pub(super) fn eval_wait(input: &WaitEvalInput<'_>) -> Value {
     } = input.status;
     let aborted = input.aborted;
     match input.kind {
+        // A finish wakes the waiter, but one that has just happened gets a short window for the next: agents
+        // that end together are read in one round of the lead (or manager), not one round each. Everything
+        // ended, a message, a stop, or a finish from before the wait began answers at once.
         "any" => {
-            if any_ended || urgent || aborted {
+            if all_ended || urgent || aborted {
                 json!({ "done": true, "value": Value::Null })
+            } else if any_ended {
+                let since = input.now_ms.saturating_sub(input.last_settle_at);
+                if input.quiet_ms == 0 || input.last_settle_at <= input.began_ms || since >= input.quiet_ms {
+                    json!({ "done": true, "value": Value::Null })
+                } else {
+                    json!({ "done": false, "recheckMs": input.quiet_ms - since })
+                }
             } else {
                 json!({ "done": false })
             }
@@ -590,10 +600,15 @@ pub(super) fn eval_wait(input: &WaitEvalInput<'_>) -> Value {
                 json!({ "done": true, "value": "message" })
             } else if aborted {
                 json!({ "done": true, "value": false })
-            } else if input.last_settle_at > input.began_ms
-                && input.now_ms.saturating_sub(input.last_settle_at) >= input.quiet_ms
-            {
-                json!({ "done": true, "value": "settled" })
+            } else if input.last_settle_at > input.began_ms {
+                // a finish since the wait began: answer once it has been quiet that long, and look again
+                // then on its own (no other agent may change anything meanwhile)
+                let since = input.now_ms.saturating_sub(input.last_settle_at);
+                if since >= input.quiet_ms {
+                    json!({ "done": true, "value": "settled" })
+                } else {
+                    json!({ "done": false, "recheckMs": input.quiet_ms - since })
+                }
             } else {
                 json!({ "done": false })
             }
@@ -692,5 +707,39 @@ impl SwarmEngine {
                 "key": args.get("key").cloned().unwrap_or(Value::Null),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::{WaitEvalInput, WaitStatus, eval_wait};
+
+    fn settled(last_settle_at: u64, now_ms: u64) -> serde_json::Value {
+        eval_wait(&WaitEvalInput {
+            kind: "settled",
+            status: WaitStatus {
+                all_ended: false,
+                any_ended: true,
+                urgent: false,
+            },
+            aborted: false,
+            last_settle_at,
+            now_ms,
+            began_ms: 1000,
+            quiet_ms: 2500,
+        })
+    }
+
+    #[test]
+    fn a_settled_wait_looks_again_when_the_quiet_is_over() {
+        // a finish since the wait began, 1 s ago: not yet, and a second look in 1.5 s
+        let v = settled(5000, 6000);
+        assert_eq!(v["done"], false);
+        assert_eq!(v["recheckMs"], 1500);
+        assert_eq!(settled(5000, 7500)["value"], "settled");
+        // no finish since the wait began: nothing to look again for
+        let idle = settled(900, 6000);
+        assert_eq!(idle["done"], false);
+        assert!(idle.get("recheckMs").is_none());
     }
 }

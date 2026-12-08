@@ -16,9 +16,14 @@ const INST = { type: 'string', enum: STOCK_IDS };
 const DAY_STR = { type: 'string', description: 'A day as YYYY-MM-DD (Berlin).' };
 const TF = { '5m': 5, '15m': 15, '1h': 60, '4h': 240, '1d': 1440 };
 
+const BAR_COLUMNS = ['t', 'o', 'h', 'l', 'c', 'v'];
+// The scan row's analytics already carry the 4h/24h lows, highs, means and range positions;
+// of the baseline only what nothing else says is kept.
+const scanNormal = (n) => n && { valuation: n.valuation, zscore_24h: n.zscore_24h, pct_7d: n.pct_7d, val_prev: n.val_prev, poc_prev: n.poc_prev, vah_prev: n.vah_prev };
+
 const DEFS = {
-  chart_brief: { kind: 'look', label: 'Reading the chart', def: { name: 'chart_brief', description: 'The chart brief for one instrument: zone candidates with code\'s quality hint, open FVGs, levels, ATR, structure per timeframe (15m, 1h, 4h), the sideways count and the last 15m bars (entry adds the last 5m bars). Ids Z*, F*, R* stay the same all day; cite only these.', parameters: P({ instrument: INST, variant: { type: 'string', enum: ['prep', 'entry'] } }, ['instrument']) } },
-  market_bars: { kind: 'look', label: 'Reading bars', def: { name: 'market_bars', description: 'Closed bars on demand, oldest first, up to 200. For what the brief does not answer.', parameters: P({ instrument: INST, timeframe: { type: 'string', enum: Object.keys(TF) }, limit: { type: 'integer', minimum: 1, maximum: 200 } }, ['instrument', 'timeframe']) } },
+  chart_brief: { kind: 'look', label: 'Reading the chart', def: { name: 'chart_brief', description: 'The chart brief for one instrument: zone candidates with code\'s quality hint, open FVGs, levels, ATR, structure per timeframe (15m, 1h, 4h), the sideways count and the last 15m bars (entry adds the last 5m bars), each as [time UTC, open, high, low, close, volume]. Ids Z*, F*, R* stay the same all day; cite only these.', parameters: P({ instrument: INST, variant: { type: 'string', enum: ['prep', 'entry'] } }, ['instrument']) } },
+  market_bars: { kind: 'look', label: 'Reading bars', def: { name: 'market_bars', description: 'Closed bars on demand, oldest first, up to 200, each as [time UTC, open, high, low, close, volume]. For what the brief does not answer.', parameters: P({ instrument: INST, timeframe: { type: 'string', enum: Object.keys(TF) }, limit: { type: 'integer', minimum: 1, maximum: 200 } }, ['instrument', 'timeframe']) } },
   market_profile: { kind: 'look', label: 'Reading a profile', def: { name: 'market_profile', description: 'One day\'s volume profile: POC, value area (VAH, VAL), and its short, thick volume nodes. Default: the last finished day.', parameters: P({ instrument: INST, day: DAY_STR }, ['instrument']) } },
   zones_list: { kind: 'look', label: 'Reading the zones', def: { name: 'zones_list', description: 'Market memory for one instrument today: every zone, FVG and level with its id, where it formed, touches and turns.', parameters: P({ instrument: INST }, ['instrument']) } },
   chart_snapshot: { kind: 'look', label: 'Looking at the chart', def: { name: 'chart_snapshot', description: 'A marked chart picture, attached to your next round: context (4h, ~120 days), today (15m) or entry (5m). Zones blue-violet, FVGs yellow, levels dashed, ids drawn on; with candidate_id, its entry, stop and target. Use it to cross-check the brief.', parameters: P({ instrument: INST, view: { type: 'string', enum: Object.keys(snapshot.VIEWS) }, candidate_id: { type: 'string' } }, ['instrument', 'view']) } },
@@ -89,7 +94,8 @@ function createTools(ctx) {
         const m = TF[x.timeframe];
         const closed = chart.closedOnly(m === 5 ? r.bars : chart.resample(r.bars, m), m, now());
         const n = Math.min(200, Math.max(1, Number(x.limit) || 60));
-        return { ok: true, instrument: inst.symbol, timeframe: x.timeframe, bars: closed.slice(-n).map((b) => ({ t: new Date(b.t).toISOString().slice(0, 16) + 'Z', o: fixT(b.o, inst.tick), h: fixT(b.h, inst.tick), l: fixT(b.l, inst.tick), c: fixT(b.c, inst.tick), v: Math.round(b.v) })) };
+        // One array per bar, keys named once: 200 bars as objects cost the model ~40% more to read.
+        return { ok: true, instrument: inst.symbol, timeframe: x.timeframe, columns: BAR_COLUMNS, bars: closed.slice(-n).map((b) => [new Date(b.t).toISOString().slice(0, 16) + 'Z', fixT(b.o, inst.tick), fixT(b.h, inst.tick), fixT(b.l, inst.tick), fixT(b.c, inst.tick), Math.round(b.v)]) };
       }
       case 'market_profile': {
         const inst = instrument(x.instrument);
@@ -266,7 +272,7 @@ function createTools(ctx) {
               .sort((a, c) => Math.abs((a.lo + a.hi) / 2 - livePrice) - Math.abs((c.lo + c.hi) / 2 - livePrice))
               .slice(0, 4)
               .map((z) => ({ id: z.id, lo: z.lo, hi: z.hi, hint: z.hint }));
-            const normal = ctx.market().normalBaseline ? ctx.market().normalBaseline(bars5, livePrice, inst.tick) : null;
+            const normal = ctx.market().normalBaseline ? scanNormal(ctx.market().normalBaseline(bars5, livePrice, inst.tick)) : null;
             const analytics = ctx.market().chartAnalytics ? ctx.market().chartAnalytics(r1 && r1.ok ? r1.bars : [], bars5, livePrice, inst.tick) : null;
             return {
               symbol: s,

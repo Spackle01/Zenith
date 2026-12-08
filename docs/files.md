@@ -1,9 +1,14 @@
 # Files: the tools, the patch, and the notes people leave for agents
 
-Every agent works on files through six tools (`app/harness/fs-tools.cjs`): `read`, `write`, `edit`, `apply_patch`, `list`, `glob` and
+Every agent works on files through seven tools (`app/harness/fs-tools.cjs`): `read`, `write`, `edit`, `apply_patch`, `list`, `glob` and
 `grep`. They work in the workspace folder; a path outside it is for what the user asks for, and Ask access asks first (docs/access.md).
 Reading comes before changing: `write` and `edit` refuse a file the agent has not read, or one that changed since it did. In a team a
 file that a running agent owns is refused to everyone else (docs/swarm.md); that goes for every file a patch names too.
+
+`list`, `glob` and `grep` walk the folder without the backend's file-tool lock and off its async threads, so a search over a big tree
+holds no other agent's `read` or `edit`. `grep` reads and tests about a hundred files at a time on several threads, and a file whose
+whole text has no match is never split into lines; its output keeps the walk's order and stops at 250 matches where a search of one
+file after another would (`FsToolEngine::grep` in `rust/crates/zenith-tools/src/fs_tools.rs`).
 
 ## apply_patch
 

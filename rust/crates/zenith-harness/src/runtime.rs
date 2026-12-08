@@ -14,17 +14,6 @@ fn clip_chars(s: &str, max: usize) -> String {
     s.trim().chars().take(max).collect()
 }
 
-/// Build the environment lines injected into every agent prompt.
-pub fn environment_text(
-    platform: &str,
-    release: &str,
-    date: &str,
-    root: Option<&str>,
-    see_prompt: &str,
-) -> String {
-    environment_text_with_scratch(platform, release, date, root, see_prompt, false)
-}
-
 /// Build the environment lines, distinguishing a temporary per-chat scratch workspace from an open project.
 pub fn environment_text_with_scratch(
     platform: &str,

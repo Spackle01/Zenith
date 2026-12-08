@@ -160,6 +160,10 @@ test('a worker is spawned: its line goes into the manager\'s list, or it takes t
   assert.match(file(ws, 'Facts'), /- \[ \] T4 Beta: Check the sources @m1\.w2 \(after T2\)/);
   assert.match(tasks.brief('m1.w2'), /Your items.*T4 Beta: Check the sources/s);
   assert.match(tasks.brief('m1.w2'), /kept by m1/);
+  // its first done-when check goes on the line: the list says how the piece is checked without an add first
+  const checked = tasks.forWorker('m1', { id: 'm1.w3', name: 'Gamma', task: 'Draw the map. Use the river data.', needs: [], done: ['', 'map.svg opens with all 3 rivers', 'second'] });
+  assert.deepEqual(checked.ids, ['T5']);
+  assert.match(file(ws, 'Facts'), /- \[ \] T5 Gamma: Draw the map \(check: map\.svg opens with all 3 rivers\) @m1\.w3/);
 });
 
 test('Zenith closes what an agent owned when it ends: done with its report, blocked when it did not finish', () => {
@@ -184,6 +188,30 @@ test('Zenith closes what an agent owned when it ends: done with its report, bloc
   assert.deepEqual(tasks.openFor('m1').map((i) => i.id), ['T1']);
   assert.deepEqual(tasks.todosOf('m1').map((t) => t.status), ['pending', 'completed', 'pending']);
   assert.deepEqual(tasks.todosOf('main').map((t) => t.status), ['pending', 'in_progress']);   // m1's line is open, m2's was sent back to work
+  // a swarm snapshot reads the same, for every agent, in one call
+  const ids = ['m1', 'm2', 'm1.w1', 'm1.w2'], v = tasks.views(ids);
+  for (const id of ids) {
+    assert.deepEqual(v.open[id], tasks.openFor(id));
+    assert.deepEqual(v.free[id], tasks.freeFor(id));
+    assert.deepEqual(v.todos[id], tasks.todosOf(id));
+  }
+  assert.deepEqual(v.free.main, tasks.freeFor('main'));
+  assert.deepEqual(v.todos.main, tasks.todosOf('main'));
+});
+
+test('with the swarm\'s own rule (aliveFromSwarm) the backend knows who works: an owner no agent of the team is counts as gone', () => {
+  project();
+  made();
+  tasks.startJob({ request: 'job', plan: 'p', managers: [{ id: 'm1', name: 'Facts', title: 'Research Manager', task: 'Facts.', done: ['one check'], needs: [] }] });
+  tasks.forWorker('m1', { id: 'm1.w1', name: 'Alpha', task: 'Do it.', needs: [] });
+  // asked here, the worker works: the manager keeping the list leaves its line alone
+  assert.deepEqual(tasks.views(['m1']).open.m1.map((i) => i.id), ['T1']);
+  // the backend's orchestrator has no team in this test, so m1.w1 is no agent there: its open line falls to the keeper,
+  // without a question back to this side
+  let asked = 0;
+  tasks.setAgents({ alive: (id) => { asked++; return id === 'main' || id === 'user' || alive.has(id); }, aliveFromSwarm: true });
+  assert.deepEqual(tasks.views(['m1']).open.m1.map((i) => i.id), ['T1', 'T2']);
+  assert.equal(asked, 0);
 });
 
 test('a list that grows past its limit is refused with the way out; task files are longer than notes may be', () => {

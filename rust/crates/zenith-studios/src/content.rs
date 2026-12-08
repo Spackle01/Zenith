@@ -29,36 +29,15 @@ pub fn is_looking(_name: &str, _args: &Value) -> bool {
     false
 }
 
-/// Whether a Content Studio tool call may run in parallel.
-#[must_use]
-pub fn parallel(_name: &str, _args: &Value) -> bool {
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::registry;
 
     #[test]
     fn content_studio_is_empty_template() {
-        let info = registry::get("content");
-        assert_eq!(info.id, "content");
-        assert_eq!(info.name, "Content Studio");
-        assert!(!info.placeholder);
-        assert!(!info.capabilities.stage_orb);
-        assert!(!info.capabilities.files);
-        assert!(!info.capabilities.brain);
-        assert!(!info.capabilities.browser);
-        assert!(!info.capabilities.incognito);
-        assert!(!info.capabilities.managers);
-        assert!(!info.capabilities.docs);
-        assert!(!info.capabilities.subagents);
-        assert!(!info.capabilities.design);
         assert!(system_prompt().is_empty());
         assert!(tool_defs().is_empty());
         assert!(describe("read", &serde_json::json!({})).is_none());
         assert!(!is_looking("read", &serde_json::json!({})));
-        assert!(!parallel("read", &serde_json::json!({})));
     }
 }

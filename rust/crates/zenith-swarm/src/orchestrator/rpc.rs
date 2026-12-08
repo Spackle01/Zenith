@@ -11,6 +11,7 @@ use zenith_harness::prompts::hook_stop;
 
 /// Skills whose holder makes skills, and so is offered `skill_save`.
 const SKILL_WRITING: &[&str] = &["skill-creator", "skill-scouting", "github-skill-extraction", "skill-evaluation", "team-coaching"];
+const NO_PAGE_PRESETS: &[&str] = &["research", "writing", "backend", "tidy", "efficiency"];
 
 fn opt_str<'a>(p: &'a Value, key: &str) -> &'a str {
     p.get(key).and_then(Value::as_str).unwrap_or("")
@@ -106,6 +107,14 @@ impl SwarmEngine {
                     let skill_writer = x.coach
                         || self.agents.get(&x.parent).is_some_and(|p| p.coach)
                         || x.skills.iter().any(|s| SKILL_WRITING.contains(&s.as_str()));
+                    // lanes that make no page (facts, text, a server, cleanup, skills) and their workers
+                    // have no use for the saved designs (design_list/get/use, ~1.5 KB a round)
+                    let lane = if x.preset.is_empty() {
+                        self.agents.get(&x.parent).map_or("", |p| p.preset.as_str())
+                    } else {
+                        x.preset.as_str()
+                    };
+                    let pages = !NO_PAGE_PRESETS.contains(&lane);
                     json!({
                         "delegate": x.delegate,
                         "architect": x.architect,
@@ -119,6 +128,7 @@ impl SwarmEngine {
                         "portion": x.portion,
                         "commands": x.commands,
                         "skillWriter": skill_writer,
+                        "pages": pages,
                     })
                 } else {
                     Value::Null
@@ -131,6 +141,9 @@ impl SwarmEngine {
                     "effort": a.map_or("", |x| x.effort.as_str()),
                     "name": a.map_or("", |x| x.name.as_str()),
                     "toolFlags": tool_flags,
+                    "priority": a.map_or(0, |x| self.request_priority(x)),
+                    "hasTeam": self.agents.values().any(|x| x.id != "main"),
+                    "skills": a.map_or_else(Vec::new, |x| x.skills.clone()),
                     "hookStops": a.map_or(0, |x| x.hook_stops),
                     "idleStops": a.map_or(0, |x| x.idle_stops),
                     "hasParent": a.is_some_and(|x| x.parent != "main"),
@@ -242,6 +255,12 @@ impl SwarmEngine {
                 let ctx = parse_ctx(p);
                 Ok(self.snapshot(&ctx))
             }
+            // The ids alone: what the host needs to gather per-agent context before a full snapshot.
+            "swarm.orch.ids" => Ok(json!(self
+                .ordered_agents()
+                .into_iter()
+                .map(|a| a.id.clone())
+                .collect::<Vec<_>>())),
             "swarm.orch.usage" => {
                 let qw = p.get("queueWaited").unwrap_or(&Value::Null);
                 Ok(self.usage_of(qw))
@@ -259,12 +278,7 @@ impl SwarmEngine {
                     .and_then(Value::as_array)
                     .map_or(&[][..], Vec::as_slice);
                 let saved = p.get("saved").filter(|v| v.is_object());
-                let msg_counts: HashMap<String, usize> = p
-                    .get("msgCounts")
-                    .cloned()
-                    .and_then(|v| serde_json::from_value(v).ok())
-                    .unwrap_or_default();
-                Ok(json!(self.restore_agents(list, saved, &msg_counts)))
+                Ok(json!(self.restore_agents(list, saved)))
             }
             "swarm.orch.team_signature" => {
                 let rjc = usize::try_from(
@@ -308,9 +322,6 @@ impl SwarmEngine {
                     talk_on,
                     unanswered
                 )))
-            }
-            "swarm.orch.load_of" => {
-                Ok(self.load_of_provider(opt_str(p, "provider"), opt_str(p, "id")))
             }
             _ => self.dispatch_rpc_exec(op, p),
         }
@@ -432,16 +443,13 @@ impl SwarmEngine {
                 Ok(self.post_call_guard(caller, name, args, ok, via_cli, root, extra))
             }
             "swarm.orch.steps_completed_by" => {
-                let caller = opt_str(p, "caller");
                 let name = opt_str(p, "name");
                 let args = p.get("args").unwrap_or(&Value::Null);
                 let prev = p
                     .get("prevTodos")
                     .and_then(Value::as_array)
                     .map_or(&[][..], Vec::as_slice);
-                Ok(Value::Array(Self::steps_completed_by(
-                    caller, name, args, prev,
-                )))
+                Ok(Value::Array(Self::steps_completed_by(name, args, prev)))
             }
             _ => self.dispatch_rpc_tools(op, p),
         }
@@ -467,8 +475,7 @@ impl SwarmEngine {
                 let text = opt_str(p, "text");
                 let note = opt_str(p, "note");
                 let shared = p.get("shared").filter(|v| v.is_array());
-                let ctx = parse_ctx(p);
-                Ok(self.publish_structure(root, id, text, shared, note, &ctx))
+                Ok(self.publish_structure(root, id, text, shared, note))
             }
             "swarm.orch.tool_board_post" => {
                 let caller = opt_str(p, "caller");

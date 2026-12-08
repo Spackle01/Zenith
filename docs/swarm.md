@@ -72,6 +72,14 @@ piece depends on what was said and done so far and a brief would take pages; a p
 - **A long history is summed up as usual**: the fork's own engine writes the checkpoint when it grows past the limit, like any agent's.
 - **Not the cache.** DeepSeek Harness's fork exists so that a caching provider bills the shared history once; that needs the system prompt, the tool list and the history to be identical, and Zenith's roles
   differ in all three (and may run on different models). The fork here gives the context, not the saving; `/stats` shows what the cache served per agent.
+- **Siblings do share a cache.** Agents of one kind (the workers of one manager with the same skills, two managers of one preset)
+  get the same tool list and the same system text: who an agent is goes in its brief, not its system prompt (`prompt_for` in
+  `rust/crates/zenith-swarm/src/orchestrator/brief.rs`). The brief (`brief_for`) starts with what its siblings read too (the user's
+  words, the work the piece belongs to, the blueprint, the board, the workspace), then "# Who you are", the team as this agent sees
+  it, its hand-over and its list items, and ends with its task, Done-when checks, files and time: a caching provider serves a
+  sibling's first request from the first one's up to "# Who you are", and the model reads its task last. With three workers spawned
+  together, the second and third first requests left about 1k characters uncached instead of 10k (tool schemas not counted).
+  Harness test section R6.
 - Tested end to end (`test/parity.test.cjs`, section M): the fork's first request carries the lead's request and what it read, ends with the fork message, has no open tool round, and has its own system
   prompt; its report reaches the lead; a fork without a conversation, or with an `inherit` argument, is refused.
 
@@ -283,6 +291,10 @@ task now starts with its own goal; its `done_when` are its share of the whole.
   `goal_check` (and the wake-up note the same text): the goal, the checks, and "hold each against the reports before you
   tell the user anything; a check no report proves goes back to its owner or to the Kritik Manager". The Kritik Manager
   makes the checks part of its own checklist.
+- Agents that end together are read in one round: a `subagent_wait` that would return on the first finished agent waits
+  up to 1.2 s more (`ZENITH_WAIT_QUIET_MS`, 0 turns it off) while others are still finishing, so two managers ending
+  300 ms apart cost the lead one full-context round, not two. Everyone finished, an urgent message or Stop still returns
+  at once. Test: harness section A13.
 
 Tests: `test/harness.test.cjs` section A6: the preset and skill, the `alone` flags, the lead's words, the tool schema; a
 real run (lone lane → advice in the `team_start` result and once on the first wait → the lead starts the Cleanup Manager,
@@ -319,14 +331,22 @@ job and has a skill that is the user's own text, kept whole (`app/harness/skills
 | Preset | Skill | For | Time, level |
 |---|---|---|---|
 | `motion-designer` (Motion Designer Manager) | `film-in-code`, from "Motion Designer All-in-one" | a film made in code: brief, storyboard, style bible, audio and timing map, scene builders, a critic loop, MP4 | 30 min, high |
-| `research-god` (Research God Manager) | `deep-invention`, from "Research God" | finding out as the job itself: a hard problem, an original design, a comparison, a claim to verify | 12 min, high |
+| `research` (Research Manager) | `deep-invention`, from "Research God", as a deep skill | finding out as the job itself: a hard problem, an original design, a comparison, a claim to verify; and the fast fact-finding a build needs | 10 min, high |
 
-The Research Manager stays the fast fact-finder a build needs (3 min); the Design Manager keeps motion inside pages
-and apps. How they are used:
+`research` was `research-god` and the Research Manager in one. Its fact-finding skills (`web-research`, `fact-sheet`,
+`image-sourcing`, `source-verification`) are always in its prompt. `deep-invention` and `comparative-benchmark` are its
+`deep_skills`: they are inlined only when the manager's name, task or done_when reads as an investigation (investigate,
+compare, derive, verify, find out, why, ... in English or German). Otherwise the preset tells it to load them with
+`get_skill`, so a fact-finding lane for a deck does not carry ~11 KB of method on every round. The Design Manager keeps
+motion inside pages and apps. Three skills of other presets serve one subject and are dropped from a manager's prompt
+when neither its name, task and done_when nor the user's request names it (`TOPIC_SKILLS` in `orchestrator/tools.rs`):
+`web-games` (Logic: game, arcade, Spiel, ...), `slide-decks` (Composition: deck, slides, presentation, Folien, ...) and
+`svg-and-charts` (Design: chart, graph, diagram, dashboard, ...). They stay in the skill list for `get_skill`, and a
+skill the lead names in `skills` is always kept. How they are used:
 
 - The lead reads both in its preset list (the `use` line says when) and in `TEAM`: a film is `motion-designer` from
   the brief to the MP4 with no research, design or kritik manager beside it (its critics are workers of its own), and
-  finding out as the product is `research-god`, alone or named in the `needs` of the builders who need its result.
+  finding out as the product is `research`, alone or named in the `needs` of the builders who need its result.
 - The preset body says how the skill runs in Zenith, so the skill itself needs no edits: managers run unattended
   (a ◆ is a checkpoint posted on the board; `autonomy: gated` ends the report at the first ◆ for the lead to show),
   nobody answers a question (smallest assumption, labelled), critics are fresh workers, the deliverables go to the

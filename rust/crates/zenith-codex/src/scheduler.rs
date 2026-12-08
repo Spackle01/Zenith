@@ -319,19 +319,10 @@ impl Scheduler {
         (cap, Vec::new(), None, self.queue.len())
     }
 
-    /// Record request completion or rate-limit feedback, adjusting cap via AIMD.
-    pub fn note(
-        &mut self,
-        provider: &str,
-        group: ProviderGroup,
-        limited: bool,
-        ok: bool,
-        sent_at_ms: i64,
-        now_ms: i64,
-    ) -> (usize, Vec<(u64, u64)>) {
-        let (cap, granted, _, _) =
-            self.note_with_event(provider, group, limited, ok, sent_at_ms, now_ms);
-        (cap, granted)
+    /// The provider's current cap, if it has one yet.
+    #[must_use]
+    pub fn cap_of(&self, provider: &str) -> Option<usize> {
+        self.caps.get(provider).copied()
     }
 
     pub fn stats(&self) -> SchedulerStats {
@@ -395,9 +386,9 @@ mod tests {
         }
         assert_eq!(s.stats().active, 6);
         assert_eq!(s.stats().queued, 1);
-        let (cap1, _) = s.note("openai", ProviderGroup::Api, true, false, 100, 200);
+        let (cap1, ..) = s.note_with_event("openai", ProviderGroup::Api, true, false, 100, 200);
         assert_eq!(cap1, 3);
-        let (cap2, _) = s.note("openai", ProviderGroup::Api, true, false, 105, 250);
+        let (cap2, ..) = s.note_with_event("openai", ProviderGroup::Api, true, false, 105, 250);
         assert_eq!(cap2, 3); // same burst does not double-halve
     }
 }
