@@ -30,6 +30,17 @@ static SERVER_READY: LazyLock<Regex> = LazyLock::new(|| {
     .expect("server ready re")
 });
 
+const NON_INTERACTIVE: [(&str, &str); 8] = [
+    ("npm_config_yes", "true"),
+    ("npm_config_update_notifier", "false"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("GIT_PAGER", "cat"),
+    ("PAGER", "cat"),
+    ("PIP_NO_INPUT", "1"),
+    ("DEBIAN_FRONTEND", "noninteractive"),
+    ("HOMEBREW_NO_AUTO_UPDATE", "1"),
+];
+
 /// The same for a command that asks a question (stdin stays open for `job_input`, so it would wait out the timeout):
 /// its last line reads like a prompt and nothing has come for `PROMPT_QUIET`.
 const PROMPT_QUIET: Duration = Duration::from_millis(2500);
@@ -389,6 +400,13 @@ impl ShellManager {
             c.args(["-lc", command]);
             c
         };
+        // No one sits at this terminal: tools that would ask (npx's "Ok to proceed?", git's password prompt, pip,
+        // apt) take their default or fail at once, and pagers print instead of waiting for a key.
+        for (key, value) in NON_INTERACTIVE {
+            if std::env::var_os(key).is_none() {
+                cmd.env(key, value);
+            }
+        }
         cmd.current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -665,6 +683,17 @@ mod server_ready_tests {
         }
         for line in ["Compiling zenith v0.1.0", "Running 42 tests", "npm install: added 120 packages"] {
             assert!(!reads_like_ready_server(line), "{line}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn commands_run_without_prompts_or_pagers() {
+        let shell = ShellManager::default();
+        let out = shell.run_shell("e", "echo \"[$npm_config_yes] [$GIT_TERMINAL_PROMPT] [$PAGER]\"", &std::env::temp_dir(), 10_000, false).await.expect("env");
+        // a value the user set themselves is kept
+        for (key, want) in [("npm_config_yes", "true"), ("GIT_TERMINAL_PROMPT", "0"), ("PAGER", "cat")] {
+            let want = std::env::var(key).unwrap_or_else(|_| want.to_string());
+            assert!(out.contains(&format!("[{want}]")), "{key}: {out}");
         }
     }
 

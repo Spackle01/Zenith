@@ -122,6 +122,9 @@ does once; skills and presets lost what a model does anyway and what another tex
   The same for a command that asks a question (stdin stays open for `job_input`): a last line such as `Ok to proceed? (y)`,
   `[y/N]`, `Password:` or `? Project name: ›`, quiet for 2.5 s, returns "Waiting for input (it asks: …)" as a job
   that `job_input` answers, instead of waiting out the timeout.
+  Fewer commands ask at all: agent shells run with `npm_config_yes=true`, `GIT_TERMINAL_PROMPT=0`, `PAGER=cat`,
+  `GIT_PAGER=cat`, `PIP_NO_INPUT=1`, `DEBIAN_FRONTEND=noninteractive`, `HOMEBREW_NO_AUTO_UPDATE=1` and no npm update
+  notice, unless the user's environment sets them (`NON_INTERACTIVE`).
 - **Page checks wait for the page, not the clock.** Without `wait_ms`, `page_check` and `page_audit` read a page once it has
   settled instead of after a fixed 1.5 s: no request in flight (CDP Network), no short timer pending (a preload counts
   `setTimeout` up to 2 s, `page-check-preload.cjs`), no finite animation or transition running, fonts and images loaded,
