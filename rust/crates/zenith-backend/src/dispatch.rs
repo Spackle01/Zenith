@@ -2731,6 +2731,10 @@ fn dispatch_swarm_stateless(op: &str, p: &Value) -> Result<Value> {
             let text = opt_str(p, "text").unwrap_or("");
             let agents = p.get("agents").cloned().unwrap_or_else(|| json!([]));
             let team = p.get("team").cloned().unwrap_or(Value::Null);
+            // held until the save is written
+            let Some(_turn) = team_save_turn(dir, session, p) else {
+                return Ok(json!(true));
+            };
             Ok(json!(swarm_team_save::save(
                 dir, session, text, &agents, &team
             )))
@@ -2738,6 +2742,7 @@ fn dispatch_swarm_stateless(op: &str, p: &Value) -> Result<Value> {
         "swarm.team_save.take" => {
             let dir = Path::new(req_str(p, "dir")?);
             let session = opt_str(p, "session").unwrap_or("");
+            let _turn = team_save_turn(dir, session, p);
             Ok(swarm_team_save::take(dir, session))
         }
         "swarm.wires.anthropic_turns" => {
@@ -3757,4 +3762,28 @@ fn dispatch_knowledge_tasks(p: &Value) -> Result<Value> {
         "result": result,
         "events": events,
     }))
+}
+
+/// Team saves of one chat, in the order the app made them. The app saves while a team works without waiting
+/// for the answer (team-save.cjs), so a save can reach the backend after a newer one, or after the chat's
+/// take; each carries the app's sequence number, and one older than what was already written or taken is
+/// dropped. The guard holds the lock for the write, so two saves of one chat never write at once.
+/// `None` means skip; a request without a number (an older app) always goes through.
+fn team_save_turn(
+    dir: &Path,
+    session: &str,
+    p: &Value,
+) -> Option<std::sync::MutexGuard<'static, std::collections::HashMap<String, u64>>> {
+    static SEEN: std::sync::LazyLock<Mutex<std::collections::HashMap<String, u64>>> =
+        std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(seq) = p.get("seq").and_then(Value::as_u64) {
+        let key = format!("{}\u{0}{session}", dir.display());
+        let last = seen.entry(key).or_insert(0);
+        if seq < *last {
+            return None;
+        }
+        *last = seq;
+    }
+    Some(seen)
 }

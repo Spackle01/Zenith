@@ -45,7 +45,13 @@ function scratchDirFor(session) {
   return dir;
 }
 const remember = (mem, history) => { mem.history = history && engine.sizeOf(history) > HISTORY_MAX_CHARS ? null : history; };
-const rememberTeam = (session) => { const text = swarm.teamSnapshot(); if (text) teamSave.save(session, text, () => ({ agents: swarm.exportAgents(), team: swarm.exportTeam() }), swarm.teamSignature()); };
+// while the team works the saves do not hold the main thread; the last one, as the job ends, is written before
+// anything else can run (the app may be quitting)
+const rememberTeam = (session, now) => {
+  const text = swarm.teamSnapshot(); if (!text) return;
+  if (now) teamSave.save(session, text, () => ({ agents: swarm.exportAgents(), team: swarm.exportTeam() }), swarm.teamSignature());
+  else teamSave.saveAsync(session, text, () => ({ agents: swarm.exportAgentsAsync(), team: swarm.exportTeam() }), swarm.teamSignature());
+};
 async function effortsFor(model, want) {
   const key = model.provider + '/' + model.id + '/' + plugins.revision() + '/' + (typeof catalog.revision === 'function' ? catalog.revision() : 0);
   let seen = effortsSeen.get(key);
@@ -145,7 +151,7 @@ function send(contents, req) {
     job.emit(type, msg);
     if (job.changes) { changes.end(job.changes); job.changes = null; }
     clearInterval(job.saver);
-    if (job.usesSwarm && job.session && !job.solo) rememberTeam(job.session);
+    if (job.usesSwarm && job.session && !job.solo) rememberTeam(job.session, true);
     finished = true; jobs.delete(id);
     if (job.callerId) engine.unregisterCaller(job.callerId);
     if (job.usesSwarm) { swarm.end(); if (mainJob === job) mainJob = null; }

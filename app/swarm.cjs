@@ -546,6 +546,8 @@ hooks.setAsk(async (text, { tools, signal, model, workRoot }) => {
 engine.setTools((caller) => { const e = toolsEntry(caller); return e !== EMPTY_TOOLS ? e.defs : caller === 'hook' ? hookTools() : orc('classify_tool', { caller: String(caller || ''), name: '' }).isDescriber ? [imageTool] : []; }, call);
 const noteUsage = (who, u) => { const r = orc('note_usage', { who, usage: u }); if (r && r.by) runlog.log('queue.wait', { by: r.by, ms: r.ms, queued: sched.stats().queued }); };
 const exportAgents = () => orc('export_agents_full', { messages: Object.fromEntries(agentMsgs), cli: Object.fromEntries(agentCli), maxBytes: AGENT_HISTORY_MAX });
+// the same, answered off the main thread; the histories are encoded at the call, so it saves the team as it is now
+const exportAgentsAsync = () => rust.call('swarm.orch.export_agents_full', { messages: Object.fromEntries(agentMsgs), cli: Object.fromEntries(agentCli), maxBytes: AGENT_HISTORY_MAX });
 function restoreAgents(list, saved) {
   const n = orc('restore_agents', { list: Array.isArray(list) ? list : [], saved: saved || null });
   if (n && Array.isArray(list)) {
@@ -559,7 +561,7 @@ function restoreAgents(list, saved) {
   return n;
 }
 module.exports = {
-  call, parallel: looksOnly, toolsOf, planChecksSettled: () => Promise.all([...pendingChecks]), exportAgents, restoreAgents, noteUsage,
+  call, parallel: looksOnly, toolsOf, planChecksSettled: () => Promise.all([...pendingChecks]), exportAgents, exportAgentsAsync, restoreAgents, noteUsage,
   stateNote: () => orc('state_note', { talkOn: Boolean(talkOn()) }),
   teamSnapshot: () => orc('team_snapshot', { ctx: { ...ctxBase(), runningJobs: harness.jobs() } }),
   exportTeam: () => orc('export_team'),
