@@ -1,6 +1,5 @@
 'use strict';
-const fs = require('node:fs'), path = require('node:path'), library = require('./harness/library.cjs'), plugins = require('./plugins.cjs'), rust = require('./rust-bridge.cjs');
-const { writeAtomic } = require('./fsutil.cjs');
+const path = require('node:path'), library = require('./harness/library.cjs'), plugins = require('./plugins.cjs'), rust = require('./rust-bridge.cjs');
 let customDir = null;
 const listeners = new Set();
 function configure(opts) { customDir = opts && opts.dir ? path.resolve(opts.dir) : null; }
@@ -29,12 +28,6 @@ const saveGraph = (id, graph) => callAndSync('swarm.managers.save_graph', { id: 
 const deleteManager = (id) => callAndSync('swarm.managers.delete', { id: String(id || '') }), manageSection = (req) => callAndSync('swarm.managers.section', { req: req || {} });
 const mutateNode = (req) => callAndSync('swarm.managers.node', { req: req || {} }), inspectPath = (rawPath) => rust.callSync('swarm.managers.inspect_path', { path: String(rawPath || '') });
 const createFile = (opts) => rust.callSync('swarm.managers.create_file', { ...baseArgs(), opts: opts || {} });
-function saveLayout(layout) {
-  const d = baseDir();
-  if (!d) return { sections: [] };
-  const file = path.join(d, 'managers', 'layout.json');
-  fs.mkdirSync(path.dirname(file), { recursive: true }); writeAtomic(file, JSON.stringify(layout || { sections: [] }, null, 2)); notify(); return { sections: listState().sections };
-}
 const skillDocList = (managerId) => rust.callSync('swarm.managers.skill_doc_list', { ...baseArgs(), managerId: String(managerId || '') });
 const skillDocRead = (managerId, docPath) => rust.callSync('swarm.managers.skill_doc_read', { ...baseArgs(), managerId: String(managerId || ''), docPath: String(docPath || '') });
 const skillDocWrite = (managerId, doc) => callAndSync('swarm.managers.skill_doc_write', { managerId: String(managerId || ''), doc: doc || {} });
@@ -42,7 +35,7 @@ const skillDocCreate = (managerId, opts) => callAndSync('swarm.managers.skill_do
 const skillDocRemove = (managerId, docPath) => callAndSync('swarm.managers.skill_doc_remove', { managerId: String(managerId || ''), docPath: String(docPath || '') });
 module.exports = {
   configure, listState, getGraph, saveGraph, createManager, deleteManager, manageSection,
-  mutateNode, saveLayout, inspectPath, createFile, skillDocList, skillDocRead, skillDocWrite,
+  mutateNode, inspectPath, createFile, skillDocList, skillDocRead, skillDocWrite,
   skillDocCreate, skillDocRemove,
   _baseDir: baseDir, _notify: notify,
   onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
