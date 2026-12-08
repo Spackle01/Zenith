@@ -573,9 +573,7 @@ impl SwarmEngine {
                 format!("the {}", a.preset_title)
             };
             head.push(format!(
-                "You are {} ({}), {role_desc} on a team in Zenith sharing one workspace. The first message is your brief.",
-                label_of(&a.name),
-                a.id
+                "You are {role_desc} on a team in Zenith sharing one workspace. The first message is your brief."
             ));
             let body = if a.preset_body.is_empty() {
                 "Own your part end-to-end: plan, do small work yourself, delegate sizeable pieces, verify reports, and report back.".to_string()
@@ -592,11 +590,7 @@ impl SwarmEngine {
                 "Act first: start with a tool call immediately (split, shared values, or first file), not silent planning. Share dependencies {share_via} first."
             ));
         } else {
-            head.push(format!(
-                "You are {} ({}), a worker of {boss} on a team in Zenith sharing one workspace. The first message is your brief. Build your piece completely in your own files until every Done-when check passes.",
-                label_of(&a.name),
-                a.id
-            ));
+            head.push("You are a worker on a team in Zenith sharing one workspace. The first message is your brief. Build your piece completely in your own files until every Done-when check passes.".to_string());
         }
         let sk_text = Self::skill_text_from_ctx(&a.skills, &ctx.skills);
         if !sk_text.is_empty() {
@@ -654,6 +648,14 @@ impl SwarmEngine {
         if !ctx.project_notes.is_empty() {
             out.push(ctx.project_notes.clone());
         }
+        // Who this agent is comes last: everything above is the same for agents of one kind (the workers of one
+        // manager, two managers of one preset), so a provider's prompt cache serves the tools and the whole
+        // system text of each sibling's first request from the first one's.
+        out.push(if a.role == "manager" {
+            format!("You are {} ({}).", label_of(&a.name), a.id)
+        } else {
+            format!("You are {} ({}), a worker of {boss}.", label_of(&a.name), a.id)
+        });
         out.into_iter()
             .filter(|x| !x.is_empty())
             .collect::<Vec<_>>()

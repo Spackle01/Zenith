@@ -2206,6 +2206,25 @@ app.whenReady().then(async () => {
       hits.length + ' fetches | ' + [p1, p2, p3, p4, p5].map((x) => String(x).slice(0, 60)).join(' || '));
   }
 
+  /* ---------- R6. workers of one manager share their system text up to who they are ---------- */
+  console.log('\nR6. one system text for sibling workers');
+  {
+    mock.reset(); swarm.reset();
+    mock.brain = (r) => {
+      if (r.who === 'lead') return r.step === 0 ? { calls: [c('team_start', { plan: 'Three parts.', managers: [{ name: 'Parts', task: 'Make three parts.', done_when: ['a.txt, b.txt and c.txt exist'], files: ['a.txt', 'b.txt', 'c.txt'] }] })] } : waitLoop(r, 'Done.');
+      if (r.name === 'Parts') return r.step === 0 ? { calls: ['a', 'b', 'c'].map((k) => c('subagent_spawn', { name: 'Part ' + k, task: 'Write ' + k + '.txt.', done_when: [k + '.txt exists'], files: [k + '.txt'] })) } : waitLoop(r, 'Parts done.');
+      if (/^Part /.test(r.name || '')) return r.step === 0 ? { calls: [c('write', { path: r.name.slice(-1) + '.txt', content: 'x\n' })] } : { text: 'written.' };
+      return { text: 'ok' };
+    };
+    const evR6 = await turn([{ role: 'user', content: 'make three parts' }], 'session-r6', {});
+    const sysOf = (name) => { const e = mock.log.find((x) => x.name === name); return e ? e.sys : ''; };
+    const parts = ['Part a', 'Part b', 'Part c'].map(sysOf), lastLine = (x) => x.slice(x.lastIndexOf('\n') + 1), body = (x) => x.slice(0, x.lastIndexOf('\n'));
+    check('sibling workers get the same system text and differ only in its last line, which says who each is',
+      !errorOf(evR6) && parts.every((x) => x.length > 2000) && body(parts[1]) === body(parts[0]) && body(parts[2]) === body(parts[0]) &&
+      /^You are “Part a” \(m1\.w\d\), a worker of m1 “Parts”\.$/.test(lastLine(parts[0])) && !/“Part /.test(body(parts[0])),
+      errorOf(evR6) + ' | ' + parts.map((x) => x.length + ':' + JSON.stringify(lastLine(x))).join(' | '));
+  }
+
   /* ---------- S. a turn that breaks before its first request ends with an error, not with a chat stuck on "thinking" ---------- */
   console.log('\nS. a turn that cannot start');
   const goodRoster = catalog.roster;

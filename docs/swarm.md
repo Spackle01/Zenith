@@ -72,6 +72,11 @@ piece depends on what was said and done so far and a brief would take pages; a p
 - **A long history is summed up as usual**: the fork's own engine writes the checkpoint when it grows past the limit, like any agent's.
 - **Not the cache.** DeepSeek Harness's fork exists so that a caching provider bills the shared history once; that needs the system prompt, the tool list and the history to be identical, and Zenith's roles
   differ in all three (and may run on different models). The fork here gives the context, not the saving; `/stats` shows what the cache served per agent.
+- **Siblings do share a cache.** Agents of one kind (the workers of one manager with the same skills, two managers of one preset)
+  get the same tool list and the same system text up to its last line, which says who each one is (`prompt_for` in
+  `rust/crates/zenith-swarm/src/orchestrator/brief.rs`): a caching provider serves a sibling's first request from the first one's,
+  all but its brief. With three workers spawned together, the second and third first requests left about 2k characters uncached
+  instead of 10k (tool schemas not counted). Harness test section R6.
 - Tested end to end (`test/parity.test.cjs`, section M): the fork's first request carries the lead's request and what it read, ends with the fork message, has no open tool round, and has its own system
   prompt; its report reaches the lead; a fork without a conversation, or with an `inherit` argument, is refused.
 
