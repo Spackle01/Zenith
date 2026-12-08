@@ -10,7 +10,8 @@ async function call(agent, name, args) {
   if (!root) return { error: NO_PROJECT };
   try {
     if (name === 'brain_tasks') return tasks.read(agent, a); if (name === 'brain_task_plan') return tasks.plan(agent, a); if (name === 'brain_task') return tasks.act(agent, a);
-    const res = rust.callSync('knowledge.brain.tool_call', {
+    // a search reads every note of the brain: off the main thread (one agent's calls still run in order)
+    const res = await rust.call('knowledge.brain.tool_call', {
       project: root,
       selected: brain.resolveName('') || '',
       name,
