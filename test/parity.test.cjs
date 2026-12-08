@@ -374,7 +374,8 @@ app.whenReady().then(async () => {
   engine.setRetry(1, 'short');
   const t0R = Date.now();
   const oneErr = await run({}).then(() => '', (e) => e.message);
-  check('one retry: the request is made twice, with the short wait between (' + (Date.now() - t0R) + ' ms)', oneErr !== '' && mock.log.length === 2 && Date.now() - t0R >= 700, oneErr + ' / ' + mock.log.length);
+  // the short wait is 800 ms with ±15% jitter (retry.rs compute_retry_wait_ms), so at least 680 ms
+  check('one retry: the request is made twice, with the short wait between (' + (Date.now() - t0R) + ' ms)', oneErr !== '' && mock.log.length === 2 && Date.now() - t0R >= 680, oneErr + ' / ' + mock.log.length);
   engine.setRetry(3, 'normal');
 
   /* ---------- I. a plugin's hooks around the tool calls of the real pipeline ---------- */
