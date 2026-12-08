@@ -114,6 +114,11 @@ does once; skills and presets lost what a model does anyway and what another tex
   and said so in the result; a `path` inside one still searches it); a `job_output` poll on an 8 MiB shell buffer
   3 800 → 0.3 ms; a cold `page_check` 5 721 → 1 715 ms (the `about:blank` pre-load that stalled in an offscreen window is
   gone) and the hidden browser slots write at most three scratch pages.
+- **A server started in the foreground does not hold the agent.** `npm run dev` or `python -m http.server` without
+  `background` ran until the shell timeout (two minutes by default) before it became a job. Output that reads like a
+  ready server (listening on, ready in, Local: http://…, Serving HTTP on, compiled successfully, a localhost URL), then
+  1.5 s of quiet while the process lives on, makes it a job at once: "Ready after 1s and still running"
+  (`SERVER_READY` in `shell_tools.rs`). A build that prints and finishes is waited for as before.
 - **Page checks wait for the page, not the clock.** Without `wait_ms`, `page_check` and `page_audit` read a page once it has
   settled instead of after a fixed 1.5 s: no request in flight (CDP Network), no short timer pending (a preload counts
   `setTimeout` up to 2 s, `page-check-preload.cjs`), no finite animation or transition running, fonts and images loaded,

@@ -38,7 +38,7 @@ pub(crate) fn lean(v: &mut Value) {
 const RAW_SHELL: &str = r#"[
   {
     "name": "shell",
-    "description": "Run a command (PowerShell on Windows, bash elsewhere) in a fresh shell; use workdir, not cd. Slow runs become background jobs. Check the resolved target before deleting or moving files.",
+    "description": "Run a command (PowerShell on Windows, bash elsewhere) in a fresh shell; use workdir, not cd. Slow runs and started servers become background jobs. Check the resolved target before deleting or moving files.",
     "parameters": {
       "type": "object",
       "properties": {

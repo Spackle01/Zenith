@@ -1,10 +1,11 @@
 //! Background-capable cross-platform shell runner with ANSI cleaning, bounded output,
 //! process-tree cleanup, interactive stdin writing, and lock-free async scheduling.
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
@@ -16,6 +17,32 @@ const MAX_MEM_BYTES: usize = 4 * 1024 * 1024;
 const MAX_OUT_CHARS: usize = 30_000;
 const HEAD_OUT_CHARS: usize = 8_000;
 const TAIL_OUT_CHARS: usize = 22_000;
+
+/// A dev server run in the foreground says it is ready and then runs until stopped: waiting for it to exit held
+/// the agent for the whole timeout (two minutes by default). Output that reads like a ready server, then quiet for
+/// `SERVER_QUIET` while the process lives on, makes it a job at once.
+const SERVER_QUIET: Duration = Duration::from_millis(1500);
+const WATCH_STEP: Duration = Duration::from_millis(200);
+static SERVER_READY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\blistening (?:on|at)\b|\bserver (?:is )?(?:now )?(?:running|started|listening|ready)\b|\bready (?:in|on) \d|\blocal:\s+https?://|\bserving (?:http )?(?:on|at)\b|\brunning (?:on|at):? https?://|\bstarted (?:development |dev )?server\b|\bavailable on:|\bcompiled successfully\b|https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::\d+)?",
+    )
+    .expect("server ready re")
+});
+
+fn reads_like_ready_server(text: &str) -> bool {
+    let mut from = text.len().saturating_sub(4000);
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    SERVER_READY.is_match(&text[from..])
+}
+
+enum Waited {
+    Exited(std::io::Result<std::process::ExitStatus>),
+    TimedOut,
+    ServerReady,
+}
 
 /// Public snapshot of a tracked shell job.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -378,11 +405,31 @@ impl ShellManager {
             self.track_fg(fg_key.clone(), p);
         }
         let wait_dur = Duration::from_millis(timeout_ms.clamp(1, 600_000));
-        let outcome = timeout(wait_dur, child.wait()).await;
+        let deadline = tokio::time::Instant::now() + wait_dur;
+        let (mut seen, mut quiet_since) = (0usize, tokio::time::Instant::now());
+        let outcome = loop {
+            let step = WATCH_STEP.min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+            tokio::select! {
+                r = child.wait() => break Waited::Exited(r),
+                () = tokio::time::sleep(step) => {
+                    let now = tokio::time::Instant::now();
+                    if now >= deadline {
+                        break Waited::TimedOut;
+                    }
+                    let out = out_buf.lock().await;
+                    let end = out.end_cursor();
+                    if end != seen {
+                        (seen, quiet_since) = (end, now);
+                    } else if end > 0 && now - quiet_since >= SERVER_QUIET && reads_like_ready_server(&out.buf) {
+                        break Waited::ServerReady;
+                    }
+                }
+            }
+        };
         self.untrack_fg(&fg_key);
 
         match outcome {
-            Ok(Ok(status)) => {
+            Waited::Exited(Ok(status)) => {
                 let drain = async {
                     if let Some(t) = out_task {
                         let _ = t.await;
@@ -397,8 +444,9 @@ impl ShellManager {
                 let code = status.code().unwrap_or(0);
                 Ok(format!("Exit code {code}\n\n{cleaned}"))
             }
-            Ok(Err(e)) => Err(format!("Command wait failed: {e}")),
-            Err(_) => {
+            Waited::Exited(Err(e)) => Err(format!("Command wait failed: {e}")),
+            Waited::TimedOut | Waited::ServerReady => {
+                let ready = matches!(outcome, Waited::ServerReady);
                 let (text, read_cursor) = out_buf.lock().await.snapshot_all();
                 let cleaned = format_output_with_spill(&text, spill_dir, &id);
                 self.insert_job(ShellJob {
@@ -414,6 +462,12 @@ impl ShellManager {
                     stdin,
                     child: Some(child),
                 })?;
+                if ready {
+                    let secs = now_ms().saturating_sub(started_at).div_ceil(1000);
+                    return Ok(format!(
+                        "Ready after {secs}s and still running (a server, by its output); it continues as job {id}. Use job_output to read it or job_kill to stop it.\n\n{cleaned}"
+                    ));
+                }
                 Ok(format!(
                     "Still running after {}s; it continues as job {id}. Use job_output to collect it or job_kill to stop it.\n\n{cleaned}",
                     timeout_ms / 1000
@@ -557,5 +611,45 @@ fn format_output_with_spill(raw: &str, spill_dir: Option<&std::path::Path>, job_
         truncate_head_tail(&cleaned, HEAD_OUT_CHARS, TAIL_OUT_CHARS, &marker)
     } else {
         cleaned
+    }
+}
+
+#[cfg(all(test, unix))]
+mod server_ready_tests {
+    use super::{ShellManager, reads_like_ready_server};
+    use std::time::Instant;
+
+    #[test]
+    fn ready_lines_of_common_servers_are_recognised() {
+        for line in [
+            "  VITE v5.0.0  ready in 312 ms\n\n  ➜  Local:   http://localhost:5173/",
+            "Serving HTTP on 0.0.0.0 port 8000 (http://0.0.0.0:8000/) ...",
+            "Server listening on port 3000",
+            "webpack 5.0 compiled successfully in 812 ms",
+            "Starting up http-server, serving ./\nAvailable on:\n  http://127.0.0.1:8080",
+        ] {
+            assert!(reads_like_ready_server(line), "{line}");
+        }
+        for line in ["Compiling zenith v0.1.0", "Running 42 tests", "npm install: added 120 packages"] {
+            assert!(!reads_like_ready_server(line), "{line}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_ready_server_becomes_a_job_and_a_quiet_build_is_waited_for() {
+        let dir = std::env::temp_dir();
+        let shell = ShellManager::default();
+        let t0 = Instant::now();
+        let out = shell
+            .run_shell("t", "echo 'Server listening on http://localhost:4321'; sleep 30", &dir, 20_000, false)
+            .await
+            .expect("server");
+        assert!(out.starts_with("Ready after") && out.contains("as job"), "{out}");
+        assert!(t0.elapsed().as_millis() < 5_000, "took {:?}", t0.elapsed());
+        assert!(shell.kill_agent("t").await >= 1);
+        let t1 = Instant::now();
+        let built = shell.run_shell("t", "echo building; sleep 2.5; echo built", &dir, 20_000, false).await.expect("build");
+        assert!(built.starts_with("Exit code 0") && built.contains("built"), "{built}");
+        assert!(t1.elapsed().as_millis() >= 2_400, "{:?}", t1.elapsed());
     }
 }
