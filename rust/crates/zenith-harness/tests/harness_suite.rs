@@ -80,7 +80,7 @@ fn tool_defs_and_describe_and_is_looking() {
 
 #[test]
 fn runtime_todos_present_ask_user_and_goal_update() {
-    let env_txt = runtime::environment_text("win32", "10.0", "2026-01-01", Some("C:\\proj"), "see");
+    let env_txt = runtime::environment_text_with_scratch("win32", "10.0", "2026-01-01", Some("C:\\proj"), "see", false);
     assert!(env_txt.contains("Windows"));
 
     let todos = runtime::normalize_todos(&json!({
@@ -122,7 +122,7 @@ fn runtime_todos_present_ask_user_and_goal_update() {
 
 #[test]
 fn upgrade_environment_text_windows_and_no_empty_date() {
-    let env = zenith_harness::runtime::environment_text("win32", "", "", Some("C:\\repo"), "");
+    let env = zenith_harness::runtime::environment_text_with_scratch("win32", "", "", Some("C:\\repo"), "", false);
     assert!(env.contains("Windows"));
     assert!(env.contains("PowerShell"));
     assert!(!env.contains("date ."));

@@ -189,54 +189,6 @@ pub fn bound_images(mut messages: Vec<Value>) -> Vec<Value> {
     messages
 }
 
-/// Graduated transcript shrinking for context-overflow recovery (rewritten from
-/// `OpenCode` `packages/core/src/session/compaction.ts`, MIT).
-/// - `level == 1`: clip older tool outputs to 1,000 head + 1,000 tail chars
-/// - `level == 2`: replace older tool outputs with omission markers & clip tool args
-/// - `level >= 3`: keep system + initial user + newest 4 messages verbatim
-#[must_use]
-pub fn shrink_for_overflow(mut messages: Vec<Value>, level: u8) -> Vec<Value> {
-    if messages.len() <= 2 || level == 0 {
-        return messages;
-    }
-    let keep_tail = messages.len().saturating_sub(4).max(2);
-    for msg in messages.iter_mut().take(keep_tail).skip(1) {
-        let is_tool = msg.get("role").and_then(Value::as_str) == Some("tool");
-        let is_assistant = msg.get("role").and_then(Value::as_str) == Some("assistant");
-        if is_tool
-            && let Some(obj) = msg.as_object_mut()
-            && let Some(raw) = obj.get("content").and_then(Value::as_str).map(str::to_string)
-        {
-            if level == 1 && raw.len() > 2_200 {
-                let head: String = raw.chars().take(1_000).collect();
-                let tail_skip = raw.chars().count().saturating_sub(1_000);
-                let tail: String = raw.chars().skip(tail_skip).collect();
-                obj.insert(
-                    "content".to_string(),
-                    Value::String(format!("{head}\n[... clipped for context fit ...]\n{tail}")),
-                );
-            } else if level >= 2 && raw.len() > 160 {
-                obj.insert(
-                    "content".to_string(),
-                    Value::String("[tool output omitted to fit context window]".to_string()),
-                );
-            }
-        } else if level >= 3
-            && is_assistant
-            && let Some(obj) = msg.as_object_mut()
-            && let Some(raw) = obj.get("content").and_then(Value::as_str)
-            && raw.len() > 400
-        {
-            let head: String = raw.chars().take(300).collect();
-            obj.insert(
-                "content".to_string(),
-                Value::String(format!("{head}… [trimmed for context fit]")),
-            );
-        }
-    }
-    messages
-}
-
 /// Create provider history with the current system prompt and transient fields removed.
 pub fn prepare_history(system: &str, messages: &[Value]) -> Vec<Value> {
     let mut history = Vec::with_capacity(messages.len() + 1);

@@ -508,16 +508,6 @@ pub struct NoteMeta {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BrainNoteSummary {
-    pub path: String,
-    pub name: String,
-    pub title: String,
-    pub summary: String,
-    pub color: String,
-    pub links: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroupEntry {
     pub query: String,
     pub color: String,
@@ -847,26 +837,6 @@ fn scan_notes_full(
         .into_iter()
         .collect();
     (notes, uniq_folders, truncated)
-}
-
-/// Scan a single brain folder into lightweight summaries (backward compatibility helper).
-pub fn scan_brain(brain_dir: &Path) -> Vec<BrainNoteSummary> {
-    let name = brain_dir
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(DEFAULT_NAME);
-    scan_notes_full(name, brain_dir, "", false)
-        .0
-        .into_iter()
-        .map(|m| BrainNoteSummary {
-            path: m.path,
-            name: m.name,
-            title: m.title,
-            summary: m.summary,
-            color: m.color,
-            links: m.links,
-        })
-        .collect()
 }
 
 fn link_index(notes: &[NoteMeta]) -> BTreeMap<String, String> {

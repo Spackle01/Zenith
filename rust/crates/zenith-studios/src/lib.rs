@@ -6,7 +6,6 @@ pub mod design_docs;
 pub mod designs;
 pub mod preview;
 pub mod prompt;
-pub mod registry;
 pub mod skillcreator;
 pub mod trader;
 pub mod validate;

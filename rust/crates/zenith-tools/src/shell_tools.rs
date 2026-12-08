@@ -17,67 +17,6 @@ const MAX_OUT_CHARS: usize = 30_000;
 const HEAD_OUT_CHARS: usize = 8_000;
 const TAIL_OUT_CHARS: usize = 22_000;
 
-/// Lightweight command risk tier inspired by Codex `execpolicy` (Apache-2.0) and
-/// `OpenCode` `permission/policy.ts` (MIT).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CommandRisk {
-    Safe,
-    Standard,
-    Destructive,
-}
-
-/// Classify a shell command into `Safe` (read-only), `Standard`, or `Destructive`.
-#[must_use]
-pub fn classify_command_risk(command: &str) -> (CommandRisk, &'static str) {
-    let trimmed = command.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    let destructive_patterns: &[(&str, &str)] = &[
-        ("rm -rf /", "recursive delete from filesystem root"),
-        ("rm -fr /", "recursive delete from filesystem root"),
-        ("rm -rf ~", "recursive delete of home directory"),
-        ("git reset --hard", "discards uncommitted git changes"),
-        ("git push --force", "force-pushes git history"),
-        ("git push -f", "force-pushes git history"),
-        ("git clean -fd", "permanently deletes untracked files"),
-        ("mkfs.", "formats a filesystem"),
-        ("dd if=", "raw disk write"),
-        ("remove-item -recurse -force c:\\", "recursive delete from C:\\"),
-    ];
-    for &(pat, reason) in destructive_patterns {
-        if lower.contains(pat) {
-            return (CommandRisk::Destructive, reason);
-        }
-    }
-    if trimmed.is_empty()
-        || trimmed.contains(['|', ';', '>', '<', '`', '\n'])
-        || trimmed.contains("&&")
-        || trimmed.contains("||")
-        || trimmed.contains("$(")
-    {
-        return (CommandRisk::Standard, "compound or redirecting command");
-    }
-    let mut parts = trimmed.split_whitespace();
-    let first = parts.next().unwrap_or("").to_ascii_lowercase();
-    let second = parts.next().unwrap_or("").to_ascii_lowercase();
-    let is_safe = match first.as_str() {
-        "ls" | "dir" | "pwd" | "cat" | "head" | "tail" | "wc" | "which" | "where" | "rg"
-        | "grep" | "echo" | "get-childitem" | "get-content" | "get-location" => true,
-        "git" => matches!(
-            second.as_str(),
-            "status" | "diff" | "log" | "branch" | "rev-parse" | "show" | "ls-files"
-        ),
-        "cargo" => matches!(second.as_str(), "check" | "clippy" | "test" | "metadata"),
-        "node" => second == "--check" || second == "-v" || second == "--version",
-        _ => false,
-    };
-    if is_safe {
-        (CommandRisk::Safe, "read-only inspection command")
-    } else {
-        (CommandRisk::Standard, "standard shell command")
-    }
-}
-
 /// Public snapshot of a tracked shell job.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -56,17 +56,6 @@ fn brain_wikilinks_paths_validation_and_scan() {
 
     assert!(brain::safe_note_rel("Decisions/Cache.md").is_some());
     assert!(brain::safe_note_rel("../../secret.md").is_none());
-
-    let td = TempDir::new("brain-scan");
-    std::fs::create_dir_all(td.path().join("Decisions")).expect("mkdir");
-    std::fs::write(
-        td.path().join("Decisions/Auth.md"),
-        "---\ntitle: Auth\ntags: [security]\n---\nUses [[Tokens]].\n",
-    )
-    .expect("write note");
-    let scanned = brain::scan_brain(td.path());
-    assert_eq!(scanned.len(), 1);
-    assert_eq!(scanned[0].title, "Auth");
 }
 
 #[test]

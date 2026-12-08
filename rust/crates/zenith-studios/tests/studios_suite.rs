@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use zenith_studios::{brand_engine, design_docs, designs, preview, registry, validate};
+use zenith_studios::{brand_engine, design_docs, designs, preview, validate};
 
 struct TempDir(PathBuf);
 
@@ -92,10 +92,7 @@ fn design_docs_parsing_and_validation() {
 }
 
 #[test]
-fn registry_preview_and_designs() {
-    assert_ne!(registry::list().len(), 0);
-    assert_eq!(registry::get("design").id, "design");
-
+fn preview_and_designs() {
     let td = TempDir::new("studio-comp");
     let ws_dir = td.path().join("ws");
     std::fs::create_dir_all(&ws_dir).expect("mkdir");

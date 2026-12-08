@@ -198,10 +198,9 @@ fn portions_view_audit_tool_defs_and_web_tools() {
 }
 
 #[test]
-fn upgrade_fuzzy_edit_miss_hint_json_check_and_command_risk() {
+fn upgrade_fuzzy_edit_miss_hint_json_check_and_mcp_truncation() {
     use zenith_tools::fs_tools::FsToolEngine;
     use zenith_tools::mcp::truncate_mcp_result;
-    use zenith_tools::shell_tools::{CommandRisk, classify_command_risk};
 
     let tmp = std::env::temp_dir().join(format!("zenith-upg-tools-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
@@ -256,17 +255,10 @@ fn upgrade_fuzzy_edit_miss_hint_json_check_and_command_risk() {
         .expect("json edit");
     assert!(json_res.contains("syntax error in JSON"));
 
-    // 3. MCP truncation & command risk classifier
+    // 3. MCP truncation
     let huge = serde_json::json!({ "isError": false, "content": [{"type": "text", "text": "a".repeat(60_000)}] });
     let truncated = truncate_mcp_result(huge, 4_000);
     assert!(serde_json::to_string(&truncated).expect("ser").len() <= 5_000);
-
-    assert_eq!(classify_command_risk("git status").0, CommandRisk::Safe);
-    assert_eq!(classify_command_risk("cargo build").0, CommandRisk::Standard);
-    assert_eq!(
-        classify_command_risk("git reset --hard HEAD~1").0,
-        CommandRisk::Destructive
-    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

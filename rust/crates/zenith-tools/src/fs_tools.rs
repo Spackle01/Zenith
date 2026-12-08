@@ -584,16 +584,6 @@ impl FsToolEngine {
         ))
     }
 
-    /// Atomic multi-file `apply_patch` execution backed by `zenith-codex::patch`.
-    pub fn apply_patch(
-        &mut self,
-        agent_id: &str,
-        root: &Path,
-        patch_text: &str,
-    ) -> Result<String, String> {
-        self.apply_patch_with_options(agent_id, Some(root), None, patch_text, false)
-    }
-
     /// Atomic multi-file `apply_patch` with optional outside-workspace approval and home `~` expansion.
     #[allow(clippy::too_many_lines)]
     pub fn apply_patch_with_options(
