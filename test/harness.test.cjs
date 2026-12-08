@@ -2184,6 +2184,28 @@ app.whenReady().then(async () => {
       errorOf(evRef) + ' | refusals ' + refusals + ' | ' + sent.map((x) => 'prompt_cache_key' in x.body).join(','));
   }
 
+  /* ---------- R5. reading a long page in parts fetches it once ---------- */
+  console.log('\nR5. web_fetch keeps a page it just fetched');
+  {
+    const { net } = require('electron'), realFetch = net.fetch, realNow = Date.now, hits = [];
+    const body = '<html><body><main>' + Array.from({ length: 400 }, (_, i) => '<p>Paragraph ' + i + ' of the long guide, with enough words in it to fill a line.</p>').join('') + '</main></body></html>';
+    net.fetch = async (url) => { hits.push(String(url)); return new Response(body, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }); };
+    const wt = require('../app/harness/web-tools.cjs').createWebTools({});
+    const url = 'https://docs.zenith-cache-test.example/guide';
+    let p1, p2, p3, p4, p5;
+    try {
+      p1 = await wt.call('main', 'web_fetch', { url });
+      p2 = await wt.call('main', 'web_fetch', { url, offset: 12000 });
+      p3 = await wt.call('main', 'web_fetch', { url });
+      const t = realNow(); Date.now = () => t + 120000;           // two minutes on
+      p4 = await wt.call('main', 'web_fetch', { url, offset: 24000 });
+      p5 = await wt.call('main', 'web_fetch', { url });
+    } finally { net.fetch = realFetch; Date.now = realNow; }
+    check('a page read in parts is fetched once; its start again only once the copy is over 90 s old',
+      hits.length === 2 && /Paragraph 0 /.test(p1) && !/Paragraph 0 /.test(p2) && /Paragraph 1\d\d /.test(p2) && p3 === p1 && /Paragraph \d+ /.test(p4) && p5 === p1,
+      hits.length + ' fetches | ' + [p1, p2, p3, p4, p5].map((x) => String(x).slice(0, 60)).join(' || '));
+  }
+
   /* ---------- S. a turn that breaks before its first request ends with an error, not with a chat stuck on "thinking" ---------- */
   console.log('\nS. a turn that cannot start');
   const goodRoster = catalog.roster;

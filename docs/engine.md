@@ -23,6 +23,10 @@ A tool result of 1,500 characters or more that is the same, character for charac
 changed, the same search) goes in as a one-line note pointing at the earlier one: the model has it above, and each copy would be read again with every
 later request. A result that compaction has shortened is no longer the same and comes in full.
 
+`web_fetch` keeps the pages it fetched (16 MB in all, shared by every agent): a long page read in parts (`offset`) is fetched once, not
+once per part. A later part may come from a copy up to 10 minutes old, the start of a page only from one under 90 seconds old, so a
+check after a deploy sees the new page (`app/harness/web-tools.cjs`).
+
 A long job keeps every file it read, and the provider's prompt cache keeps the unchanged start of the history cheap, so the history is left
 alone while it fits. Two steps, the second only when the first is not enough:
 
