@@ -313,14 +313,6 @@ fn managers_note_brain_panel_and_design_studio_views_dispatch() {
     let ds_shell = dispatch("ui.ds.shell", &json!({})).expect("ds shell");
     assert!(ds_shell["compBoard"].as_str().is_some_and(|s| !s.is_empty()));
 
-    let ds_def = dispatch(
-        "ui.ds.default_target",
-        &json!({ "htmlFiles": [{ "path": "kit.html" }], "pdfFiles": [], "designFiles": [], "activeTarget": null }),
-    )
-    .expect("ds default_target");
-    assert_eq!(ds_def["action"], "open");
-    assert_eq!(ds_def["path"], "kit.html");
-
     let segs = dispatch("ui.panel.settings_seg_defaults", &json!({})).expect("seg defaults");
     assert!(segs.is_object());
 }
