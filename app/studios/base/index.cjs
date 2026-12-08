@@ -30,15 +30,26 @@ function systemPrompt(opts, team, ctx) {
     parts.push(opts.brain ? P.brainTodo(P.WORK) : P.WORK); if (opts.plugins) parts.push(P.PLUGINS); if (opts.decision) parts.push(P.DECISION); if (opts.grant) parts.push(P.DECISION_GRANT);
   }
   parts.push(P.BASE);
-  if (opts.brain && ctx && typeof ctx.brainPrompt === 'function') { parts.push(ctx.brainPrompt({ full: opts.solo && !opts.plan, role: 'main', solo: opts.solo, plan: opts.plan })); }
+  if (opts.brain && ctx && typeof ctx.brainPrompt === 'function') { parts.push(ctx.brainPrompt({ full: opts.solo && !opts.plan, role: 'main', solo: opts.solo, plan: opts.plan, live: false })); }
   if (opts.goal) parts.push(P.GOAL); if (ctx && typeof ctx.environment === 'function') parts.push(ctx.environment());
   const notes = ctx && typeof ctx.projectNotes === 'function' ? ctx.projectNotes() : '';
   if (notes) parts.push(notes);
   if (dynamic.length) parts.push(...dynamic);
   return parts.join('\n\n');
 }
-// Skills that match the latest request, sent with that request (not in the system prompt).
-function requestNote(opts) {
+// What the brain holds as the request is sent (brain-prompt live), unless the history already carries exactly this.
+function brainNote(opts, ctx) {
+  if (!opts || !opts.brain || !ctx || typeof ctx.brainLive !== 'function') return '';
+  const now = ctx.brainLive({ solo: opts.solo, plan: opts.plan });
+  if (!now) return '';
+  const note = '[Zenith: the brain as this message is sent]\n' + now;
+  return typeof ctx.seen === 'function' && ctx.seen(note) ? '' : note;
+}
+// The brain's state and the skills that match the latest request, sent with that request (not in the system prompt).
+function requestNote(opts, ctx) {
+  return [brainNote(opts, ctx), skillNote(opts)].filter(Boolean).join('\n\n');
+}
+function skillNote(opts) {
   const query = String((opts && opts.skillQuery) || '').trim();
   if (!query) return '';
   let res;

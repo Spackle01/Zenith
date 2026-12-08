@@ -1908,6 +1908,27 @@ app.whenReady().then(async () => {
   check('the lead sees the job through and the brain write does not break it',
     !errorOf(evQ) && /brain was used/i.test(evQ.filter((e) => e.type === 'delta').map((e) => e.text).join('')) && !!noteQ,
     errorOf(evQ) + ' ' + evQ.map((e) => e.type + ':' + e.text).join(' | ').slice(0, 300));
+  // The brain's live state (brains, latest notes, task lists) rides with the request, so the lead's system prompt stays
+  // the same from turn to turn while agents write notes, and the provider's cache keeps the whole history warm.
+  const BRAIN_NOW = '[Zenith: the brain as this message is sent]';
+  const userTexts = (e) => (e ? e.messages.filter((m) => m.role === 'user').map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))) : []);
+  const leadBn1 = mock.log.find((e) => e.who === 'lead' && userTexts(e).some((t) => t.includes('use the brain for the auth work')));
+  const saidBn = evQ.filter((e) => e.type === 'delta').map((e) => e.text).join('');
+  mock.brain = (r) => (r.who === 'lead' ? { text: 'The brain holds the token decision and the new fact.' } : { text: 'unexpected agent' });
+  const evBn2 = await turn([{ role: 'user', content: 'use the brain for the auth work' }, { role: 'assistant', content: saidBn }, { role: 'user', content: 'use the brain for the auth work again' }], 'session-q', { brain: true });
+  const leadBn2 = mock.log.filter((e) => e.who === 'lead').pop();
+  const lastUser = (e) => userTexts(e).pop() || '';
+  check('the brain as it is goes with the request, not in the lead\'s system prompt, which stays the same after a note is written',
+    !errorOf(evBn2) && leadBn1 && leadBn2 && leadBn1 !== leadBn2 && !/Brains in this project/.test(leadBn1.sys) && /Brain mode is on/.test(leadBn1.sys) &&
+    userTexts(leadBn1)[0].includes(BRAIN_NOW) && /Brains in this project/.test(userTexts(leadBn1)[0]) && leadBn2.sys === leadBn1.sys &&
+    lastUser(leadBn2).includes(BRAIN_NOW) && /Auth is checked in the session service/.test(lastUser(leadBn2)),
+    errorOf(evBn2) + ' | same sys: ' + Boolean(leadBn1 && leadBn2 && leadBn1.sys === leadBn2.sys) + ' | q1: ' + (leadBn1 ? userTexts(leadBn1)[0].slice(-300) : 'none') + ' | q2: ' + lastUser(leadBn2).slice(-300));
+  mock.brain = (r) => (r.who === 'lead' ? { text: 'Nothing new.' } : { text: 'unexpected agent' });
+  const evBn3 = await turn([{ role: 'user', content: 'use the brain for the auth work' }, { role: 'assistant', content: saidBn }, { role: 'user', content: 'use the brain for the auth work again' }, { role: 'assistant', content: 'The brain holds the token decision and the new fact.' }, { role: 'user', content: 'use the brain for the auth work once more' }], 'session-q', { brain: true });
+  const leadBn3 = mock.log.filter((e) => e.who === 'lead').pop();
+  check('a brain that has not changed since the last message is not sent again',
+    !errorOf(evBn3) && leadBn3 && leadBn3 !== leadBn2 && !lastUser(leadBn3).includes(BRAIN_NOW) && userTexts(leadBn3).filter((t) => t.includes(BRAIN_NOW)).length >= 1 && leadBn3.sys === leadBn1.sys,
+    errorOf(evBn3) + ' | ' + lastUser(leadBn3).slice(-300));
   check('a turn that wrote to a brain gets no checkpoint reminder',
     !mock.log.some((e) => /Brain checkpoint/.test((e.messages[e.messages.length - 1] || {}).content || '')),
     mock.log.map((e) => e.who + ':' + String((e.messages[e.messages.length - 1] || {}).content || '').slice(0, 60)).join(' | '));

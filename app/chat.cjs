@@ -255,7 +255,9 @@ function send(contents, req) {
       meanwhile: gap && !solo && !opts.plan ? swarm.reportsMessage(swarm.childrenOf('main')) : '',
       goalRoundNote: goal ? P.goalRound(goal.objective, 1, goal.max) : '',
     });
-    const note = typeof studioMod.requestNote === 'function' ? studioMod.requestNote(opts, { root: workRoot }) : '';
+    const before = continued && mem.history ? mem.history : messages;
+    const seen = (text) => before.some((m) => m && m.role === 'user' && (typeof m.content === 'string' ? m.content : JSON.stringify(m.content || '')).includes(text));
+    const note = typeof studioMod.requestNote === 'function' ? studioMod.requestNote(opts, { root: workRoot, brainLive: (o) => (hctx || harness).brainLive(o), seen }) : '';
     const userContent = await messageWithPictures(job, model, files, note ? input + '\n\n' + note : input, latest);
     if (job.cancelled) return job.end();
     const attachedImages = model.group === 'subs' && model.provider === 'codex' ? files.filter((f) => f.image && /\.(png|jpe?g|webp)$/i.test(f.abs)).map((f) => f.abs) : null;
