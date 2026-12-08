@@ -702,6 +702,43 @@ impl BackendState {
         }
     }
 
+    // The swarm's task lists ask whether an item's owner still works. The orchestrator is here, so the answer
+    // is too: an agent is alive while working or queued, an id it does not know is not (the swarm's own rule),
+    // instead of a { needAlive } trip back to the app and one info call per owner.
+    fn tasks_run_alive_from_swarm(&self, p: &Value) -> Result<Value> {
+        let mut alive = p.get("aliveMap").and_then(Value::as_object).cloned().unwrap_or_default();
+        {
+            let orch = self
+                .swarm_orch
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Swarm orchestrator lock poisoned"))?;
+            for (id, a) in &orch.agents {
+                alive
+                    .entry(id.clone())
+                    .or_insert_with(|| json!(zenith_swarm::orchestrator::SwarmEngine::is_pending(a)));
+            }
+        }
+        let mut q = p.clone();
+        for _ in 0..3 {
+            q["aliveMap"] = Value::Object(alive.clone());
+            let res = dispatch_knowledge_tasks(&q)?;
+            let need: Vec<String> = res
+                .get("result")
+                .and_then(|r| r.get("needAlive"))
+                .and_then(Value::as_array)
+                .map(|n| n.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            if need.is_empty() {
+                return Ok(res);
+            }
+            for id in need {
+                alive.insert(id, json!(false));
+            }
+        }
+        q["aliveMap"] = Value::Object(alive);
+        dispatch_knowledge_tasks(&q)
+    }
+
     #[allow(clippy::too_many_lines)]
     fn dispatch_knowledge(&self, op: &str, p: &Value) -> Result<Value> {
         match op {
@@ -1309,6 +1346,9 @@ impl BackendState {
                 let items: Vec<brain_tasks::BrainTaskItem> =
                     serde_json::from_value(p.get("items").cloned().unwrap_or_else(|| json!([])))?;
                 Ok(json!(brain_tasks::progress(&items)))
+            }
+            "knowledge.tasks.run" if p.get("aliveFromSwarm").and_then(Value::as_bool) == Some(true) => {
+                self.tasks_run_alive_from_swarm(p)
             }
             "knowledge.tasks.run" => dispatch_knowledge_tasks(p),
             _ if op.starts_with("knowledge.talk.") => dispatch_knowledge_talk(op, p),
@@ -3605,34 +3645,10 @@ fn dispatch_knowledge_tasks(p: &Value) -> Result<Value> {
             (v, Vec::new())
         }
         // Everything a swarm snapshot shows, for all agents in one call: open items, free work and to-dos.
-        "views" => {
-            let agents = opt_str_vec(p, "agents");
-            let mut need: Vec<Value> = Vec::new();
-            let mut open = serde_json::Map::new();
-            for a in &agents {
-                let v = brain_tasks::open_for(project, &st, a, &alive_map);
-                if let Some(m) = v.get("needAlive").and_then(Value::as_array) {
-                    for x in m {
-                        if !need.contains(x) {
-                            need.push(x.clone());
-                        }
-                    }
-                    continue;
-                }
-                open.insert(a.clone(), v.get("items").cloned().unwrap_or_else(|| json!([])));
-            }
-            if need.is_empty() {
-                let mut free = serde_json::Map::new();
-                let mut todos = serde_json::Map::new();
-                for a in agents.iter().map(String::as_str).chain(std::iter::once("main")) {
-                    free.insert(a.to_string(), Value::Array(brain_tasks::free_for(project, &st, a)));
-                    todos.insert(a.to_string(), Value::Array(brain_tasks::todos_of(project, &st, a)));
-                }
-                (json!({ "open": open, "free": free, "todos": todos }), Vec::new())
-            } else {
-                (json!({ "needAlive": need }), Vec::new())
-            }
-        }
+        "views" => (
+            brain_tasks::views(project, &st, &opt_str_vec(p, "agents"), &alive_map),
+            Vec::new(),
+        ),
         "freeFor" => {
             let agent = opt_str(p, "agent").unwrap_or("");
             (

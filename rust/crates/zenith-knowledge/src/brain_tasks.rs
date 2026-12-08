@@ -1328,7 +1328,31 @@ pub fn resumed(
     (n, events)
 }
 
+// Task files read once per call: views asks the same few files for every agent (3 lookups each).
+#[derive(Default)]
+struct DocCache(std::cell::RefCell<std::collections::HashMap<String, Option<std::rc::Rc<LoadedTaskDoc>>>>);
+
+fn load_cached(cache: &DocCache, project: &Path, rref: &BrainRef) -> Option<std::rc::Rc<LoadedTaskDoc>> {
+    let key = ref_key(rref);
+    if let Some(hit) = cache.0.borrow().get(&key) {
+        return hit.clone();
+    }
+    let doc = load_doc(project, rref).map(std::rc::Rc::new);
+    cache.0.borrow_mut().insert(key, doc.clone());
+    doc
+}
+
 pub fn open_for(
+    project: &Path,
+    st: &TasksState,
+    agent: &str,
+    alive_map: &BTreeMap<String, bool>,
+) -> Value {
+    open_for_in(&DocCache::default(), project, st, agent, alive_map)
+}
+
+fn open_for_in(
+    cache: &DocCache,
     project: &Path,
     st: &TasksState,
     agent: &str,
@@ -1337,7 +1361,7 @@ pub fn open_for(
     let Some(rref) = file_of_agent(st, agent) else {
         return json!({ "items": [] });
     };
-    let Some(doc) = load_doc(project, rref) else {
+    let Some(doc) = load_cached(cache, project, rref) else {
         return json!({ "items": [] });
     };
     let missing = collect_missing_alive(&doc.doc.items, alive_map);
@@ -1365,13 +1389,17 @@ pub fn open_for(
 }
 
 pub fn free_for(project: &Path, st: &TasksState, agent: &str) -> Vec<Value> {
+    free_for_in(&DocCache::default(), project, st, agent)
+}
+
+fn free_for_in(cache: &DocCache, project: &Path, st: &TasksState, agent: &str) -> Vec<Value> {
     let Some(rref) = file_of_agent(st, agent) else {
         return Vec::new();
     };
     if agent != "main" && st.file_owner.get(&ref_key(rref)).map(String::as_str) != Some(agent) {
         return Vec::new();
     }
-    let Some(doc) = load_doc(project, rref) else {
+    let Some(doc) = load_cached(cache, project, rref) else {
         return Vec::new();
     };
     ready_items(&doc.doc.items)
@@ -1388,10 +1416,14 @@ pub fn free_for(project: &Path, st: &TasksState, agent: &str) -> Vec<Value> {
 }
 
 pub fn todos_of(project: &Path, st: &TasksState, agent: &str) -> Vec<Value> {
+    todos_of_in(&DocCache::default(), project, st, agent)
+}
+
+fn todos_of_in(cache: &DocCache, project: &Path, st: &TasksState, agent: &str) -> Vec<Value> {
     let Some(rref) = file_of_agent(st, agent) else {
         return Vec::new();
     };
-    let Some(doc) = load_doc(project, rref) else {
+    let Some(doc) = load_cached(cache, project, rref) else {
         return Vec::new();
     };
     let mine =
@@ -1418,6 +1450,41 @@ pub fn todos_of(project: &Path, st: &TasksState, agent: &str) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+// Everything a swarm snapshot shows, for all agents in one call: open items, free work and to-dos
+// ({ needAlive } first when an owner's state is unknown).
+pub fn views(
+    project: &Path,
+    st: &TasksState,
+    agents: &[String],
+    alive_map: &BTreeMap<String, bool>,
+) -> Value {
+    let cache = DocCache::default();
+    let mut need: Vec<Value> = Vec::new();
+    let mut open = serde_json::Map::new();
+    for a in agents {
+        let v = open_for_in(&cache, project, st, a, alive_map);
+        if let Some(m) = v.get("needAlive").and_then(Value::as_array) {
+            for x in m {
+                if !need.contains(x) {
+                    need.push(x.clone());
+                }
+            }
+            continue;
+        }
+        open.insert(a.clone(), v.get("items").cloned().unwrap_or_else(|| json!([])));
+    }
+    if !need.is_empty() {
+        return json!({ "needAlive": need });
+    }
+    let mut free = serde_json::Map::new();
+    let mut todos = serde_json::Map::new();
+    for a in agents.iter().map(String::as_str).chain(std::iter::once("main")) {
+        free.insert(a.to_string(), Value::Array(free_for_in(&cache, project, st, a)));
+        todos.insert(a.to_string(), Value::Array(todos_of_in(&cache, project, st, a)));
+    }
+    json!({ "open": open, "free": free, "todos": todos })
 }
 
 fn job_refs(st: &TasksState, agent: Option<&str>) -> Vec<BrainRef> {

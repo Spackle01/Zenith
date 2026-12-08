@@ -115,7 +115,8 @@ function toolsEntry(caller) {
 }
 const toolsOf = (caller) => toolsEntry(caller).defs;
 tasks.setAgents({
-  alive: (id) => (id === 'main' || id === 'user' ? true : infoOf(id).isPending),
+  // the backend applies the same rule itself (aliveFromSwarm); this one answers what it leaves open
+  alive: (id) => (id === 'main' || id === 'user' ? true : infoOf(id).isPending), aliveFromSwarm: true,
   resolve: (ref) => { const r = orc('subagent_status', { caller: 'main', args: { agent: ref }, ctx: ctxBase() }); return r && !r.error && r.id ? r.id : ''; },
 });
 tasks.setHook((ev) => {

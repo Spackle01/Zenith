@@ -195,6 +195,21 @@ test('Zenith closes what an agent owned when it ends: done with its report, bloc
   assert.deepEqual(v.todos.main, tasks.todosOf('main'));
 });
 
+test('with the swarm\'s own rule (aliveFromSwarm) the backend knows who works: an owner no agent of the team is counts as gone', () => {
+  project();
+  made();
+  tasks.startJob({ request: 'job', plan: 'p', managers: [{ id: 'm1', name: 'Facts', title: 'Research Manager', task: 'Facts.', done: ['one check'], needs: [] }] });
+  tasks.forWorker('m1', { id: 'm1.w1', name: 'Alpha', task: 'Do it.', needs: [] });
+  // asked here, the worker works: the manager keeping the list leaves its line alone
+  assert.deepEqual(tasks.views(['m1']).open.m1.map((i) => i.id), ['T1']);
+  // the backend's orchestrator has no team in this test, so m1.w1 is no agent there: its open line falls to the keeper,
+  // without a question back to this side
+  let asked = 0;
+  tasks.setAgents({ alive: (id) => { asked++; return id === 'main' || id === 'user' || alive.has(id); }, aliveFromSwarm: true });
+  assert.deepEqual(tasks.views(['m1']).open.m1.map((i) => i.id), ['T1', 'T2']);
+  assert.equal(asked, 0);
+});
+
 test('a list that grows past its limit is refused with the way out; task files are longer than notes may be', () => {
   const ws = project();
   made();
