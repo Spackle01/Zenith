@@ -85,6 +85,9 @@ const slimSkills = () => { const all = library.skills(); let slim = slimCache.ge
 const EMPTY_TOOLS = { defs: [], names: new Set() };
 // The lead's tools for a team that exists: until one agent does, they have nothing to act on (~2.5 KB a turn).
 const TEAM_LATER = new Set(['subagent_message', 'subagent_status', 'subagent_wait', 'subagent_result', 'subagent_stop', 'blueprint_write']);
+// the same for a manager and its workers (~1.8 KB a round): offered from the round after it starts one
+const WORKERS_LATER = new Set(['subagent_message', 'subagent_status', 'subagent_wait', 'subagent_result', 'subagent_stop']);
+const laterFor = (caller) => (caller === 'main' ? TEAM_LATER : WORKERS_LATER);
 const SCOPE_KEYS = ['scoped', 'plugins', 'managers', 'design', 'browser', 'skills', 'portions', 'web', 'fonts', 'video', 'saveDesign'];
 function toolsEntry(caller) {
   const inf = orc('info', { caller, toolCache: {
@@ -96,7 +99,7 @@ function toolsEntry(caller) {
   const f = inf.toolFlags;
   const { grant } = inf.toolCache;
   // every agent's tools also depend on what the conversation asked for (chat.rs Scope), which the orchestrator's key leaves out
-  const noTeam = caller === 'main' && !inf.hasTeam;
+  const noTeam = caller === 'main' ? !inf.hasTeam : inf.role === 'manager' && !inf.hasChildren;
   const key = inf.toolCache.key + '|' + SCOPE_KEYS.map((k) => (mainOpts[k] ? 1 : 0)).join('') + (noTeam ? '|noteam' : '');
   let hit = toolsCache.get(key);
   if (!hit) {
@@ -104,7 +107,7 @@ function toolsEntry(caller) {
     // design tools stay, since presets build pages without the user naming a design system. The page checks
     // and skill_save follow the conversation, as for the lead, or the agent's own work (harness unlockFrom).
     const base = caller === 'main' ? mainOpts : { delegate: f.delegate, architect: f.architect, early: f.early, coach: f.coach, portion: f.portion, commands: f.commands, scoped: true, design: true, web: mainOpts.web, skills: mainOpts.skills, saveDesign: mainOpts.saveDesign, skillWriter: f.skillWriter };
-    const all = harness.defsFor(inf.role, { ...base, decision: f.decision, grant }), defs = noTeam ? all.filter((d) => !TEAM_LATER.has(d.name)) : all;
+    const all = harness.defsFor(inf.role, { ...base, decision: f.decision, grant }), later = laterFor(caller), defs = noTeam ? all.filter((d) => !later.has(d.name)) : all;
     hit = { defs, names: new Set(defs.map((d) => d.name)) }; toolsCache.set(key, hit);
   }
   return hit;
@@ -478,7 +481,7 @@ async function call(caller, rawName, args, signal, ctx) {
   if (!cls.role) return { error: 'Unknown agent.' };
   // skill_get is get_skill's old name: old chats and user skills still call it, so it is the same tool here too
   const offered = toolsEntry(caller).names, name = cls.name === 'skill_get' && offered.has('get_skill') ? 'get_skill' : cls.name;
-  args = args && typeof args === 'object' ? args : {}; if (!offered.has(name)) return { error: caller === 'main' && TEAM_LATER.has(name) && !infoOf('main').hasTeam ? 'No agent has been started yet: ' + name + ' comes with the team (team_start or subagent_spawn).' : 'The tool ' + name + ' is not available here.' };
+  args = args && typeof args === 'object' ? args : {}; if (!offered.has(name)) return { error: laterFor(caller).has(name) && (caller === 'main' ? !infoOf('main').hasTeam : !infoOf(caller).hasChildren) ? (caller === 'main' ? 'No agent has been started yet: ' + name + ' comes with the team (team_start or subagent_spawn).' : 'You have not started a worker yet: ' + name + ' comes with your first one (subagent_spawn or subagent_fork).') : 'The tool ' + name + ' is not available here.' };
   if (!signal) signal = caller === 'main' ? mainSignal : agentAborts.get(caller)?.signal;
   const roster = caller === 'main' && name === 'write' ? await catalog.roster().catch(() => []) : [];
   const pre = orc('pre_call', { caller, name, args, ctx: ctxBase(), gateEnabled: process.env.ZENITH_GOAL_GATE === '1' || (process.env.ZENITH_GOAL_GATE !== '0' && !harness.isScratch()), publishNudgeMs: Number(process.env.ZENITH_PUBLISH_NUDGE_MS) || 0, hasRoster: roster.length > 0 });
