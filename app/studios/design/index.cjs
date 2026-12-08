@@ -93,6 +93,15 @@ module.exports = {
   exporters,
   defsFor,
   describe,
+  // The design view of the workspace with every request, so the model does not spend its first round asking
+  // for it: entry files, sources, styles, assets, UI kits and the DESIGN.md check (inspect_workspace refreshes it).
+  requestNote: (opts, ctx) => {
+    const root = ctx && ctx.root;
+    if (!root) return '';
+    let info; try { info = workspace.inspectWorkspace(root); } catch (e) { return ''; }
+    if (!info || !info.ok || !info.totalFiles) return '';
+    return '# The design workspace now (inspect_workspace refreshes this)\n' + workspace.summarizeWorkspaceInspection(info);
+  },
   isLooking: (name, args) => tools.isLooking(name, args),
   parallel: (name, args) => tools.isLooking(name, args),
   call,

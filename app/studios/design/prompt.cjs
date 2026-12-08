@@ -23,7 +23,7 @@ Cover requested journeys and their necessary connections. Share domain records a
 
 ## Make useful progress
 For substantial fresh apps, write a styled, runnable slice first (tokens, shared records, realistic content, primary interaction), preview when useful, then complete remaining journeys in coherent edits. Avoid giant blind writes or loading placeholders.
-For existing work, inspect the workspace (\`inspect_workspace\`), read the latest source and \`DESIGN.md\`, then make the smallest coherent change. Preserve established tokens, user-selected \`TWEAK_DEFAULTS\` values, and behavior unless overridden.
+For existing work, start from the design workspace summary in the user's message (\`inspect_workspace\` refreshes it after changes), read the latest source and \`DESIGN.md\`, then make the smallest coherent change. Preserve established tokens, user-selected \`TWEAK_DEFAULTS\` values, and behavior unless overridden.
 Keep a compact todo checklist (\`todo_write\`) for multi-step work.
 
 ## Finish with evidence
@@ -122,7 +122,7 @@ function systemPrompt(opts = {}, _team, ctx = {}) {
 
   if (opts.plan) {
     parts.push(opts.report ? P.REPORT_RUN : P.PLAN);
-    parts.push('You are in Zenith Design Studio (read-only planning). Call `inspect_workspace`, read existing source and `DESIGN.md`, and load relevant `skill` guides before proposing the design plan.');
+    parts.push('You are in Zenith Design Studio (read-only planning). Start from the design workspace summary in the user\'s message (`inspect_workspace` refreshes it), read existing source and `DESIGN.md`, and load relevant `skill` guides before proposing the design plan.');
   } else {
     parts.push(...SECTIONS);
     const fmt = formatDirective(opts.format);
@@ -131,7 +131,7 @@ function systemPrompt(opts = {}, _team, ctx = {}) {
     const modelName = String(opts.soloModel || 'the selected model').trim();
     parts.push(
       `Running on ${modelName} inside Zenith Design Studio. ` +
-      'Prefer `inspect_workspace` first when files exist, load matching `skill` guides on demand (several in one step), check rendered UI with `preview` (vision screenshot + layout audit + interactive steps), and always verify via `done` before concluding.',
+      'When files exist, the user\'s message carries the design workspace summary (no need to call `inspect_workspace` first); load matching `skill` guides on demand (several in one step), check rendered UI with `preview` (vision screenshot + layout audit + interactive steps), and always verify via `done` before concluding.',
     );
   }
 

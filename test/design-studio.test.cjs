@@ -176,6 +176,11 @@ app.whenReady().then(async () => {
       check('a mode adds its note, and only then', /Selected Mode: SLIDES/.test(slides) && !/Selected Mode/.test(plain));
       const plan = prompt.systemPrompt({ plan: true }, null, {});
       check('plan mode leaves out the resource list and the build sections', /read-only planning/.test(plan) && !/Concrete scaffolds/.test(plan));
+      const note = ds.requestNote({}, { root: ws }), emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-empty-'));
+      check('each request carries the design view of the workspace, so the first round needs no inspect_workspace',
+        /^# The design workspace now/.test(note) && /Entry candidates:/.test(note) && /DESIGN\.md:/.test(note) &&
+        ds.requestNote({}, { root: emptyDir }) === '' && ds.requestNote({}, {}) === '' &&
+        !/Prefer `inspect_workspace` first/.test(plain) && /carries the design workspace summary/.test(plain), note.slice(0, 300));
     });
 
     await section('H. design systems and project folders', async () => {
