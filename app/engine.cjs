@@ -62,7 +62,7 @@ async function compactAsync(msgs, force, chars) {
 const checkpointChars = () => Number(process.env.ZENITH_CHECKPOINT_CHARS) || Math.round(CONTEXT_CHARS * 1.3);
 const checkpointTail = (hard) => (Number(process.env.ZENITH_CHECKPOINT_TAIL) || Math.round(CONTEXT_CHARS * 0.4)) / (hard ? 3 : 1);
 async function checkpoint(o, msgs, hard) {
-  const prep = rust.callSync('codex.history.prepare_checkpoint', { messages: msgs, tail: Math.trunc(checkpointTail(hard)) });
+  const prep = await rust.call('codex.history.prepare_checkpoint', { messages: msgs, tail: Math.trunc(checkpointTail(hard)) });
   if (!prep) return false; if (o.onSumUp) await o.onSumUp();
   const P = require('./harness/prompts.cjs');
   let summary = '';
