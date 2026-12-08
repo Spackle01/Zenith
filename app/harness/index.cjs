@@ -401,10 +401,12 @@ function createSessionContext(opts = {}) {
   const sParallel = (name, args) => {
     const studioMod = studios().get(s.studio);
     if (studioMod && typeof studioMod.parallel === 'function') {
-      const custom = studioMod.parallel(name, args);
-      if (typeof custom === 'boolean') return custom;
+      if (studioMod.parallel(name, args) === true) return true;
     }
-    return rust.callSync('harness.parallel', { studio: s.studio, name: String(name || ''), args: args || {} });
+    // The studio's own looks, plus the read-only base tools (read, grep, glob, web_search, ...) by the rule
+    // the swarm already runs them under: outside a team they ran one after another.
+    const harnessLooking = rust.callSync('harness.parallel', { studio: s.studio, name: String(name || ''), args: args || {} }) === true;
+    return harnessLooking || rust.callSync('swarm.orch.looks_only', { name: String(name || ''), args: args || null, harnessLooking }) === true;
   };
 
   return {

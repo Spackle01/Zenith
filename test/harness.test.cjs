@@ -630,6 +630,11 @@ app.whenReady().then(async () => {
       names(harness.defsFor('main')).includes('goal_set') && !names(harness.defsFor('main', { solo: true })).includes('goal_set') && !names(harness.defsFor('main', { plan: true })).includes('goal_set') &&
       !names(harness.defsFor('worker')).includes('goal_set') && !names(harness.defsFor('manager', { delegate: true })).includes('goal_set') &&
       !names(harness.createSessionContext({ studio: 'base', root: ws }).defsFor('main', { solo: true, scoped: true })).includes('goal_set'));
+    const soloCtx = harness.createSessionContext({ studio: 'base', root: ws });
+    check('the one agent (no team) runs reads side by side as the swarm does, and writes, edits and commands one by one',
+      ['read', 'grep', 'glob', 'list', 'web_search'].every((n) => soloCtx.parallel(n, { path: 'a.txt', pattern: 'x', query: 'x' }) === true) &&
+      soloCtx.parallel('web_fetch', { url: 'https://example.com' }) === true && soloCtx.parallel('web_fetch', { url: 'https://example.com', save_as: 'x.html' }) === false &&
+      ['write', 'edit', 'shell', 'apply_patch'].every((n) => soloCtx.parallel(n, { path: 'a.txt', command: 'ls' }) === false));
     check('the lead\'s prompt asks for goal_set with its own first change; the one agent\'s prompt no longer asks for a no-op call',
       !/goal_set/.test(P.SOLO) && /what you do yourself \(an edit, a command\) starts with goal_set, listed first in the same step/.test(P.TEAM) && /one shell command you run yourself after goal_set/.test(P.TEAM));
     const lead = { group: 'api', provider: 'mockA', id: 'lead-1', name: 'Lead' };

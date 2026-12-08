@@ -57,6 +57,9 @@ app.whenReady().then(async () => {
       check('workers get nothing here (the studio has none)', ds.defsFor('worker', {}, {}).length === 0);
       check('inspect_workspace, skill and tweaks only look (they may run side by side)',
         ds.isLooking('inspect_workspace') && ds.isLooking('skill') && ds.isLooking('tweaks') && !ds.isLooking('scaffold') && !ds.isLooking('done'));
+      check('a design turn runs its looks and the read-only base tools side by side, never a write or a build',
+        ['inspect_workspace', 'skill', 'tweaks', 'read', 'grep', 'glob'].every((n) => ctx.parallel(n, { path: 'index.html', pattern: 'x' }) === true) &&
+        ['write', 'edit', 'scaffold', 'preview', 'done', 'shell'].every((n) => ctx.parallel(n, { path: 'index.html' }) === false));
     });
 
     await section('B. every name the model is told about resolves', async () => {

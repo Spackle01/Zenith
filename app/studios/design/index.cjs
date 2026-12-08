@@ -94,6 +94,7 @@ module.exports = {
   defsFor,
   describe,
   isLooking: (name, args) => tools.isLooking(name, args),
+  parallel: (name, args) => tools.isLooking(name, args),
   call,
   systemPrompt: (opts, team, ctx) => prompt.systemPrompt(opts, team, ctx),
 };
