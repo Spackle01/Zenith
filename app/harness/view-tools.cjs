@@ -48,19 +48,34 @@ function createViewTools(options) {
       if (t.prepare) { try { t.prepare(); prepared = true; } catch (e) { return { error: 'The page could not be prepared: ' + e.message }; } }
       win = new BrowserWindow({ show: false, width, height, useContentSize: true, frame: false, skipTaskbar: true, focusable: false, webPreferences: { offscreen: true, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, spellcheck: false, session: checkSession() } });
       if (signal) signal.addEventListener('abort', onAbort, { once: true }); wc = win.webContents; wc.setAudioMuted(true); wc.setFrameRate(30); wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+      const listOf = (level) => (level === 'error' ? errors : level === 'warning' ? warnings : logs), roomOf = (level) => (level === 'error' ? 20 : level === 'warning' ? 8 : 12);
       const note = (level, text) => {
         if (!text || /Electron Security Warning/.test(text)) return;
-        const list = level === 'error' ? errors : level === 'warning' ? warnings : logs;
-        if (!list.includes(cut(text, MAX_MSG))) add(list, text, level === 'error' ? 20 : level === 'warning' ? 8 : 12);
+        const list = listOf(level);
+        if (!list.includes(cut(text, MAX_MSG))) add(list, text, roomOf(level));
+      };
+      // Only these events are reported, and only while their list has room: a page that logs in a loop sent every
+      // line to the backend synchronously, and 20,000 lines held the app's main thread for seconds.
+      const full = (level) => listOf(level).length > roomOf(level);
+      const cdpLevel = (method, p) => {
+        if (method === 'Runtime.exceptionThrown') return 'error';
+        const t = method === 'Runtime.consoleAPICalled' ? p.type : method === 'Log.entryAdded' ? p.entry && p.entry.level : null;
+        if (t === undefined || t === null) return '';
+        return t === 'error' || t === 'assert' ? 'error' : t === 'warning' ? 'warning' : 'log';
       };
       try {
         wc.debugger.attach('1.3');
-        wc.debugger.on('message', (_e, method, p) => { const ev = rust.callSync('tools.view.parse_cdp_event', { method, params: p || {} }); if (ev) note(ev.level, ev.text); });
+        wc.debugger.on('message', (_e, method, p) => {
+          const level = cdpLevel(method, p || {});
+          if (!level || full(level)) return;
+          const ev = rust.callSync('tools.view.parse_cdp_event', { method, params: p || {} }); if (ev) note(ev.level, ev.text);
+        });
         Promise.all([wc.debugger.sendCommand('Runtime.enable'), wc.debugger.sendCommand('Log.enable')]).catch(() => { cdp = false; try { if (!win.isDestroyed()) wc.debugger.detach(); } catch (e2) {} });
         cdp = true;
       } catch (e) { cdp = false; try { wc.debugger.detach(); } catch (e2) {} }
       wc.on('console-message', (ev) => {
         if (cdp || !ev || typeof ev.message !== 'string') return;
+        if (full(ev.level === 'error' || ev.level === 3 ? 'error' : ev.level === 'warning' || ev.level === 2 ? 'warning' : 'log')) return;
         const c = rust.callSync('tools.view.format_console', { level: ev.level, message: ev.message, sourceId: String(ev.sourceId || ''), line: Number(ev.lineNumber) || 0 });
         note(c.level, c.text);
       }); wc.on('did-fail-load', (_e, code, desc, url, isMain) => { if (code !== -3) add(errors, (isMain ? 'Page failed to load: ' : 'Frame failed to load: ') + desc + ' (' + url + ')', 20); });

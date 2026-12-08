@@ -1364,6 +1364,15 @@ app.whenReady().then(async () => {
   const pj = json(pc);
   check('page_check loads a page, measures an expression and reports a missing script', pj && pj.loaded === true && pj.value === 1.1 && pj.canvases && pj.canvases[0].drawn === true && pj.errors.some((e) => /gone\.js/.test(e)), typeof pc === 'string' ? pc.slice(0, 500) : JSON.stringify(pc));
   fs.writeFileSync(path.join(ws, 'vals.js'), 'const SHARED = { STEM_TOP: [0, 0.55, 0] };\n');
+  {
+    let lastTick = Date.now(), stall = 0; const probe = setInterval(() => { const n = Date.now(); stall = Math.max(stall, n - lastTick); lastTick = n; }, 5);
+    const loud = await harness.call('main', 'page_check', { html: '<h1>x</h1><script>for (let i = 0; i < 20000; i++) console.log("tick " + i); console.warn("careful"); console.error("real problem");</script>', wait_ms: 200 });
+    clearInterval(probe);
+    const lj = json(typeof loud === 'string' ? loud : JSON.stringify(loud));
+    check('page_check on a page that logs 20,000 lines keeps the app responsive and still reports its error and warning',
+      lj && lj.loaded === true && lj.errors.some((e) => /real problem/.test(e)) && JSON.stringify(lj).includes('careful') && stall < 1500,
+      'longest stall ' + stall + ' ms | ' + JSON.stringify(lj).slice(0, 300));
+  }
   const ph = await harness.call('main', 'page_check', { html: '<script src="vals.js"></script><script>window.v = SHARED.STEM_TOP[1];</script>', expression: 'v', wait_ms: 200 });
   const phj = json(ph);
   check('page_check tries a page given as text, with the workspace files in reach, and leaves nothing behind', phj && phj.loaded === true && phj.value === 0.55 && !phj.errors.length && !fs.readdirSync(ws).some((n) => /zenith-check/.test(n)), typeof ph === 'string' ? ph.slice(0, 400) : JSON.stringify(ph));
