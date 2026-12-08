@@ -299,7 +299,7 @@ const RAW_FS: &str = r#"[
       "properties": {
         "pattern": {
           "type": "string",
-          "description": "JS regex."
+          "description": "Regex (Rust syntax: no lookaround or backreferences)."
         },
         "path": {
           "type": "string",
