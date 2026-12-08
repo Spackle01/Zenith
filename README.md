@@ -33,10 +33,10 @@ npm start
 
 ```
 npm test        # unit tests, then the Electron integration tests (scripted model, no network)
-npm run dist    # x64 installer and zip in dist/; fails if any program in the build is not x64
+npm run dist    # x64 installer in dist/; fails if any program in the build is not x64
 ```
 
-`npm run dist` builds the x64 version on any machine (electron-builder downloads the matching Electron). Releases are made by publishing a GitHub release whose tag is the version and attaching the installer; see [docs/updates.md](docs/updates.md).
+`npm run dist` builds the x64 version on any machine (electron-builder downloads the matching Electron; off Windows no wine is needed, `scripts/dist.cjs`). It packs the backend from `rust/target/x86_64-pc-windows-gnullvm/release/zenith-backend.exe`, so build that first. Releases are made by publishing a GitHub release whose tag is the version and attaching the installer; see [docs/updates.md](docs/updates.md).
 
 ## Layout
 
@@ -45,7 +45,7 @@ app/                 the app: main process (*.cjs), harness/ (agent tools, promp
 app/designs/         the design library (systems, templates)
 docs/                how each part works
 test/                unit and Electron integration tests
-scripts/             build checks
+scripts/             build and build checks
 build/               icon
 ```
 

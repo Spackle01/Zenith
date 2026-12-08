@@ -47,7 +47,10 @@ browser.
 Build with `npm run dist`. It always builds the **x64** version (runs on Intel/AMD PCs, and emulated on ARM PCs):
 electron-builder downloads the matching Electron itself, and `scripts/check-arch.cjs` runs afterwards and fails the
 build if any program in it is not x64. Do not point `build.electronDist` at `node_modules/electron`: on an ARM laptop
-that is an ARM64 Electron and produces an installer no x64 PC can start. Then create a GitHub release whose tag is the new version (`v0.0.18a`; the package
+that is an ARM64 Electron and produces an installer no x64 PC can start. Off Windows, `scripts/dist.cjs` copies the
+installer's uninstaller out with electron-builder's own reader instead of running it under wine, so Linux and CI
+builds need no wine. The backend is packed from `rust/target/x86_64-pc-windows-gnullvm/release/zenith-backend.exe`;
+build it first. Then create a GitHub release whose tag is the new version (`v0.0.18a`; the package
 version is `0.0.18-a`) and attach `dist/Zenith-Setup-<version>.exe`. The installer is a one-click, per-user
 installer (no wizard, no administrator rights, so nothing can fail on a protected temp folder or an elevation prompt);
 the icon of the installer, the .exe and every window is `build/icon.png` (`build/icon.svg` is its source). Within four hours, or when someone presses
