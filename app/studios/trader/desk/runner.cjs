@@ -455,7 +455,9 @@ function createRunner({
     const stalledList = activeStalledSymbols(t);
     pushLog('info', null, `Cycle #${cycleSeq} started (${runMode.toUpperCase()} · ep#${contextEpoch}) · Scanning ${instruments.length} assets${stalledList.length ? ` (rotating past: ${stalledList.join(', ')})` : ''}`);
 
-    // Stage 1: Parallel Market Scan + Calendar + Headlines (~0.5s)
+    // Stage 1: Parallel Market Scan + Calendar + Headlines (~0.5s); the broker's open positions (for the triage)
+    // load beside them
+    const brokerBusyP = getBrokerBusySymbols(true);
     const [scanRes, calRes, newsRes] = await Promise.all([
       harness.call('chart', 'market_scan', { instruments }, null, { caller: 'desk-scan' }).catch((e) => ({ ok: false, error: e.message })),
       ctx.calendar().events(b.day).catch(() => ({ ok: false, events: [], blackouts: [] })),
@@ -477,7 +479,7 @@ function createRunner({
 
     // Stage 1b: JEV System-1 Triage (~0.3s) — picks top 4 tradeable assets, rotating past stalled, peer-held & live Alpaca-held symbols!
     const peerSyms = getPeerSymbols();
-    const brokerBusy = await getBrokerBusySymbols(true);
+    const brokerBusy = await brokerBusyP;
     if (gone()) return;
     const busySyms = [...new Set([...peerSyms, ...brokerBusy])];
     const excludeSyms = [...new Set([...stalledList, ...busySyms])];
