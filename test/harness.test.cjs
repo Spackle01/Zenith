@@ -144,7 +144,7 @@ app.whenReady().then(async () => {
   check('a manager works by its preset and skills, plus the one the lead added', /the Composition Manager/.test(deckSys) && /You answer for the whole fitting together/.test(deckSys) && /## Skill: Structure and contract/.test(deckSys) && /## Skill: Slide decks/.test(deckSys) && /## Skill: Motion/.test(deckSys), deckSys.slice(0, 500));
   check('and is told which skills it can pass on', /Skills you can pass:/.test(deckSys) && /- visual-qa:/.test(deckSys) && /your standard set: clean-code/.test(deckSys), deckSys.slice(deckSys.indexOf('# Your workers'), deckSys.indexOf('# Your workers') + 500));
   const wa = sysOf(deck + '.w1'), wb = sysOf(deck + '.w2');
-  check('a worker gets the skills its manager passed on', /a worker of/.test(wa) && /## Skill: Slide decks/.test(wa) && /## Skill: Motion/.test(wa) && !/## Skill: Structure and contract/.test(wa), wa.slice(0, 400));
+  check('a worker gets the skills its manager passed on', /You are a worker on a team/.test(wa) && /## Skill: Slide decks/.test(wa) && /## Skill: Motion/.test(wa) && !/## Skill: Structure and contract/.test(wa), wa.slice(0, 400));
   check('without a choice a worker gets the manager\'s standard set', /## Skill: Clean code/.test(wb) && !/## Skill: Slide decks/.test(wb), wb.slice(0, 400));
   check('a worker\'s brief carries the plan and the board too', first(mock.log, deck + '.w1').includes(PLAN) && /CONCEPT: a dive log/.test(first(mock.log, deck + '.w1')));
   check('a board post reaches those at work by itself', /Board #1 m1 “Idea” \[concept\]/.test(heard(mock.log, look)) && /Board #1/.test(heard(mock.log, 'lead')), heard(mock.log, look).slice(-400));
@@ -573,7 +573,7 @@ app.whenReady().then(async () => {
       JSON.stringify(waits).slice(0, 700));
     const w1 = mock.log.find((e) => /^m\d+\.w\d+$/.test(e.who) && /# Your portion: 1 of 3/.test(String(e.messages[0].content))), brief1 = w1 ? w1.messages[0].content : '';       // not "the first request that came in": two workers start together
     check('a portion worker is told its portion, how to work and what the user asked, and is not told about a team, a board or the news',
-      /^# Your task\nFrom m\d+ “Portions”:/.test(brief1) && /# Your portion: 1 of 3 \(3 items\)/.test(brief1) && /- a8\/in\/img-01\.png\n- a8\/in\/img-02\.png\n- a8\/in\/img-03\.png/.test(brief1) &&
+      /\n# Your task\nFrom m\d+ “Portions”:/.test(brief1) && /# Your portion: 1 of 3 \(3 items\)/.test(brief1) && /- a8\/in\/img-01\.png\n- a8\/in\/img-02\.png\n- a8\/in\/img-03\.png/.test(brief1) &&
       /## The goal of the whole job\nEvery picture in a8\/in has a caption file next to it\./.test(brief1) && /# What the user asked, in their words[^\n]*\ncaption the pictures/.test(brief1) && !/# The team right now|# On the board|The work your piece belongs to/.test(brief1) &&
       /one of many workers on a job/.test(w1.sys) && !/news column|news_post|Report in at most 400 words/.test(w1.sys),
       brief1.slice(0, 900));
@@ -2217,12 +2217,14 @@ app.whenReady().then(async () => {
       return { text: 'ok' };
     };
     const evR6 = await turn([{ role: 'user', content: 'make three parts' }], 'session-r6', {});
-    const sysOf = (name) => { const e = mock.log.find((x) => x.name === name); return e ? e.sys : ''; };
-    const parts = ['Part a', 'Part b', 'Part c'].map(sysOf), lastLine = (x) => x.slice(x.lastIndexOf('\n') + 1), body = (x) => x.slice(0, x.lastIndexOf('\n'));
-    check('sibling workers get the same system text and differ only in its last line, which says who each is',
-      !errorOf(evR6) && parts.every((x) => x.length > 2000) && body(parts[1]) === body(parts[0]) && body(parts[2]) === body(parts[0]) &&
-      /^You are “Part a” \(m1\.w\d\), a worker of m1 “Parts”\.$/.test(lastLine(parts[0])) && !/“Part /.test(body(parts[0])),
-      errorOf(evR6) + ' | ' + parts.map((x) => x.length + ':' + JSON.stringify(lastLine(x))).join(' | '));
+    const firstOf = (name) => mock.log.find((x) => x.name === name) || { sys: '', messages: [{ content: '' }] };
+    const sibs = ['Part a', 'Part b', 'Part c'].map(firstOf), briefs = sibs.map((e) => String(e.messages[0].content));
+    const shared = (x) => x.slice(0, x.indexOf('# Who you are\n'));
+    check('sibling workers get the same system text, and their briefs the same start up to who each is; the task comes last',
+      !errorOf(evR6) && sibs.every((e) => e.sys.length > 2000) && sibs.every((e) => e.sys === sibs[0].sys) && !/Part a|m1\.w/.test(sibs[0].sys) &&
+      shared(briefs[0]).length > 200 && briefs.every((x) => shared(x) === shared(briefs[0])) && /^# What the user asked/.test(briefs[0]) &&
+      /# Who you are\nYou are “Part a” \(m1\.w\d\), a worker of m1 “Parts”\./.test(briefs[0]) && /\n# Your task\nFrom m1 “Parts”:\n\nWrite a\.txt\.[\s\S]*# Time\n[^#]*$/.test(briefs[0]),
+      errorOf(evR6) + ' | ' + briefs.map((x) => x.length + '/' + shared(x).length).join(' ') + ' | ' + JSON.stringify(briefs[0].slice(0, 300)));
   }
 
   /* ---------- S. a turn that breaks before its first request ends with an error, not with a chat stuck on "thinking" ---------- */

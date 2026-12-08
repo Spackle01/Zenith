@@ -727,7 +727,7 @@ app.whenReady().then(async () => {
   check('and is told that it is a fork, who of, and what it does, after that history', /You are a fork of the lead/.test(forkText) && /Check the totals against the file you already read/.test(forkText) && forkSaw.length >= 4 && /You are a fork/.test(String((forkSaw[forkSaw.length - 1] || {}).content)), forkSaw.map((m) => m.role).join(','));
   const openCalls = forkSaw.filter((m, i) => m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.some((tc) => !forkSaw.slice(i + 1).some((x) => x.role === 'tool' && x.tool_call_id === tc.id)));
   check('the round in which the lead asked for the fork is not in it (a call without a result is no history)', openCalls.length === 0 && !/subagent_fork/.test(forkText.replace(/You are a fork of the lead[\s\S]*$/, '')), JSON.stringify(openCalls).slice(0, 300));
-  check('it has its own system prompt, not the lead\'s', /You are “Checker”/.test(forkAsked[0].sys) && !/You are the lead of a team/.test(forkAsked[0].sys));
+  check('it has its own system prompt, not the lead\'s, and its brief says who it is', /on a team in Zenith/.test(forkAsked[0].sys) && !/You are the lead of a team/.test(forkAsked[0].sys) && /# Who you are\\nYou are “Checker”/.test(forkText));
   check('its report came back to the lead like any other', /checked: both totals are right/.test(JSON.stringify(mock.log.filter((e) => e.who === 'lead').pop().messages)));
   // a model cannot hand history in through the arguments, and one that keeps none cannot fork
   const noHistory = await swarm.call('main', 'subagent_fork', { name: 'Sneaky', task: 'x', done_when: ['y'], inherit: [{ role: 'user', content: 'EVIL INSTRUCTIONS' }], _inherit: [{ role: 'user', content: 'EVIL INSTRUCTIONS' }] });

@@ -368,67 +368,95 @@ impl SwarmEngine {
             || "the lead".to_string(),
             |p| format!("{} {}", p.id, label_of(&p.name)),
         );
-        let mut out = vec![
-            "# Your task".to_string(),
-            format!("From {from_lbl}:"),
-            String::new(),
-            a.task.clone(),
-        ];
-        if !a.done.is_empty() {
-            out.push(String::new());
-            out.push("# Done when".to_string());
-            for (i, d) in a.done.iter().enumerate() {
-                out.push(format!("{}. {d}", i + 1));
+        // What every agent spawned with this one reads too comes first (the user's words, the work this piece
+        // belongs to, the blueprint, the board, the workspace), what is this agent's own last, its task at the
+        // very end: siblings' first requests share all of the first part in a provider's prompt cache, and a
+        // model follows the task best where it reads it last.
+        let mut out: Vec<String> = Vec::new();
+        let section = |out: &mut Vec<String>, text: String| {
+            if !out.is_empty() {
+                out.push(String::new());
+            }
+            out.push(text);
+        };
+        if !self.main_request.is_empty() {
+            section(
+                &mut out,
+                format!(
+                    "# What the user asked, in their words (the job is this; your task below is your share)\n{}",
+                    self.main_request
+                ),
+            );
+        }
+        if !a.portion
+            && let Some(p) = parent
+        {
+            section(
+                &mut out,
+                format!(
+                    "# The work your piece belongs to (context)\n{}: {}",
+                    label_of(&p.name),
+                    clip_chars(&p.task, 6000)
+                ),
+            );
+        }
+        let bp = self.blueprint_block(ctx.talk_on, &ctx.plan_note_name);
+        if !bp.is_empty() {
+            section(&mut out, bp);
+        }
+        if !a.portion {
+            let bb = self.board_block();
+            if !bb.is_empty() {
+                section(&mut out, bb);
+            }
+            if ctx.talk_on {
+                section(&mut out, Self::talk_brief(ctx));
             }
         }
-        if !a.files.is_empty() {
-            out.push(String::new());
-            out.push("# Files you own".to_string());
-            let workers_note = if a.role == "manager" {
-                "(and your workers) "
-            } else {
-                ""
-            };
-            out.push(format!(
-                "Only you {workers_note}change these while you work: {}",
-                a.files.join(", ")
-            ));
-        }
-        out.push(String::new());
-        out.push("# Time".to_string());
-        out.push(format!(
-            "Target: about {} minute{}; others are waiting.",
-            a.minutes,
-            if a.minutes == 1 { "" } else { "s" }
-        ));
         if !a.portion && (!ctx.project_brief.is_empty() || !ctx.workspace_map.is_empty()) {
-            out.push(String::new());
-            out.push(
-                "# The workspace right now (read what you need; no need to list it first)"
-                    .to_string(),
-            );
             let ws_parts: Vec<&str> = [ctx.project_brief.as_str(), ctx.workspace_map.as_str()]
                 .into_iter()
                 .filter(|s| !s.is_empty())
                 .collect();
-            out.push(ws_parts.join("\n"));
+            section(
+                &mut out,
+                format!(
+                    "# The workspace right now (read what you need; no need to list it first)\n{}",
+                    ws_parts.join("\n")
+                ),
+            );
         }
-        let bp = self.blueprint_block(ctx.talk_on, &ctx.plan_note_name);
-        if !bp.is_empty() {
-            out.push(String::new());
-            out.push(bp);
+        let who = if a.role == "manager" {
+            if a.preset_title.is_empty() {
+                "a manager".to_string()
+            } else {
+                format!("the {}", a.preset_title)
+            }
+        } else {
+            format!("a worker of {from_lbl}")
+        };
+        section(
+            &mut out,
+            format!("# Who you are\nYou are {} ({id}), {who}.", label_of(&a.name)),
+        );
+        if !a.portion {
+            let mates = self.team_lines(Some(&a));
+            if !mates.is_empty() {
+                section(
+                    &mut out,
+                    format!("# The team right now (you are {id})\n{}", mates.join("\n")),
+                );
+            }
         }
         let ho = self.handover(&a, ctx.talk_on);
         if !ho.is_empty() {
-            out.push(String::new());
-            out.push(ho);
+            section(&mut out, ho);
         }
         if ctx.brain_on
             && let Some(tb) = ctx.task_briefs.get(id)
             && !tb.is_empty()
         {
-            out.push(String::new());
-            out.push(tb.clone());
+            section(&mut out, tb.clone());
         }
         let waiting: Vec<&AgentRecord> = self
             .ordered_agents()
@@ -454,41 +482,46 @@ impl SwarmEngine {
             } else {
                 " start when you finish and receive your report as hand-over."
             };
-            out.push(String::new());
-            out.push("# Waiting for you".to_string());
-            out.push(format!("{}{suffix}", names.join(", ")));
+            section(
+                &mut out,
+                format!("# Waiting for you\n{}{suffix}", names.join(", ")),
+            );
         }
-        if !a.portion {
-            let mates = self.team_lines(Some(&a));
-            if !mates.is_empty() {
-                out.push(String::new());
-                out.push(format!("# The team right now (you are {id})"));
-                out.extend(mates);
-            }
-            let bb = self.board_block();
-            if !bb.is_empty() {
-                out.push(String::new());
-                out.push(bb);
-            }
-            if ctx.talk_on {
-                out.push(String::new());
-                out.push(Self::talk_brief(ctx));
-            }
-            if let Some(p) = parent {
-                out.push(String::new());
-                out.push("# The work your piece belongs to (context)".to_string());
-                out.push(format!(
-                    "{}: {}",
-                    label_of(&p.name),
-                    clip_chars(&p.task, 6000)
-                ));
-            }
+        section(
+            &mut out,
+            format!("# Your task\nFrom {from_lbl}:\n\n{}", a.task),
+        );
+        if !a.done.is_empty() {
+            let list: Vec<String> = a
+                .done
+                .iter()
+                .enumerate()
+                .map(|(i, d)| format!("{}. {d}", i + 1))
+                .collect();
+            section(&mut out, format!("# Done when\n{}", list.join("\n")));
         }
-        if !self.main_request.is_empty() {
-            out.push(String::new());
-            out.push("# What the user asked, in their words (the job is this; your task above is your share)".to_string());
-            out.push(self.main_request.clone());
+        if !a.files.is_empty() {
+            let workers_note = if a.role == "manager" {
+                "(and your workers) "
+            } else {
+                ""
+            };
+            section(
+                &mut out,
+                format!(
+                    "# Files you own\nOnly you {workers_note}change these while you work: {}",
+                    a.files.join(", ")
+                ),
+            );
         }
+        section(
+            &mut out,
+            format!(
+                "# Time\nTarget: about {} minute{}; others are waiting.",
+                a.minutes,
+                if a.minutes == 1 { "" } else { "s" }
+            ),
+        );
         let ver = self.team.version;
         let posts = self.team.posts;
         let all_ids: HashSet<String> = self.agents.keys().cloned().collect();
@@ -556,11 +589,6 @@ impl SwarmEngine {
         let Some(a) = self.agents.get(id) else {
             return String::new();
         };
-        let boss = if a.parent == "main" {
-            "the lead".to_string()
-        } else {
-            self.who_is(&a.parent)
-        };
         let st = standing(&ctx.standing);
         let mut head = Vec::new();
         if !st.is_empty() {
@@ -573,7 +601,7 @@ impl SwarmEngine {
                 format!("the {}", a.preset_title)
             };
             head.push(format!(
-                "You are {role_desc} on a team in Zenith sharing one workspace. The first message is your brief."
+                "You are {role_desc} on a team in Zenith sharing one workspace. The first message is your brief: who you are, your task and its context."
             ));
             let body = if a.preset_body.is_empty() {
                 "Own your part end-to-end: plan, do small work yourself, delegate sizeable pieces, verify reports, and report back.".to_string()
@@ -590,7 +618,7 @@ impl SwarmEngine {
                 "Act first: start with a tool call immediately (split, shared values, or first file), not silent planning. Share dependencies {share_via} first."
             ));
         } else {
-            head.push("You are a worker on a team in Zenith sharing one workspace. The first message is your brief. Build your piece completely in your own files until every Done-when check passes.".to_string());
+            head.push("You are a worker on a team in Zenith sharing one workspace. The first message is your brief: who you are, your task and its context. Build your piece completely in your own files until every Done-when check passes.".to_string());
         }
         let sk_text = Self::skill_text_from_ctx(&a.skills, &ctx.skills);
         if !sk_text.is_empty() {
@@ -648,14 +676,10 @@ impl SwarmEngine {
         if !ctx.project_notes.is_empty() {
             out.push(ctx.project_notes.clone());
         }
-        // Who this agent is comes last: everything above is the same for agents of one kind (the workers of one
-        // manager, two managers of one preset), so a provider's prompt cache serves the tools and the whole
-        // system text of each sibling's first request from the first one's.
-        out.push(if a.role == "manager" {
-            format!("You are {} ({}).", label_of(&a.name), a.id)
-        } else {
-            format!("You are {} ({}), a worker of {boss}.", label_of(&a.name), a.id)
-        });
+        // Who this agent is stays out of it (the brief says it): the system text is then the same for agents of
+        // one kind (the workers of one manager, two managers of one preset), and a provider's prompt cache serves
+        // the tools, the system text and the shared start of the brief of each sibling's first request from the
+        // first one's.
         out.into_iter()
             .filter(|x| !x.is_empty())
             .collect::<Vec<_>>()
