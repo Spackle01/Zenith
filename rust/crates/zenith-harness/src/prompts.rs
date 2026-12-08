@@ -144,7 +144,7 @@ pub fn portion_prompt() -> String {
 // `packages/core/src/session/compaction.ts` (MIT) and Zenith `P.COMPACT`.
 pub fn compact_prompt() -> String {
     [
-        "Condense the conversation above into a structured checkpoint another agent can resume from without losing essential context.",
+        "Condense the conversation in the message below into a structured checkpoint another agent can resume from without losing essential context.",
         "Output ONLY these Markdown sections in order using terse single-line bullets (\"(none)\" for empty sections; no preamble, no tool calls, no mention of compaction):",
         "## Objective\n- original and updated user goals; preserve exact wording for unanswered requests",
         "## Requirements & Decisions\n- stated constraints, preferences, scope boundaries, and decisions made (with why)",
