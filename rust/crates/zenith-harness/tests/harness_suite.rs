@@ -74,7 +74,8 @@ fn tool_defs_and_describe_and_is_looking() {
     assert!(describe::describe("base", "read_file", &json!({ "path": "src/lib.rs" })).is_some());
     assert!(describe::describe("base", "shell", &json!({ "command": "cargo test" })).is_some());
     assert!(!describe::is_looking("base", "read_file", &json!({ "path": "a.rs" })));
-    assert!(describe::is_looking("design", "design_preview", &json!({ "action": "inspect" })));
+    assert!(describe::describe("design", "design_save", &json!({ "name": "Nordic" }))
+        .is_some_and(|d| d.contains("Nordic")));
 }
 
 #[test]

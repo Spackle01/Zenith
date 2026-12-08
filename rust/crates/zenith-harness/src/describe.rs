@@ -2,7 +2,6 @@
 
 use crate::prompts::squash_ws;
 use serde_json::Value;
-use zenith_studios::preview::{describe_design_tool, is_looking_design_tool};
 
 fn rel(v: &Value) -> String {
     let raw = v.as_str().unwrap_or("");
@@ -37,9 +36,6 @@ fn s_arg<'a>(args: &'a Value, key: &str) -> &'a str {
 
 /// Whether `name` + `args` is a read-only inspection operation.
 pub fn is_looking(studio: &str, name: &str, args: &Value) -> bool {
-    if studio == "design" {
-        return is_looking_design_tool(name, args);
-    }
     if studio == "trader" {
         return zenith_studios::trader::is_looking(name, args);
     }
@@ -55,16 +51,11 @@ pub fn is_looking(studio: &str, name: &str, args: &Value) -> bool {
 /// Describe a tool call cleanly (returns `None` when intentionally suppressed like `todo_write`).
 #[allow(clippy::too_many_lines)]
 pub fn describe(studio: &str, name: &str, args: &Value) -> Option<String> {
-    if studio == "design" {
-        if let Some(d) = describe_design_tool(name, args) {
-            return Some(d);
-        }
-        if name == "design_save" {
-            return Some(format!(
-                "Saved custom design {}",
-                cut(s_arg(args, "name"), 36)
-            ));
-        }
+    if studio == "design" && name == "design_save" {
+        return Some(format!(
+            "Saved custom design {}",
+            cut(s_arg(args, "name"), 36)
+        ));
     }
     if studio == "trader" {
         return zenith_studios::trader::describe(name, args);

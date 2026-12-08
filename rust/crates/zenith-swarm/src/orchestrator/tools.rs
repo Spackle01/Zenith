@@ -770,7 +770,7 @@ impl SwarmEngine {
     /// The lead's first change (write, command, agent) of a turn without a goal. It is never sent back:
     /// a refused write makes the model write the whole file again, a round and all its output lost. The
     /// request becomes the goal for now, the call goes through, and its result carries a note to set a
-    /// sharper goal with goal_set in the next step.
+    /// sharper goal with `goal_set` in the next step.
     pub fn goal_gate(&mut self, caller: &str, name: &str, gate_enabled: bool) -> Option<String> {
         const GATED: &[&str] = &[
             "write",
