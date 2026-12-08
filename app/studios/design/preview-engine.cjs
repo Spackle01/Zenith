@@ -220,11 +220,13 @@ async function withHiddenRenderWindow({ html, viewport, workspaceRoot, settleMs 
   win.webContents.setAudioMuted(true);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
-  win.webContents.on('console-message', (_e, level, message) => {
+  win.webContents.on('console-message', (ev, levelArg, messageArg) => {
     if (consoleErrors.length >= MAX_CONSOLE) return;
+    // Electron gives the level as a word on the event ("error"); the numbers in the extra arguments (3 = error) are
+    // deprecated.
+    const level = ev && ev.level !== undefined ? ev.level : levelArg, message = ev && typeof ev.message === 'string' ? ev.message : messageArg;
     if (isConsoleNoise(message)) return;
-    // Electron console-message level: 0=debug, 1=info, 2=warning, 3=error
-    if (level >= 3) consoleErrors.push({ level: 'error', message: String(message || '').slice(0, 600) });
+    if (level === 'error' || level === 3) consoleErrors.push({ level: 'error', message: String(message || '').slice(0, 600) });
   });
 
   const startTs = Date.now();

@@ -228,6 +228,15 @@ app.whenReady().then(async () => {
     const shHit = JSON.parse(await browserTools.call('main', 'browser_eval', { expression: 'window.__shadowHit === true' }));
     check('browser_click activates Shadow DOM elements via deep index', shHit.ok && shHit.result === true, shHit);
 
+    // 4b2. the page's console errors and warnings reach the agent's snapshot, also from a page that logs in a loop
+    let lastTick = Date.now(), stall = 0; const probe = setInterval(() => { const n = Date.now(); stall = Math.max(stall, n - lastTick); lastTick = n; }, 5);
+    await browserTools.call('main', 'browser_eval', { expression: '(() => { for (let i = 0; i < 5000; i++) console.warn("loop warning " + i); console.error("demo broke"); return 1; })()' });
+    await new Promise((r) => setTimeout(r, 400));
+    clearInterval(probe);
+    const errSnap = await browserTools.call('main', 'browser_snapshot', {});
+    check('browser_snapshot reports the page\'s console error and its latest warnings, without holding the app',
+      /console\.error: demo broke/.test(errSnap) && /console\.warn: loop warning 4999/.test(errSnap) && stall < 1500, 'stall ' + stall + ' ms | ' + String(errSnap).slice(-600));
+
     // 4c. Keyed tab DOM stability + vertical centerline check across updates
     await win.webContents.executeJavaScript(`window.__firstTabNode = document.querySelector('.bw-tab');`);
     await browserTools.call('main', 'browser_open', { path: 'demo.html', new_tab: true });
