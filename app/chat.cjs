@@ -6,7 +6,7 @@ const changes = require('./changes.cjs'), decision = require('./decision.cjs'), 
 const { oneLine } = require('./textutil.cjs');
 const teamSave = require('./team-save.cjs'), P = require('./harness/prompts.cjs'), attachments = require('./attachments.cjs'), vision = require('./vision.cjs');
 const workspaceMap = require('./workspace-map.cjs'), projects = require('./projects.cjs'), studios = require('./studios/registry.cjs'), rust = require('./rust-bridge.cjs'), library = require('./harness/library.cjs');
-const STOP_HOOK_ROUNDS = 2, AUTO_CONTINUE = 12, TEAM_WAIT_MS = 1800 * 1000, EFFORTS_TTL_MS = 60000, MEMORY_SESSIONS = 12, HISTORY_MAX_CHARS = 400000;
+const STOP_HOOK_ROUNDS = 2, AUTO_CONTINUE = 12, TEAM_WAIT_MS = 1800 * 1000, EFFORTS_TTL_MS = 60000, MEMORY_SESSIONS = 12;
 const cleanMessages = (list) => rust.callSync('codex.chat.clean_messages', { messages: Array.isArray(list) ? list : [] });
 const cleanModel = (m) => rust.callSync('codex.chat.clean_model', { model: m || null }), hash = (s) => crypto.createHash('sha1').update(String(s)).digest('hex');
 const forgetPictures = (list) => list.map((m) => (m && m.role === 'user' && vision.imageCount(m.content)
@@ -44,7 +44,9 @@ function scratchDirFor(session) {
   try { fs.mkdirSync(dir, { recursive: true }); } catch (e) {}
   return dir;
 }
-const remember = (mem, history) => { mem.history = history && engine.sizeOf(history) > HISTORY_MAX_CHARS ? null : history; };
+// A history between 400K and the checkpoint size (416K) was dropped here: too small to be summed up, too large to
+// keep, so the next turn lost every tool call and result. The limit now sits above the checkpoint size.
+const remember = (mem, history) => { mem.history = history && engine.sizeOf(history) > engine.keepChars() ? null : history; };
 // while the team works the saves do not hold the main thread; the last one, as the job ends, is written before
 // anything else can run (the app may be quitting)
 const rememberTeam = (session, now) => {

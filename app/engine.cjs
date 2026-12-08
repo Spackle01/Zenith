@@ -451,4 +451,7 @@ function turn(o) {
   if (m.group === 'subs' && m.provider === 'codex') return withSession(runCodex, full); if (m.group === 'subs' && m.provider === 'agy') return withSession(runAgy, full);
   return Promise.reject(new Error('Unknown model.'));
 }
-module.exports = { turn, setRetry, setTools, registerCaller, unregisterCaller, setScheduler, compact, sizeOf, normalizeHistory, parseRetryAfterMs, asarUnpacked: rust.asarUnpacked, codexFeatureArgs, configRefused, CODEX_AGENTS_OFF };
+// How large a history the chat keeps for the next turn: above the checkpoint size, since the engine sums a
+// history up before it sends it; a kept history over it costs one summary next turn, a dropped one all tool work.
+const keepChars = () => Math.round(checkpointChars() * 1.5);
+module.exports = { turn, keepChars, setRetry, setTools, registerCaller, unregisterCaller, setScheduler, compact, sizeOf, normalizeHistory, parseRetryAfterMs, asarUnpacked: rust.asarUnpacked, codexFeatureArgs, configRefused, CODEX_AGENTS_OFF };

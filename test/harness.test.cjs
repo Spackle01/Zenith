@@ -1007,6 +1007,21 @@ app.whenReady().then(async () => {
   const lastUserOf = (entry) => { const u = entry.messages.filter((m) => m.role === 'user'); return u.length ? String(u[u.length - 1].content) : ''; };
   check('a continuation of a turn that finished carries no break-off note', !/stopped before it was finished|not in this conversation/.test(lastUserOf(second)), lastUserOf(second).slice(0, 200));
 
+  // a history just under the size that is summed up (416K), but over the old 400K keep limit, is still kept
+  swarm.reset(); mock.reset();
+  mock.brain = (r) => {
+    const users = r.messages.filter((m) => m.role === 'user').length;
+    if (users === 1) return r.step === 0 ? { calls: [c('read', { path: 'notes/a.txt' })] } : { text: 'It says one.' };
+    return { text: 'Still one.' };
+  };
+  const big1 = [{ role: 'user', content: 'what is in notes/a.txt? ' + 'context '.repeat(50600) }];
+  await turn(big1, 'session-f-big');
+  await turn([...big1, { role: 'assistant', content: 'It says one.' }, { role: 'user', content: 'and now?' }], 'session-f-big');
+  const bigSecond = mock.log[mock.log.length - 1];
+  check('a history of 405K characters is kept for the next turn: its tool results are there and no break-off note',
+    bigSecond.messages.some((m) => m.role === 'tool' && /one/.test(m.content)) && !/not in this conversation|only part of your earlier work/.test(lastUserOf(bigSecond)),
+    JSON.stringify(bigSecond.messages.map((m) => m.role)) + ' ' + lastUserOf(bigSecond).slice(0, 160));
+
   /* ---------- F2. a turn that breaks off: "continue" still knows the task, the lead is told what happened and what the team did meanwhile ---------- */
   console.log('\nF2. a turn that breaks off');
   swarm.reset(); mock.reset();
