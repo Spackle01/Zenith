@@ -551,7 +551,7 @@ fn compact_gh_tree(tree_arr: &[serde_json::Value], raw_truncated: bool) -> Optio
         })
         .collect();
     let truncated = raw_truncated || tree_arr.len() > 250;
-    serde_json::to_string_pretty(&serde_json::json!({
+    serde_json::to_string(&serde_json::json!({
         "truncated": truncated,
         "total": tree_arr.len(),
         "paths": paths,
@@ -559,7 +559,8 @@ fn compact_gh_tree(tree_arr: &[serde_json::Value], raw_truncated: bool) -> Optio
     .ok()
 }
 
-/// Compact large `api.github.com` search/tree/contents/repo JSON responses.
+/// Compact large `api.github.com` search/tree/contents/repo JSON responses (on one line: the agent reads it in
+/// every later round, and indentation was a sixth of it).
 #[must_use]
 pub fn compact_github_json(raw_url: &str, raw: &str) -> Option<String> {
     let (host, _) = split_host_and_path(raw_url)?;
@@ -601,7 +602,7 @@ pub fn compact_github_json(raw_url: &str, raw: &str) -> Option<String> {
                 serde_json::Value::Object(m)
             })
             .collect();
-        return serde_json::to_string_pretty(&list).ok();
+        return serde_json::to_string(&list).ok();
     }
     if let Some(items_arr) = d.get("items").and_then(serde_json::Value::as_array) {
         let items: Vec<serde_json::Value> = items_arr
@@ -620,7 +621,7 @@ pub fn compact_github_json(raw_url: &str, raw: &str) -> Option<String> {
                 }
             })
             .collect();
-        return serde_json::to_string_pretty(&serde_json::json!({
+        return serde_json::to_string(&serde_json::json!({
             "total_count": d.get("total_count").cloned().unwrap_or(serde_json::Value::Null),
             "items": items,
         }))
@@ -638,7 +639,7 @@ pub fn compact_github_json(raw_url: &str, raw: &str) -> Option<String> {
         .is_some()
         && d.get("default_branch").is_some()
     {
-        return serde_json::to_string_pretty(&pick_gh_repo(&d)).ok();
+        return serde_json::to_string(&pick_gh_repo(&d)).ok();
     }
     None
 }

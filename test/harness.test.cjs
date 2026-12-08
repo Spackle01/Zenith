@@ -1372,7 +1372,7 @@ app.whenReady().then(async () => {
   check('GitHub blob URLs convert to raw URLs and GitHub API search/tree JSON compacts out noise fields',
     ghRaw === 'https://raw.githubusercontent.com/obra/superpowers/blob/../main/skills/brainstorming/SKILL.md'.replace('/blob/..', '') &&
     ghRaw === 'https://raw.githubusercontent.com/obra/superpowers/main/skills/brainstorming/SKILL.md' &&
-    ghSearchCompact && !/forks_url|keys_url/.test(ghSearchCompact) && /"license": "MIT"/.test(ghSearchCompact) &&
+    ghSearchCompact && !/forks_url|keys_url/.test(ghSearchCompact) && /"license": ?"MIT"/.test(ghSearchCompact) &&
     ghTreeCompact && /"skills\/demo\/SKILL\.md"/.test(ghTreeCompact) && ghTreeCompact.indexOf('SKILL.md') < ghTreeCompact.indexOf('src/util.js'),
     JSON.stringify([ghRaw, ghSearchCompact, ghTreeCompact]).slice(0, 300));
   check('web pages are read as text, and addresses of this computer or network are refused', page.title === 'Sea & horse' && /# Seahorses/.test(page.text) && /They swim upright\. See the study \(https:\/\/e\.example\/x\)/.test(page.text) && !/bad\(\)|Menu/.test(page.text) && /local network/.test(local.error || '') && /local network/.test(lan.error || ''), JSON.stringify([page.title, page.text.slice(0, 120), local, lan]));
