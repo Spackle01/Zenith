@@ -221,6 +221,10 @@ app.whenReady().then(async () => {
   const QUALITY_RE = /Never weigh usage, tokens, price/;
   const seen = { lead: QUALITY_RE.test(sysOf('lead')), manager: QUALITY_RE.test(sysOf(idOf('Plain'))), worker: QUALITY_RE.test(sysOf(idOf('Part one'))) };
   check('lead, managers and workers all carry the rule that usage is never weighed', seen.lead && seen.manager && seen.worker, JSON.stringify(seen));
+  const toolsOfAgent = (name) => ((mock.log.find((e) => e.who === idOf(name)) || {}).tools || []);
+  check('the saved designs go to lanes that make pages, not to research: the Design Manager has design_use, the Research Manager none of design_list/get/use',
+    toolsOfAgent('Look').includes('design_use') && !['design_list', 'design_get', 'design_use'].some((n) => toolsOfAgent('Hard').includes(n)) && toolsOfAgent('Plain').includes('design_list'),
+    JSON.stringify({ look: toolsOfAgent('Look'), hard: toolsOfAgent('Hard') }));
   check('a skill for one subject stays out of a manager whose brief and request do not name it: no game loop for rules, no chart method for styling',
     /## Skill: Clean code/.test(sysOf(idOf('Plain'))) && !/## Skill: Browser games/.test(sysOf(idOf('Plain'))) && /## Skill: Colou?r/i.test(sysOf(idOf('Look'))) && !/## Skill: [^\n]*(SVG|Charts)/i.test(sysOf(idOf('Look'))),
     [idOf('Plain'), idOf('Look')].map((id) => (sysOf(id).match(/## Skill: [^\n]+/g) || []).join(' / ')).join(' | '));

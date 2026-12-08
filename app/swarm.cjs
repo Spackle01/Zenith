@@ -104,9 +104,10 @@ function toolsEntry(caller) {
   let hit = toolsCache.get(key);
   if (!hit) {
     // Managers and workers get browser_open until a tab is open (then all browser tools, as for the lead);
-    // design tools stay, since presets build pages without the user naming a design system. The page checks
+    // design tools stay for lanes that make pages, since presets build them without the user naming a design
+    // system (the orchestrator's pages flag: not research, writing, backend, tidy or efficiency). The page checks
     // and skill_save follow the conversation, as for the lead, or the agent's own work (harness unlockFrom).
-    const base = caller === 'main' ? mainOpts : { delegate: f.delegate, architect: f.architect, early: f.early, coach: f.coach, portion: f.portion, commands: f.commands, scoped: true, design: true, web: mainOpts.web, skills: mainOpts.skills, saveDesign: mainOpts.saveDesign, skillWriter: f.skillWriter };
+    const base = caller === 'main' ? mainOpts : { delegate: f.delegate, architect: f.architect, early: f.early, coach: f.coach, portion: f.portion, commands: f.commands, scoped: true, design: f.pages !== false || Boolean(mainOpts.design), web: mainOpts.web, skills: mainOpts.skills, saveDesign: mainOpts.saveDesign, skillWriter: f.skillWriter };
     const all = harness.defsFor(inf.role, { ...base, decision: f.decision, grant }), later = laterFor(caller), defs = noTeam ? all.filter((d) => !later.has(d.name)) : all;
     hit = { defs, names: new Set(defs.map((d) => d.name)) }; toolsCache.set(key, hit);
   }
