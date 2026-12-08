@@ -842,7 +842,7 @@ impl FsToolEngine {
         walk_collect(
             abs,
             root,
-            &mut |full, rel, dir| {
+            &mut |full, rel, _dir| {
                 let target = if by_path {
                     to_slash(full.strip_prefix(abs).unwrap_or(full))
                 } else {
@@ -854,8 +854,6 @@ impl FsToolEngine {
                         .and_then(|m| m.modified())
                         .unwrap_or(SystemTime::UNIX_EPOCH);
                     hits.push((rel, mt));
-                } else {
-                    let _ = dir;
                 }
                 true
             },

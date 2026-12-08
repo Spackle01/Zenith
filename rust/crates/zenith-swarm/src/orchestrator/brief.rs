@@ -7,9 +7,7 @@ use super::{
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use zenith_harness::prompts::{
-    self, PARALLEL, REPORT, portion_prompt, rules_for, standing, talk_words,
-};
+use zenith_harness::prompts::{PARALLEL, REPORT, portion_prompt, rules_for, standing, talk_words};
 
 fn tw(talk_on: bool, s: &str) -> String {
     if talk_on {
@@ -656,7 +654,6 @@ impl SwarmEngine {
         if !ctx.project_notes.is_empty() {
             out.push(ctx.project_notes.clone());
         }
-        let _ = prompts::BASE;
         out.into_iter()
             .filter(|x| !x.is_empty())
             .collect::<Vec<_>>()

@@ -1157,7 +1157,7 @@ pub fn save_graph(
         } else {
             String::new()
         };
-        let mut cur_skills =
+        let cur_skills =
             load_skills_with_extras(p_builtin_sk(paths), Some(&ext_sk), extra_skills);
         let existing = if sid.is_empty() {
             None
@@ -1289,9 +1289,6 @@ pub fn save_graph(
             );
             if res.get("ok").and_then(Value::as_bool) == Some(true) {
                 updated_skill_ids.push((idx, sid.clone()));
-                cur_skills =
-                    load_skills_with_extras(p_builtin_sk(paths), Some(&ext_sk), extra_skills);
-                let _ = cur_skills;
                 return (sid, compiled_body);
             }
         }

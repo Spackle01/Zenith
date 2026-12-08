@@ -1367,7 +1367,6 @@ impl SwarmEngine {
     }
 
     pub fn steps_completed_by(
-        caller: &str,
         name: &str,
         args: &Value,
         prev_todos: &[Value],
@@ -1412,7 +1411,6 @@ impl SwarmEngine {
                 })
                 .collect();
         }
-        let _ = caller;
         Vec::new()
     }
 
@@ -1688,7 +1686,6 @@ impl SwarmEngine {
         &mut self,
         list: &[Value],
         saved: Option<&Value>,
-        msg_counts: &HashMap<String, usize>,
     ) -> usize {
         if !self.agents.is_empty() {
             return 0;
@@ -1857,7 +1854,6 @@ impl SwarmEngine {
             }
             n += 1;
         }
-        let _ = msg_counts;
         if n > 0
             && let Some(sv) = saved
             && sv.is_object()

@@ -280,12 +280,7 @@ impl SwarmEngine {
                     .and_then(Value::as_array)
                     .map_or(&[][..], Vec::as_slice);
                 let saved = p.get("saved").filter(|v| v.is_object());
-                let msg_counts: HashMap<String, usize> = p
-                    .get("msgCounts")
-                    .cloned()
-                    .and_then(|v| serde_json::from_value(v).ok())
-                    .unwrap_or_default();
-                Ok(json!(self.restore_agents(list, saved, &msg_counts)))
+                Ok(json!(self.restore_agents(list, saved)))
             }
             "swarm.orch.team_signature" => {
                 let rjc = usize::try_from(
@@ -450,16 +445,13 @@ impl SwarmEngine {
                 Ok(self.post_call_guard(caller, name, args, ok, via_cli, root, extra))
             }
             "swarm.orch.steps_completed_by" => {
-                let caller = opt_str(p, "caller");
                 let name = opt_str(p, "name");
                 let args = p.get("args").unwrap_or(&Value::Null);
                 let prev = p
                     .get("prevTodos")
                     .and_then(Value::as_array)
                     .map_or(&[][..], Vec::as_slice);
-                Ok(Value::Array(Self::steps_completed_by(
-                    caller, name, args, prev,
-                )))
+                Ok(Value::Array(Self::steps_completed_by(name, args, prev)))
             }
             _ => self.dispatch_rpc_tools(op, p),
         }
@@ -485,8 +477,7 @@ impl SwarmEngine {
                 let text = opt_str(p, "text");
                 let note = opt_str(p, "note");
                 let shared = p.get("shared").filter(|v| v.is_array());
-                let ctx = parse_ctx(p);
-                Ok(self.publish_structure(root, id, text, shared, note, &ctx))
+                Ok(self.publish_structure(root, id, text, shared, note))
             }
             "swarm.orch.tool_board_post" => {
                 let caller = opt_str(p, "caller");

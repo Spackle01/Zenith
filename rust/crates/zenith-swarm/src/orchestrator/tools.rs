@@ -90,11 +90,9 @@ fn find_preset<'a>(presets: &'a [Value], id: &str) -> Option<&'a Value> {
 
 fn known_skill_ids(skills_catalog: &[Value], asked: &[String]) -> (Vec<String>, Vec<String>) {
     let mut known_map: BTreeMap<String, String> = BTreeMap::new();
-    let mut all_ids = Vec::new();
     for s in skills_catalog {
         if let Some(id) = s.get("id").and_then(Value::as_str) {
             known_map.insert(id.to_lowercase(), id.to_string());
-            all_ids.push(id.to_string());
         }
     }
     let mut valid = Vec::new();
@@ -113,7 +111,6 @@ fn known_skill_ids(skills_catalog: &[Value], asked: &[String]) -> (Vec<String>, 
             unknown.push(raw.clone());
         }
     }
-    let _ = all_ids;
     (valid, unknown)
 }
 
@@ -866,7 +863,6 @@ impl SwarmEngine {
         text: &str,
         shared: Option<&Value>,
         note: &str,
-        ctx: &HostContext,
     ) -> Value {
         let Some((early, architect, first)) = self
             .agents
@@ -964,7 +960,6 @@ impl SwarmEngine {
             "chars": text.len(),
             "shared": shared_paths,
         });
-        let _ = ctx;
         effects
     }
 
@@ -1016,7 +1011,7 @@ impl SwarmEngine {
                 .map(|o| format!("{} {}", o.id, label_of(&o.name)))
                 .collect();
             let shared_arg = args.get("shared").filter(|v| v.is_array());
-            let eff = self.publish_structure(&ctx.root, caller, text, shared_arg, &note, ctx);
+            let eff = self.publish_structure(&ctx.root, caller, text, shared_arg, &note);
             let missing = missing_of(&self.team.shared, caller, &ctx.root);
             let started_note = if queued.is_empty() {
                 "Everyone working was sent it.".to_string()

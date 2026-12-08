@@ -928,7 +928,6 @@ impl BrowserSession {
                 let max_chars =
                     usize::try_from(p.get("maxChars").and_then(Value::as_u64).unwrap_or(6000))
                         .unwrap_or(6000);
-                let state = self.state_json();
                 let payload_in = json!({
                     "data": p["data"],
                     "state": {
@@ -942,7 +941,6 @@ impl BrowserSession {
                     },
                     "tab": { "id": t.id, "loading": t.loading, "errors": t.errors },
                 });
-                let _ = state;
                 Ok(snapshot_payload(&payload_in, offset, max_chars))
             }
             _ => Err(format!("Unknown browser session op: {op}")),
