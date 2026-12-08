@@ -370,6 +370,43 @@ fn mark_cache_points(turns: &mut [Value]) {
     }
 }
 
+/// Claude on `OpenRouter` caches only at explicit `cache_control` marks on content blocks, which `OpenRouter` passes on to
+/// every Claude backend (Anthropic, Bedrock, Vertex). Like the Anthropic wire, the marks go where this request ends
+/// and where the previous one ended: right before the newest assistant message.
+fn openrouter_claude(url: &str, model: &str) -> bool {
+    url.starts_with("https://openrouter.ai/") && model.starts_with("anthropic/")
+}
+
+fn mark_openai_cache_points(msgs: &mut [Value]) {
+    let mark = |m: &mut Value| {
+        let Some(obj) = m.as_object_mut() else { return };
+        let cc = json!({ "type": "ephemeral" });
+        match obj.get_mut("content") {
+            Some(Value::String(text)) if !text.is_empty() => {
+                let text = std::mem::take(text);
+                obj.insert("content".to_string(), json!([{ "type": "text", "text": text, "cache_control": cc }]));
+            }
+            Some(Value::Array(parts)) => {
+                if let Some(part) = parts.last_mut().and_then(Value::as_object_mut)
+                    && part.get("type").and_then(Value::as_str) == Some("text")
+                {
+                    part.insert("cache_control".to_string(), cc);
+                }
+            }
+            _ => {}
+        }
+    };
+    let Some(last) = msgs.len().checked_sub(1) else { return };
+    let earlier = msgs
+        .iter()
+        .rposition(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))
+        .and_then(|a| a.checked_sub(1))
+        .filter(|&e| e != last);
+    for at in std::iter::once(last).chain(earlier) {
+        mark(&mut msgs[at]);
+    }
+}
+
 fn pct_encode_segment(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.as_bytes() {
@@ -529,9 +566,17 @@ pub fn build_request(wire_id: &str, params: &Value) -> Value {
             })
         }
         _ => {
+            let marks = prompt_cache && openrouter_claude(url, model);
             let mut msgs = Vec::with_capacity(messages.len() + 1);
-            msgs.push(json!({ "role": "system", "content": system }));
+            msgs.push(if marks && !system.is_empty() {
+                json!({ "role": "system", "content": [{ "type": "text", "text": system, "cache_control": { "type": "ephemeral" } }] })
+            } else {
+                json!({ "role": "system", "content": system })
+            });
             msgs.extend(messages);
+            if marks && msgs.len() > 1 {
+                mark_openai_cache_points(&mut msgs[1..]);
+            }
             let mut body = Map::new();
             body.insert("model".to_string(), json!(model));
             body.insert("stream".to_string(), json!(true));

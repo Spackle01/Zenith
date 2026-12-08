@@ -37,6 +37,22 @@ test('openai keeps the plain shape', () => {
   assert.deepEqual(r.body.tools, TOOLS);
 });
 
+test('Claude on OpenRouter is told where the repeating part ends; an address that refuses the marks gets none again', () => {
+  const or = { base: 'https://openrouter.ai/api/v1', url: 'https://openrouter.ai/api/v1/chat/completions', key: 'k' };
+  const r = wires.of('openai').build(ctx({ target: or, model: 'anthropic/claude-sonnet-4.5' }));
+  const marked = r.body.messages.map((m, i) => (Array.isArray(m.content) && m.content.some((p) => p.cache_control) ? i : -1)).filter((i) => i >= 0);
+  // the system text, where the request before the newest answer ended (the first user message) and the last message
+  assert.deepEqual(marked, [0, 1, 4]);
+  assert.equal(r.body.messages[4].content[0].text, 'and now?');
+  assert.ok(!JSON.stringify(wires.of('openai').build(ctx({ target: or, model: 'openai/gpt-5' })).body).includes('cache_control'));
+  assert.ok(!JSON.stringify(wires.of('openai').build(ctx({ model: 'anthropic/claude-sonnet-4.5' })).body).includes('cache_control'));
+  assert.equal(wires.of('openai').dropCacheMarks(r.body, or.url), true);
+  const again = wires.of('openai').build(ctx({ target: or, model: 'anthropic/claude-sonnet-4.5' }));
+  assert.ok(!JSON.stringify(again.body).includes('cache_control'));
+  assert.equal(again.body.messages[0].content, 'You are Zen.');
+  assert.equal(wires.of('openai').dropCacheMarks(again.body, or.url), false);
+});
+
 /* ---------- anthropic ---------- */
 test('anthropic takes the system out and turns tool calls into blocks', () => {
   const r = wires.of('anthropic').build(ctx());

@@ -221,6 +221,7 @@ async function request(o, make, wire, msgs, hadText, chars) {
         if (!blinded && cls.visionRefusal) { blinded = true; vision.learn(o.model, false); await vision.blind(msgs, { signal: o.signal }); attempt--; continue; }
         if (cls.streamOptionsRefusal && wire.dropUsage && wire.dropUsage(req.body, req.url)) { attempt--; continue; }
         if (res.status === 400 && req.body.prompt_cache_key && /prompt_cache_key/i.test(failure)) { cacheKeyOff.add(req.url); attempt--; continue; }
+        if (res.status === 400 && /cache_control/i.test(failure) && wire.dropCacheMarks && wire.dropCacheMarks(req.body, req.url)) { attempt--; continue; }
         if (cls.effortRefusal && wire.effortOn(req.body) && effIdx < effTries.length - 1) { effIdx++; attempt--; continue; }
         if (res.status === 400 && outIdx < outTries.length - 1 && /max[_ ]?(?:output[_ ]?|completion[_ ]?)?tokens|output.*limit|exceeds.*maximum/i.test(failure)) { outIdx++; attempt--; continue; }
         if (cls.contextLimit) {

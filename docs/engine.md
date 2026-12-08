@@ -63,6 +63,11 @@ session, no name in it). OpenAI picks the cache machine by that key and the star
 (tools, then the system prompt), went to the same machine, and past about 15 requests a minute the rest went elsewhere without the cache. Other addresses on
 this wire never get the field; an address that refuses it is asked again without it, and not offered it again.
 
+**Claude on OpenRouter** (`https://openrouter.ai/`, a model named `anthropic/…`) caches only at explicit `cache_control` marks on content blocks, which
+OpenRouter passes on to every Claude backend. The OpenAI-style wire puts them where the Anthropic wire does: on the system text, on the last message and on
+the message before the newest assistant answer (where the previous request ended). Other models and addresses get plain strings; an address that refuses
+the marks (HTTP 400 naming `cache_control`) is asked again without them, and gets none again.
+
 `/stats` shows what the chat has used so far as a table: a row for the lead and one for every agent that made a request, and the total, with requests, tokens
 read, the share of them that the cache served, and tokens written. A row whose figures the provider did not report all carries a `≈`. The share is worked out only
 from the requests the provider counted itself, so an estimate never dilutes it. `swarm.usage()` has the same figures (`exact`, `cached`, `cachedPct` per agent).

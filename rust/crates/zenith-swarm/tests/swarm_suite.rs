@@ -163,3 +163,53 @@ fn anthropic_request_caches_the_previous_round_too() {
     );
     assert!(!off.to_string().contains("cache_control"));
 }
+
+#[test]
+fn openrouter_claude_request_marks_cache_points() {
+    let call = |id: &str| json!({ "id": id, "type": "function", "function": { "name": "read", "arguments": "{\"path\":\"a.rs\"}" } });
+    let messages = json!([
+        { "role": "user", "content": "Fix the bug" },
+        { "role": "assistant", "content": null, "tool_calls": [call("c1"), call("c2")] },
+        { "role": "tool", "tool_call_id": "c1", "content": "one" },
+        { "role": "tool", "tool_call_id": "c2", "content": "two" },
+        { "role": "assistant", "content": null, "tool_calls": [call("c3")] },
+        { "role": "tool", "tool_call_id": "c3", "content": "three" },
+    ]);
+    let build = |url: &str, model: &str| {
+        wires::build_request(
+            "openai",
+            &json!({ "target": { "url": url, "key": "k" }, "model": model, "system": "sys", "messages": messages }),
+        )
+    };
+    let req = build("https://openrouter.ai/api/v1/chat/completions", "anthropic/claude-sonnet-4.5");
+    let msgs = req["body"]["messages"].as_array().expect("messages");
+    let marked: Vec<usize> = msgs
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m["content"].as_array().is_some_and(|p| p.iter().any(|x| x.get("cache_control").is_some())))
+        .map(|(i, _)| i)
+        .collect();
+    // the system prompt, where the previous request ended (the tool result c2) and the last message
+    assert_eq!(marked, vec![0, 4, 6]);
+    assert_eq!(msgs[6]["content"][0]["text"], "three");
+    assert_eq!(msgs[4]["content"][0]["cache_control"]["type"], "ephemeral");
+    // a new user turn: its message and the end of the previous request
+    let mut next = messages.as_array().expect("arr").clone();
+    next.push(json!({ "role": "assistant", "content": "Done." }));
+    next.push(json!({ "role": "user", "content": "Thanks, now the tests" }));
+    let req2 = wires::build_request(
+        "openai",
+        &json!({ "target": { "url": "https://openrouter.ai/api/v1/chat/completions", "key": "k" }, "model": "anthropic/claude-sonnet-4.5", "system": "sys", "messages": next }),
+    );
+    let m2 = req2["body"]["messages"].as_array().expect("messages");
+    assert!(m2[6]["content"][0]["cache_control"].is_object() && m2[8]["content"][0]["cache_control"].is_object());
+    assert_eq!(m2[7]["content"], "Done.");
+    // other models and providers: plain strings, no marks
+    assert!(!build("https://openrouter.ai/api/v1/chat/completions", "openai/gpt-5").to_string().contains("cache_control"));
+    assert!(!build("https://api.deepseek.com/chat/completions", "anthropic/claude").to_string().contains("cache_control"));
+    let off = wires::build_request(
+        "openai",
+        &json!({ "target": { "url": "https://openrouter.ai/api/v1/chat/completions", "key": "k" }, "model": "anthropic/claude-sonnet-4.5", "system": "sys", "messages": messages, "promptCache": false }),
+    );
+    assert!(!off.to_string().contains("cache_control"));
+}
