@@ -107,7 +107,9 @@ const globalTools = { files, shell, view, images, web };
 const defsFor = (role, opts = {}) => assembleDefs({ studio: state.studio, brain: state.brain, scratch: state.scratch, root: state.root, tools: globalTools, team: true, unlocked: state.unlocked }, role, opts);
 const describe = (name, args) => rust.callSync('harness.describe', { studio: state.studio, name: String(name || ''), args: args || {} });
 const isLooking = (name, args) => rust.callSync('harness.is_looking', { studio: state.studio, name: String(name || ''), args: args || {} });
-const fit = (result) => (typeof result !== 'string' || result.length <= 40000 ? result : rust.callSync('harness.fit', { text: result, spillFile: path.join(spillDir(), 'tool-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7) + '.txt') }));
+// a result over 40K characters is cut and the rest spilled to a file, off the main thread (shell output can be megabytes);
+// every caller returns what fit gives from an async call, so a promise is as good as the text
+const fit = (result) => (typeof result !== 'string' || result.length <= 40000 ? result : rust.call('harness.fit', { text: result, spillFile: path.join(spillDir(), 'tool-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7) + '.txt') }));
 async function call(agent, name, args, signal) {
   const result = await callInner(agent, name, args, signal);
   if (unlockFrom(state.unlocked, name, args, result)) state.toolsRev++; // the swarm's tool lists are cached by this
