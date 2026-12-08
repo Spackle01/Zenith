@@ -600,10 +600,15 @@ pub(super) fn eval_wait(input: &WaitEvalInput<'_>) -> Value {
                 json!({ "done": true, "value": "message" })
             } else if aborted {
                 json!({ "done": true, "value": false })
-            } else if input.last_settle_at > input.began_ms
-                && input.now_ms.saturating_sub(input.last_settle_at) >= input.quiet_ms
-            {
-                json!({ "done": true, "value": "settled" })
+            } else if input.last_settle_at > input.began_ms {
+                // a finish since the wait began: answer once it has been quiet that long, and look again
+                // then on its own (no other agent may change anything meanwhile)
+                let since = input.now_ms.saturating_sub(input.last_settle_at);
+                if since >= input.quiet_ms {
+                    json!({ "done": true, "value": "settled" })
+                } else {
+                    json!({ "done": false, "recheckMs": input.quiet_ms - since })
+                }
             } else {
                 json!({ "done": false })
             }
@@ -702,5 +707,39 @@ impl SwarmEngine {
                 "key": args.get("key").cloned().unwrap_or(Value::Null),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::{WaitEvalInput, WaitStatus, eval_wait};
+
+    fn settled(last_settle_at: u64, now_ms: u64) -> serde_json::Value {
+        eval_wait(&WaitEvalInput {
+            kind: "settled",
+            status: WaitStatus {
+                all_ended: false,
+                any_ended: true,
+                urgent: false,
+            },
+            aborted: false,
+            last_settle_at,
+            now_ms,
+            began_ms: 1000,
+            quiet_ms: 2500,
+        })
+    }
+
+    #[test]
+    fn a_settled_wait_looks_again_when_the_quiet_is_over() {
+        // a finish since the wait began, 1 s ago: not yet, and a second look in 1.5 s
+        let v = settled(5000, 6000);
+        assert_eq!(v["done"], false);
+        assert_eq!(v["recheckMs"], 1500);
+        assert_eq!(settled(5000, 7500)["value"], "settled");
+        // no finish since the wait began: nothing to look again for
+        let idle = settled(900, 6000);
+        assert_eq!(idle["done"], false);
+        assert!(idle.get("recheckMs").is_none());
     }
 }
