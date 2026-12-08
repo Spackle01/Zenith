@@ -48,10 +48,16 @@ function sizeOf(msgs) {
   }
   return total;
 }
+const compactNeeded = (msgs, force, chars) => Array.isArray(msgs) && msgs.length > 1 && (force || chars === undefined || chars >= CONTEXT_CHARS);
+const compactParams = (msgs, force, chars) => ({ messages: msgs, force: Boolean(force), contextChars: chars === undefined ? CONTEXT_CHARS : 0 });
+const compactApply = (msgs, res) => { if (!res || !res.changed) return false; msgs.splice(0, msgs.length, ...res.messages); return true; };
 function compact(msgs, force, chars) {
-  if (!Array.isArray(msgs) || msgs.length <= 1) return false; if (!force && chars !== undefined && chars < CONTEXT_CHARS) return false;
-  const res = rust.callSync('codex.history.compact', { messages: msgs, force: Boolean(force), contextChars: chars === undefined ? CONTEXT_CHARS : 0 });
-  if (!res || !res.changed) return false; msgs.splice(0, msgs.length, ...res.messages); return true;
+  return compactNeeded(msgs, force, chars) && compactApply(msgs, rust.callSync('codex.history.compact', compactParams(msgs, force, chars)));
+}
+// the turn's own: a history at the limit is ~320K characters, every round while it stays there; nothing else
+// touches msgs while the turn waits for it
+async function compactAsync(msgs, force, chars) {
+  return compactNeeded(msgs, force, chars) && compactApply(msgs, await rust.call('codex.history.compact', compactParams(msgs, force, chars)));
 }
 const checkpointChars = () => Number(process.env.ZENITH_CHECKPOINT_CHARS) || Math.round(CONTEXT_CHARS * 1.3);
 const checkpointTail = (hard) => (Number(process.env.ZENITH_CHECKPOINT_TAIL) || Math.round(CONTEXT_CHARS * 0.4)) / (hard ? 3 : 1);
@@ -189,7 +195,7 @@ async function request(o, make, wire, msgs, hadText, chars) {
         if (cls.effortRefusal && wire.effortOn(req.body) && effIdx < effTries.length - 1) { effIdx++; attempt--; continue; }
         if (res.status === 400 && outIdx < outTries.length - 1 && /max[_ ]?(?:output[_ ]?|completion[_ ]?)?tokens|output.*limit|exceeds.*maximum/i.test(failure)) { outIdx++; attempt--; continue; }
         if (cls.contextLimit) {
-          if (!squeezed && compact(msgs, true)) { squeezed = true; attempt--; continue; }
+          if (!squeezed && await compactAsync(msgs, true)) { squeezed = true; attempt--; continue; }
           if (!summed && await checkpoint(o, msgs, true)) { summed = true; attempt--; continue; }
         }
         if (!cls.transient) throw fatal(failure);
@@ -240,7 +246,7 @@ async function runApi(o, exchange) {
     const last = round === rounds - 1;
     if (last) msgs.push({ role: 'user', content: LAST_ROUND });
     let chars = sizeOf(msgs);
-    if (compact(msgs, false, chars)) chars = sizeOf(msgs);
+    if (await compactAsync(msgs, false, chars)) chars = sizeOf(msgs);
     if (chars >= checkpointChars() && !summaryFailed) { if (await checkpoint(o, msgs, false)) chars = sizeOf(msgs); else summaryFailed = true; }
     const make = exchange ? null : async (maxOut = MAX_OUT) => {
       const req = await wire.buildAsync({ target, model: o.model.id, system: msgs[0].content, messages: msgs.slice(1), tools: last ? null : tools, maxTokens: maxOut });
