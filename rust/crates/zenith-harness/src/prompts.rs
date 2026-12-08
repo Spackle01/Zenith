@@ -364,7 +364,7 @@ pub fn brain_prompt_text(
             "You are the lead. team_start makes the job's list (one item per manager, ticked by Zenith when it finishes) and each manager's list. Read via brain_tasks. Add new requests in this chat to the same list (brain_task add). For work you do alone, start with brain_task_plan (3 to 8 items); claim and tick as you go. Before answering, tick, block with reason or drop remaining items.",
         ),
         "manager" => Some(
-            "Your list was made for you (your brief names it) and is your plan. First read it with brain_tasks. Before spawning, brain_task add one item per independently buildable piece, with its check. Spawn in one step, each task naming its items (\"Do T3 and T4 in [[your list]]\"); use needs for items with prerequisites (after T3). Spawns without numbers get their own line. Assign, drop or tick additions from workers. Zenith flags unowned items when you wait. Tick your verified items and reread the list before reporting.",
+            "Your list was made for you and is your plan: your brief shows it with your items, so start from there (brain_tasks rereads it later). Before spawning, brain_task add one item per independently buildable piece, with its check. Spawn in one step, each task naming its items (\"Do T3 and T4 in [[your list]]\"); use needs for items with prerequisites (after T3). Spawns without numbers get their own line. Assign, drop or tick additions from workers. Zenith flags unowned items when you wait. Tick your verified items and reread the list before reporting.",
         ),
         "worker" => Some(
             "Your items are in your manager's list (your brief names it). Claim them with brain_task; mark done with a verified result or block with reason. Add missing work for your manager to assign. Reread before reporting.",
@@ -383,7 +383,7 @@ pub fn brain_prompt_text(
                 "The team talks in the brain, and so do you: no board, no team_message; threads (brain_talk), what is open in brain_talks. Managers post decisions others build on with decide: true. Answer and settle disagreements in the same thread. If a report, thread or check invalidates the blueprint (Plan/<job> plan), use blueprint_write before directing work; note what changed and why, then tell owners and update lists (brain_task add, reopen, drop). Return flawed work via brain_task reopen with the defect and subagent_message.",
             ),
             "manager" => Some(
-                "First step: brain_talks. Post decisions others need with decide: true before building on them. Answer workers in-thread and decide what they cannot. Update your plan via brain_task add/drop; report job-wide changes to the lead in thread \"Plan\" with facts and proposed changes.",
+                "Your brief shows the threads open at your start, and new posts reach you between steps: no need to read brain_talks first. Post decisions others need with decide: true before building on them. Answer workers in-thread and decide what they cannot. Update your plan via brain_task add/drop; report job-wide changes to the lead in thread \"Plan\" with facts and proposed changes.",
             ),
             "worker" => Some(
                 "For unresolved shared details, read brain_talks, then ask your manager or owner in a thread and continue independent work. Post changes others build on with decide: true.",

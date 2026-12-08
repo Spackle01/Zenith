@@ -348,7 +348,9 @@ impl SwarmEngine {
             "Use brain_talk (decide: true for shared facts) and brain_talks for team threads."
                 .to_string(),
         );
-        if !ctx.open_talk_block.is_empty() {
+        if ctx.open_talk_block.is_empty() {
+            lines.push("No thread is open yet.".to_string());
+        } else {
             lines.push(ctx.open_talk_block.clone());
         }
         lines.join("\n")
