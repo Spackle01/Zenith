@@ -322,14 +322,17 @@ pub fn brain_prompt_text(
     skills: &str,
 ) -> String {
     const HEAD_1: &str = "Brain mode is on. This project's brain is an Obsidian-style vault of short Markdown notes joined by [[links]]. It holds project knowledge and task lists, and the user watches it grow as a graph.";
-    const HEAD_2: &str = "The brain is the todo list; there is no todo_write. The lists are files in Tasks/, checklists whose lines read `- [ ] T3 what to do @owner (after T1) \u{2192} result` ([ ] open, [/] being worked on, [x] done, [!] blocked). brain_tasks reads them; brain_task claims an item before you start it, ticks it done with the result once checked, blocks it with the reason and adds missing work. The user sees the lists in the graph and may tick them too.";
+    const HEAD_2: &str = "The brain is the todo list; there is no todo_write. The lists are files in Tasks/, checklists whose lines read `- [ ] T3 what to do @owner (after T1) \u{2192} result` ([ ] open, [/] being worked on, [x] done, [!] blocked). The user sees the lists in the graph and may tick them too.";
+    const TASK_USE: &str = "brain_tasks reads them; brain_task claims an item before you start it, ticks it done with the result once checked, blocks it with the reason and adds missing work.";
     const MEM_1: &str = "Read first, when you get the task, before you change an area you have not touched, before you decide, before you ask the user and when an error repeats: brain_search the nouns of the task (it covers every brain of the project) and name the notes you used, or say \"nothing recorded\".";
     const MEM_2: &str = "Write as you work, in the same step: a decision and why, a verified fact, a command that worked, a surprise that cost time, a source that settled a question. One brain_write per thing; update the note that covers it; under 140 lines.";
     const MEM_3: &str = "The file name is the title (Decisions/Refresh tokens rotate on use.md) and a link is [[Refresh tokens rotate on use]]. Every note lives in a folder (Tasks, Project, Decisions, How-to, Gotchas, Concepts, Sources: each a coloured group in the graph), links to at least two others, and the answer of brain_write lists dead links to fix.";
-    const TAIL: &str = "Use the brain tools only, never read, write or edit; a different subject gets its own brain (brain_new). No secrets, transcripts or copies of the code.";
+    const TAIL: &str = "Change the brain only with the brain tools, never with read, write or edit; a different subject gets its own brain (brain_new). No secrets, transcripts or copies of the code.";
 
-    let rules = format!("{HEAD_1}\n{HEAD_2}\n{MEM_1}\n{MEM_2}\n{MEM_3}\n{TAIL}");
-    let rules_with_skills = format!("{HEAD_1}\n{HEAD_2}\n{TAIL}");
+    let rules = format!("{HEAD_1}\n{HEAD_2} {TASK_USE}\n{MEM_1}\n{MEM_2}\n{MEM_3}\n{TAIL}");
+    // The brain skills (brain-start, brain-keep) say how to use the lists, brain_new and the tools-only rule, so with
+    // them the mode text keeps only what they do not.
+    let rules_with_skills = format!("{HEAD_1}\n{HEAD_2}");
 
     if plan {
         if !has_root {
@@ -370,7 +373,7 @@ pub fn brain_prompt_text(
             "Your items are in your manager's list (your brief names them); Zenith marks them started as you begin, so do not claim them again. Mark each done with a verified result or block it with the reason; claim any other item before you take it. Add missing work for your manager to assign. Reread before reporting.",
         ),
         "solo" => Some(
-            "Search the brain for the task's subject before starting substantial work. Reuse a matching task list or start one with brain_task_plan. Claim each item before starting and mark it done with proof, blocked with a reason, or drop it if no longer needed. Record reusable findings and decisions in the brain as you work.",
+            "For substantial work reuse a matching task list or start one with brain_task_plan (3 to 8 items). Before answering, tick, block with reason or drop the items left.",
         ),
         _ => None,
     };

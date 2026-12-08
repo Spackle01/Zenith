@@ -2085,7 +2085,8 @@ app.whenReady().then(async () => {
     errorOf(evS) + ' | nudges ' + nudgeS.length + ' | ' + twoSteps);
   const soloBrain = mock.log.find((entry) => entry.who === 'lead');
   check('a solo Brain turn gets the project memory and Brain checklist without team instructions',
-    soloBrain && /Search the brain for the task/.test(soloBrain.sys) && /## Skill: .*\(brain-keep\)/.test(soloBrain.sys) &&
+    soloBrain && /start one with brain_task_plan/.test(soloBrain.sys) && /## Skill: .*\(brain-keep\)/.test(soloBrain.sys) &&
+    (soloBrain.sys.match(/brain_task claims an item/g) || []).length === 1 && !/never read, write or edit/.test(soloBrain.sys) &&
     !/team_start|brain_talk|subagent_/.test(soloBrain.sys) && soloBrain.tools.includes('brain_task_plan') && !soloBrain.tools.includes('todo_write'),
     soloBrain && soloBrain.tools.join(','));
   chat.configure({ root: () => ws });
