@@ -16,6 +16,20 @@ use std::sync::LazyLock;
 use uuid::Uuid;
 use zenith_codex::catalog::{EFFORTS, LEVELS, find_model, lift, lift_level};
 
+// Method skills of a preset that serve one subject: inlined when the brief or the user's request names it,
+// otherwise left to get_skill (the preset's text and the skill list still name them). A Logic Manager on a
+// form, or a Composition Manager on a report, no longer carries a game loop or a slide stage every round.
+static TOPIC_SKILLS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
+    [
+        ("web-games", r"(?i)\b(games?|gaming|arcade|platformer|shooter|spiel\w*)\b"),
+        ("slide-decks", r"(?i)\b(decks?|slides?|slideshow|presentations?|keynote|pr\x{e4}sentation\w*|folien?|vortrag)\b"),
+        ("svg-and-charts", r"(?i)\b(charts?|graphs?|diagrams?|svg|plots?|data ?vi[sz]\w*|visuali[sz]\w*|infographics?|dashboards?|diagramm\w*|grafik\w*)\b"),
+    ]
+    .into_iter()
+    .map(|(id, re)| (id, Regex::new(re).expect("valid TOPIC_SKILLS")))
+    .collect()
+});
+
 // A brief that asks for finding out as the job itself: a preset's deep_skills (long method skills) come with it.
 static DEPTH_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(investigat\w*|find(?:ing)? out|figure out|compar\w*|versus|vs\.?|benchmark\w*|deriv\w*|verif\w*|audit\w*|evaluat\w*|assess\w*|trade-?offs?|how best|best (?:way|approach|option|method|choice)|which (?:one|is|of)|why|prove|proof|falsif\w*|experiment\w*|original|invent\w*|novel|feasib\w*|root cause|deep\w*|hard|rigorous\w*|untersuch\w*|vergleich\w*|herausfind\w*|finde heraus|pr\x{fc}f\w*|bewert\w*|warum|beweis\w*|tief\w*)\b").expect("valid DEPTH_RE")
@@ -295,6 +309,13 @@ impl SwarmEngine {
                 if DEPTH_RE.is_match(&probe) {
                     combined.extend(str_vec(p.get("deepSkills")));
                 }
+                let subject = format!("{probe} {}", self.main_request);
+                combined.retain(|id| {
+                    TOPIC_SKILLS
+                        .iter()
+                        .find(|(t, _)| *t == id.as_str())
+                        .is_none_or(|(_, re)| re.is_match(&subject))
+                });
             }
             combined.extend(asked_valid);
             known_skill_ids(&ctx.skills, &combined).0

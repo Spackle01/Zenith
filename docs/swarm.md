@@ -330,7 +330,11 @@ job and has a skill that is the user's own text, kept whole (`app/harness/skills
 `deep_skills`: they are inlined only when the manager's name, task or done_when reads as an investigation (investigate,
 compare, derive, verify, find out, why, ... in English or German). Otherwise the preset tells it to load them with
 `get_skill`, so a fact-finding lane for a deck does not carry ~11 KB of method on every round. The Design Manager keeps
-motion inside pages and apps. How they are used:
+motion inside pages and apps. Three skills of other presets serve one subject and are dropped from a manager's prompt
+when neither its name, task and done_when nor the user's request names it (`TOPIC_SKILLS` in `orchestrator/tools.rs`):
+`web-games` (Logic: game, arcade, Spiel, ...), `slide-decks` (Composition: deck, slides, presentation, Folien, ...) and
+`svg-and-charts` (Design: chart, graph, diagram, dashboard, ...). They stay in the skill list for `get_skill`, and a
+skill the lead names in `skills` is always kept. How they are used:
 
 - The lead reads both in its preset list (the `use` line says when) and in `TEAM`: a film is `motion-designer` from
   the brief to the MP4 with no research, design or kritik manager beside it (its critics are workers of its own), and

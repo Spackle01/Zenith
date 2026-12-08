@@ -136,6 +136,10 @@ app.whenReady().then(async () => {
   const deckBrief = first(mock.log, deck);
   check('composition starts by itself when all three are ready, with their results as hand-over', /# Hand-over from those you waited for/.test(deckBrief) && /Concept posted/.test(deckBrief) && /FACT-A/.test(deckBrief) && /TOKEN-A/.test(deckBrief), deckBrief.slice(0, 900));
   check('its brief carries the plan, the board and the request', deckBrief.includes(PLAN) && /CONCEPT: a dive log/.test(deckBrief) && deckBrief.includes(REQUEST), deckBrief.slice(-600));
+  const deckReqs = mock.log.filter((e) => e.who === deck && e.attempt === 1);
+  check('the tools a manager has for its workers come with its first worker: subagent_spawn from the start, subagent_wait from the round after',
+    deckReqs.length >= 2 && deckReqs[0].tools.includes('subagent_spawn') && !['subagent_wait', 'subagent_status', 'subagent_stop', 'subagent_message', 'subagent_result'].some((n) => deckReqs[0].tools.includes(n))
+      && ['subagent_wait', 'subagent_status', 'subagent_stop', 'subagent_message', 'subagent_result'].every((n) => deckReqs[1].tools.includes(n)), JSON.stringify(deckReqs.slice(0, 2).map((e) => e.tools)));
   const deckSys = sysOf(deck);
   check('a manager works by its preset and skills, plus the one the lead added', /the Composition Manager/.test(deckSys) && /You answer for the whole fitting together/.test(deckSys) && /## Skill: Structure and contract/.test(deckSys) && /## Skill: Slide decks/.test(deckSys) && /## Skill: Motion/.test(deckSys), deckSys.slice(0, 500));
   check('and is told which skills it can pass on', /Skills you can pass:/.test(deckSys) && /- visual-qa:/.test(deckSys) && /your standard set: clean-code/.test(deckSys), deckSys.slice(deckSys.indexOf('# Your workers'), deckSys.indexOf('# Your workers') + 500));
@@ -217,6 +221,9 @@ app.whenReady().then(async () => {
   const QUALITY_RE = /Never weigh usage, tokens, price/;
   const seen = { lead: QUALITY_RE.test(sysOf('lead')), manager: QUALITY_RE.test(sysOf(idOf('Plain'))), worker: QUALITY_RE.test(sysOf(idOf('Part one'))) };
   check('lead, managers and workers all carry the rule that usage is never weighed', seen.lead && seen.manager && seen.worker, JSON.stringify(seen));
+  check('a skill for one subject stays out of a manager whose brief and request do not name it: no game loop for rules, no chart method for styling',
+    /## Skill: Clean code/.test(sysOf(idOf('Plain'))) && !/## Skill: Browser games/.test(sysOf(idOf('Plain'))) && /## Skill: Colou?r/i.test(sysOf(idOf('Look'))) && !/## Skill: [^\n]*(SVG|Charts)/i.test(sysOf(idOf('Look'))),
+    [idOf('Plain'), idOf('Look')].map((id) => (sysOf(id).match(/## Skill: [^\n]+/g) || []).join(' / ')).join(' | '));
   check('no agent is shown tokens, billing or cost: not the model list, the progress note nor the status of an agent',
     /mockA\/good-h \(mockA good-h\): mock/.test(sysOf('lead')) && !/, test\)/.test(sysOf('lead')) && !/tokens so far/.test(toolTexts('lead').join('\n')) && !/"tokens"/.test(toolTexts('lead').join('\n')) && !/cost Zenith reports/.test(sysOf('lead')),
     sysOf('lead').slice(-900));
@@ -338,7 +345,7 @@ app.whenReady().then(async () => {
     const idPart = idOf('Part'), idCoach = idOf('Coach'), idCheck = idOf('Check');
     check('the three start (the checker when the part is done) and finish', !errorOf(evA5) && swarm.list().length === 3 && swarm.list().every((a) => a.status === 'done'), errorOf(evA5) + statuses());
     const coachSaw = toolTexts(idCoach).join('\n');
-    check('the coach sees every other agent with its state, its skills and its task', new RegExp(idPart + ' “Part”, Logic Manager · (working|queued)').test(coachSaw) && /skills: clean-code, web-games, debugging/.test(coachSaw) && new RegExp(idCheck + ' “Check”, Kritik Manager · queued').test(coachSaw) && !new RegExp(idCoach + ' “Coach”').test(coachSaw.split('\n').filter((l) => /^- /.test(l)).join('\n')), coachSaw.slice(0, 700));
+    check('the coach sees every other agent with its state, its skills and its task', new RegExp(idPart + ' “Part”, Logic Manager · (working|queued)').test(coachSaw) && /skills: clean-code, debugging, state-architecture/.test(coachSaw) && new RegExp(idCheck + ' “Check”, Kritik Manager · queued').test(coachSaw) && !new RegExp(idCoach + ' “Coach”').test(coachSaw.split('\n').filter((l) => /^- /.test(l)).join('\n')), coachSaw.slice(0, 700));
     const partMail = mock.log.filter((e) => e.who === idPart).map((e) => JSON.stringify(e.messages)).join('\n');
     check('a running agent gets the skill between two steps, with the reason and the whole skill', /Coach.{0,20} gives you a skill for your task: “Typography” \(typography\): the part is a text-heavy view: set the type first/.test(partMail) && partMail.includes(JSON.stringify(mate.body.slice(0, 40)).slice(1, -1)), partMail.slice(0, 300));
     check('an agent that has not started has the skill in its instructions from its first step, and no mail', new RegExp('## Skill: ' + library.skill('clear-writing').title.replace(/[()]/g, '\\$&') + ' \\(clear-writing\\)').test(sysOf(idCheck)) && !/gives you a skill/.test(JSON.stringify(mock.log.filter((e) => e.who === idCheck).map((e) => e.messages))), sysOf(idCheck).slice(0, 200));
