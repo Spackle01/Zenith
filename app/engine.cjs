@@ -177,6 +177,13 @@ function schemasOf(definitions) {
   if (schemaCache.size >= 48) schemaCache.delete(schemaCache.keys().next().value);
   schemaCache.set(key, out); return out;
 }
+// OpenAI routes a request to a cache machine by the start of its prompt, which every agent of a kind shares (tools,
+// then the system prompt), and sends the overflow past ~15 requests a minute elsewhere; a key per conversation keeps
+// each one's history where its cache is. Only for OpenAI's own API: other providers on this wire may refuse the
+// field, and a refusal turns it off for that address.
+const cacheKeyOff = new Set();
+const cacheKeyFor = (url, o) => (/^https:\/\/api\.openai\.com\//i.test(String(url || '')) && !cacheKeyOff.has(url)
+  ? 'zenith-' + require('node:crypto').createHash('sha256').update(String(o.session || o.caller || 'main')).digest('hex').slice(0, 24) : '');
 async function request(o, make, wire, msgs, hadText, chars) {
   const effKey = o.model.provider + '/' + o.model.id + '/' + (o.effort || ''), effTries = o.effort ? (apiEffort.has(effKey) ? [apiEffort.get(effKey)] : effortLadder(o.effort)) : [null];
   const outKey = o.model.provider + '/' + o.model.id;
@@ -213,6 +220,7 @@ async function request(o, make, wire, msgs, hadText, chars) {
         if (cls.limited && sched) sched.note(providerOf(o), { limited: true, at: slotAt });
         if (!blinded && cls.visionRefusal) { blinded = true; vision.learn(o.model, false); await vision.blind(msgs, { signal: o.signal }); attempt--; continue; }
         if (cls.streamOptionsRefusal && wire.dropUsage && wire.dropUsage(req.body, req.url)) { attempt--; continue; }
+        if (res.status === 400 && req.body.prompt_cache_key && /prompt_cache_key/i.test(failure)) { cacheKeyOff.add(req.url); attempt--; continue; }
         if (cls.effortRefusal && wire.effortOn(req.body) && effIdx < effTries.length - 1) { effIdx++; attempt--; continue; }
         if (res.status === 400 && outIdx < outTries.length - 1 && /max[_ ]?(?:output[_ ]?|completion[_ ]?)?tokens|output.*limit|exceeds.*maximum/i.test(failure)) { outIdx++; attempt--; continue; }
         if (cls.contextLimit) {
@@ -272,7 +280,8 @@ async function runApi(o, exchange) {
     if (chars >= checkpointAt(o) && !summaryFailed) { if (await checkpoint(o, msgs, false)) chars = sizeOf(msgs); else summaryFailed = true; }
     const make = exchange ? null : async (maxOut = MAX_OUT) => {
       const req = await wire.buildAsync({ target, model: o.model.id, system: msgs[0].content, messages: msgs.slice(1), tools: last ? null : tools, maxTokens: maxOut });
-      if (o.model.provider === 'opencode-go') req.headers['x-opencode-session'] = String(o.session || ('zenith-' + (o.caller || 'main'))); return req;
+      if (o.model.provider === 'opencode-go') req.headers['x-opencode-session'] = String(o.session || ('zenith-' + (o.caller || 'main')));
+      const cacheKey = cacheKeyFor(req.url, o); if (cacheKey) req.body.prompt_cache_key = cacheKey; return req;
     };
     const r = exchange ? await exchange(o, { msgs, system: msgs[0].content, tools: last ? null : definitions, chars }) : await request(o, make, wire, msgs, Boolean(out), chars);
     if (r.text) out += (out ? '\n\n' : '') + r.text;

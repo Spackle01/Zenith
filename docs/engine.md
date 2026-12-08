@@ -58,6 +58,11 @@ A provider that sends nothing is estimated from characters as before. A provider
 400 or 422 and naming the option) is asked again without it at once, and not with it again at that address for the rest of the session. The figures are for
 the user's view only (agents are never told what they cost, docs/swarm.md); the CLI models report their own figures too (see "The CLI models" below).
 
+Requests to OpenAI's own API (`https://api.openai.com/`) carry a **`prompt_cache_key`** per conversation (`zenith-` and 24 hex characters of a hash of the
+session, no name in it). OpenAI picks the cache machine by that key and the start of the prompt; without it every agent of a kind, which share the start
+(tools, then the system prompt), went to the same machine, and past about 15 requests a minute the rest went elsewhere without the cache. Other addresses on
+this wire never get the field; an address that refuses it is asked again without it, and not offered it again.
+
 `/stats` shows what the chat has used so far as a table: a row for the lead and one for every agent that made a request, and the total, with requests, tokens
 read, the share of them that the cache served, and tokens written. A row whose figures the provider did not report all carries a `≈`. The share is worked out only
 from the requests the provider counted itself, so an estimate never dilutes it. `swarm.usage()` has the same figures (`exact`, `cached`, `cachedPct` per agent).

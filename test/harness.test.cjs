@@ -2105,6 +2105,49 @@ app.whenReady().then(async () => {
   chat.configure({ root: () => ws });
   harness.setBrain(false);
 
+  /* ---------- R2. OpenAI's own API gets a cache key per conversation ---------- */
+  console.log('\nR2. prompt cache key');
+  {
+    const { net } = require('electron'), realFetch = net.fetch, sent = [], realTarget = providers.chatTarget;
+    net.fetch = (url, init) => {
+      const official = /^https:\/\/api\.openai\.com\//.test(url);
+      if (init && typeof init.body === 'string') sent.push({ official, body: JSON.parse(init.body) });
+      return realFetch(official ? mock.url : url, init);
+    };
+    providers.chatTarget = (prov) => (prov === 'mockA' ? { url: 'https://api.openai.com/v1/chat/completions', key: 'test', api: 'openai' } : realTarget(prov));
+    mock.reset(); mock.brain = () => ({ text: 'ok' });
+    try {
+      await turn([{ role: 'user', content: 'hi' }], 'session-key-1', { work: 'agent' });
+      await turn([{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'again' }], 'session-key-1', { work: 'agent' });
+      await turn([{ role: 'user', content: 'hi' }], 'session-key-2', { work: 'agent' });
+      providers.chatTarget = () => ({ url: mock.url, key: 'test' });
+      mock.reset();
+      await turn([{ role: 'user', content: 'hi' }], 'session-key-3', { work: 'agent' });
+    } finally { net.fetch = realFetch; providers.chatTarget = () => ({ url: mock.url, key: 'test' }); }
+    const keys = sent.filter((x) => x.official).map((x) => x.body.prompt_cache_key), others = sent.filter((x) => !x.official);
+    check('requests to OpenAI\'s own API carry one cache key per conversation, made from no name; other addresses get none',
+      keys.length === 3 && keys.every((k) => /^zenith-[0-9a-f]{24}$/.test(k)) && keys[0] === keys[1] && keys[2] !== keys[0] &&
+      others.length >= 1 && others.every((x) => !('prompt_cache_key' in x.body)),
+      JSON.stringify(keys) + ' | others ' + others.length);
+    // an address that refuses the field: sent again without it at once, and not offered it again
+    sent.length = 0; let refusals = 0;
+    net.fetch = (url, init) => {
+      const official = /^https:\/\/api\.openai\.com\//.test(url);
+      if (init && typeof init.body === 'string') sent.push({ official, body: JSON.parse(init.body) });
+      return realFetch(official ? mock.url : url, init);
+    };
+    providers.chatTarget = (prov) => (prov === 'mockA' ? { url: 'https://api.openai.com/v1/chat/completions', key: 'test', api: 'openai' } : realTarget(prov));
+    mock.reset(); mock.brain = () => (sent.length && 'prompt_cache_key' in sent[sent.length - 1].body ? (refusals++, { status: 400, message: 'Unrecognized request argument supplied: prompt_cache_key' }) : { text: 'fine' });
+    let evRef = [], evRef2 = [];
+    try {
+      evRef = await turn([{ role: 'user', content: 'hi' }], 'session-key-4', { work: 'agent' });
+      evRef2 = await turn([{ role: 'user', content: 'hi' }], 'session-key-5', { work: 'agent' });
+    } finally { net.fetch = realFetch; providers.chatTarget = () => ({ url: mock.url, key: 'test' }); }
+    check('an address that refuses the cache key gets the request again without it, and later requests leave it out',
+      !errorOf(evRef) && !errorOf(evRef2) && refusals === 1 && sent.length === 3 && !('prompt_cache_key' in sent[1].body) && !('prompt_cache_key' in sent[2].body),
+      errorOf(evRef) + ' | refusals ' + refusals + ' | ' + sent.map((x) => 'prompt_cache_key' in x.body).join(','));
+  }
+
   /* ---------- S. a turn that breaks before its first request ends with an error, not with a chat stuck on "thinking" ---------- */
   console.log('\nS. a turn that cannot start');
   const goodRoster = catalog.roster;
