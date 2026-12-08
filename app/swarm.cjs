@@ -266,10 +266,9 @@ async function run(id) {
     const cli = agentCli.get(id) || {};
     agentCli.set(id, cli);
     try {
-      const snap = orc('snapshot', { ctx: ctxBase() }).find((x) => x.id === id) || {};
       if (gone()) return;
       text = await engine.turn({
-        model: inf.model, effort: inf.effort, sys, messages: msgs, caller: id, session: snap.id || id,
+        model: inf.model, effort: inf.effort, sys, messages: msgs, caller: id, session: id,
         cli, resumeInput: fresh.join('\n\n'), replay: true, priority: Number(inf.priority) || 0, tools: toolsOf(id), signal: ab.signal,
         onUsage: (u) => noteUsage(id, u), onText: () => setActivity(id, 'writing'), onThink: () => setActivity(id, 'thinking'),
         inbox: () => { const m = take(id); for (const c of m) msgs.push({ role: 'user', content: c }); return m; },
