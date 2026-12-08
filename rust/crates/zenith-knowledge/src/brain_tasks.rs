@@ -1144,8 +1144,15 @@ pub fn for_worker(
                 }
             }
         }
+        // the spawn's first done-when check goes on its line, so the list says how the piece is checked
+        // without a brain_task add before the spawn
+        let check = w["done"]
+            .as_array()
+            .and_then(|d| d.iter().filter_map(Value::as_str).find(|x| !x.trim().is_empty()))
+            .map(|c| format!(" (check: {})", one_line(c, 100)))
+            .unwrap_or_default();
         let spec = json!({
-            "text": format!("{}: {}", one_line(wname, 40), first_sentence(wtask, 140)),
+            "text": format!("{}: {}{check}", one_line(wname, 40), first_sentence(wtask, 140)),
             "owner": wid,
             "after": after,
         });

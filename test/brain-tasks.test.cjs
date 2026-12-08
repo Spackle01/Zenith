@@ -160,6 +160,10 @@ test('a worker is spawned: its line goes into the manager\'s list, or it takes t
   assert.match(file(ws, 'Facts'), /- \[ \] T4 Beta: Check the sources @m1\.w2 \(after T2\)/);
   assert.match(tasks.brief('m1.w2'), /Your items.*T4 Beta: Check the sources/s);
   assert.match(tasks.brief('m1.w2'), /kept by m1/);
+  // its first done-when check goes on the line: the list says how the piece is checked without an add first
+  const checked = tasks.forWorker('m1', { id: 'm1.w3', name: 'Gamma', task: 'Draw the map. Use the river data.', needs: [], done: ['', 'map.svg opens with all 3 rivers', 'second'] });
+  assert.deepEqual(checked.ids, ['T5']);
+  assert.match(file(ws, 'Facts'), /- \[ \] T5 Gamma: Draw the map \(check: map\.svg opens with all 3 rivers\) @m1\.w3/);
 });
 
 test('Zenith closes what an agent owned when it ends: done with its report, blocked when it did not finish', () => {

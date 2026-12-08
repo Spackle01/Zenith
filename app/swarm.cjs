@@ -409,7 +409,7 @@ async function runSubagentSpawn(sub, caller, args, ctx) {
   if (harness.brainOn()) {
     try {
       if (caller === 'main') listsFor([res.agentSpec]);
-      else { listed = tasks.forWorker(caller, { id: res.agentSpec.id, name: res.agentSpec.name, task: res.agentSpec.task, needs: res.agentSpec.needs }); if (listed) orc('set_task_file', { id: res.id, file: listed.name }); }
+      else { listed = tasks.forWorker(caller, { id: res.agentSpec.id, name: res.agentSpec.name, task: res.agentSpec.task, needs: res.agentSpec.needs, done: res.agentSpec.done }); if (listed) orc('set_task_file', { id: res.id, file: listed.name }); }
     } catch { listed = null; }
   }
   await release(); return orc('describe_after_release', { ids: [res.id], caller, reproach: Boolean(res.reproach), ctx: ctxTodosAndTasks(), started: res, listed });
