@@ -22,6 +22,32 @@ const MAX_LIST: usize = 500;
 const MAX_GLOB: usize = 100;
 const MAX_GREP: usize = 250;
 const MAX_LIMIT: usize = 10_000;
+/// One read's text budget. 2000 long lines can reach megabytes, which no context holds: past this the
+/// read stops at a whole line and says where to go on (a shell result stops at 30k for the same reason).
+const MAX_READ_CHARS: usize = 100_000;
+
+/// Lines `off..=end` (1-based) numbered for a read, and the last line shown: the text budget can stop it
+/// early, never inside a line and never before the first.
+fn numbered_lines(lines: &[String], off: usize, end: usize) -> (Vec<String>, usize) {
+    // numbers padded to the widest one shown, not to six: a 300-line file read is ~20% smaller
+    let width = end.to_string().len();
+    let mut out = Vec::with_capacity(end - off + 2);
+    let mut used = 0usize;
+    for line_no in off..=end {
+        let line = &lines[line_no - 1];
+        let row = if line.chars().count() > MAX_LINE_CHARS {
+            format!("{line_no:>width$}\t{}…", line.chars().take(MAX_LINE_CHARS).collect::<String>())
+        } else {
+            format!("{line_no:>width$}\t{line}")
+        };
+        used += row.len() + 1;
+        if used > MAX_READ_CHARS && line_no > off {
+            return (out, line_no - 1);
+        }
+        out.push(row);
+    }
+    (out, end)
+}
 
 static SKIP_DIRS: LazyLock<BTreeSet<&'static str>> = LazyLock::new(|| {
     [
@@ -394,19 +420,14 @@ impl FsToolEngine {
             ));
         }
         let end = total.min(off + lim - 1);
-        // numbers padded to the widest one shown, not to six: a 300-line file read is ~20% smaller
-        let width = end.to_string().len();
-        let mut out = Vec::with_capacity(end - off + 2);
-        for line_no in off..=end {
-            let line = &lines[line_no - 1];
-            let shown = if line.chars().count() > MAX_LINE_CHARS {
-                format!("{}…", line.chars().take(MAX_LINE_CHARS).collect::<String>())
-            } else {
-                line.clone()
-            };
-            out.push(format!("{line_no:>width$}\t{shown}"));
-        }
-        if end < total {
+        let (mut out, last) = numbered_lines(&lines, off, end);
+        if last < end {
+            out.push(format!(
+                "[lines {off}-{last} of {total}; stopped at {}k characters; read more with offset {}]",
+                MAX_READ_CHARS / 1000,
+                last + 1
+            ));
+        } else if end < total {
             out.push(format!(
                 "[lines {off}-{end} of {total}; read more with offset]"
             ));

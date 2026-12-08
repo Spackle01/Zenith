@@ -270,3 +270,42 @@ fn upgrade_fuzzy_edit_miss_hint_json_check_and_command_risk() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn read_stops_at_its_text_budget_and_says_where_to_go_on() {
+    use zenith_tools::fs_tools::FsToolEngine;
+
+    let tmp = std::env::temp_dir().join(format!("zenith-read-budget-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+    // 2000 lines of 1000 characters: two megabytes, all within the default 2000-line window.
+    let wide = tmp.join("wide.csv");
+    let row = "x".repeat(996);
+    let body = (0..2000).fold(String::new(), |mut b, i| {
+        use std::fmt::Write as _;
+        let _ = writeln!(b, "{i:04}{row}");
+        b
+    });
+    std::fs::write(&wide, &body).expect("write");
+    let mut eng = FsToolEngine::default();
+    let out = eng
+        .read("a", Some(&tmp), &wide, "wide.csv", None, None)
+        .expect("read");
+    assert!(out.len() < 110_000, "one read stays near its budget, got {}", out.len());
+    let tail = out.lines().last().unwrap_or_default();
+    assert!(tail.starts_with("[lines 1-") && tail.contains("of 2000; stopped at 100k characters; read more with offset"), "{tail}");
+    let next: usize = tail.rsplit("offset ").next().unwrap().trim_end_matches(']').parse().expect("offset");
+    let shown = out.lines().filter(|l| !l.starts_with('[')).count();
+    assert_eq!(next, shown + 1, "the offset it names is the first line it left out");
+    let more = eng
+        .read("a", Some(&tmp), &wide, "wide.csv", Some(next), None)
+        .expect("read on");
+    assert!(more.trim_start().starts_with(&format!("{next}\t{:04}", next - 1)), "it goes on where the first stopped");
+
+    // A short file is untouched: no note at all.
+    let small = tmp.join("small.txt");
+    std::fs::write(&small, "a\nb\n").expect("write");
+    let s = eng.read("a", Some(&tmp), &small, "small.txt", None, None).expect("read small");
+    assert_eq!(s, "1\ta\n2\tb");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
