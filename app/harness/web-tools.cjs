@@ -3,9 +3,10 @@ const fs = require('node:fs'), path = require('node:path'), rust = require('../r
 const TIMEOUT = 20000, MAX_TEXT_BYTES = 3 * 1024 * 1024, MAX_FILE_BYTES = 12 * 1024 * 1024, TEXT_DEFAULT = 12000;
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36', APP_UA = 'ZenithDesktop/0.1 (desktop agent app)';
 const defs = rust.callSync('tools.defs.get', { group: 'web' });
-const parseDuck = (html) => rust.callSync('tools.web.parse_duck', { html: String(html || '') });
-const parseBing = (html) => rust.callSync('tools.web.parse_bing', { html: String(html || '') });
-const parseWikimedia = (raw, limit) => rust.callSync('tools.web.parse_wikimedia', { raw: String(raw || ''), limit });
+// pages and result lists are parsed off the main thread: a fetched page is up to megabytes of HTML
+const parseDuck = (html) => rust.call('tools.web.parse_duck', { html: String(html || '') });
+const parseBing = (html) => rust.call('tools.web.parse_bing', { html: String(html || '') });
+const parseWikimedia = (raw, limit) => rust.call('tools.web.parse_wikimedia', { raw: String(raw || ''), limit });
 const rewriteGitHubBlob = (u) => rust.callSync('tools.web.rewrite_github_blob', { url: typeof u === 'string' ? u : (u && u.href) || '' });
 const compactGitHubJson = (u, raw) => rust.callSync('tools.web.compact_github_json', { url: typeof u === 'string' ? u : (u && u.href) || '', raw: String(raw || '') });
 const htmlToText = (html) => rust.callSync('tools.web.html_to_text', { html: String(html || '') });
@@ -36,9 +37,9 @@ function createWebTools(options) {
     const limit = Math.min(15, Math.max(1, Number(a.limit) || 8)); let hits = [];
     for (const [url, fn] of [['https://html.duckduckgo.com/html/?q=' + encodeURIComponent(q), parseDuck], ['https://www.bing.com/search?q=' + encodeURIComponent(q), parseBing]]) {
       const r = await get(url, { signal, maxBytes: MAX_TEXT_BYTES }); if (r.error === 'Stopped.') return r;
-      if (r.buf && r.status === 200) hits = fn(r.buf.toString('utf8')); if (hits.length) break;
+      if (r.buf && r.status === 200) hits = await fn(r.buf.toString('utf8')).catch(() => []); if (hits.length) break;
     }
-    return rust.callSync('tools.web.format_search', { query: q, hits, limit });
+    return rust.call('tools.web.format_search', { query: q, hits, limit });
   }
   async function webFetch(agent, a, signal) {
     const p = publicUrl(a.url); if (p.error) return p;
@@ -60,14 +61,14 @@ function createWebTools(options) {
       fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.writeFileSync(dest, res.buf); require('../workspace-map.cjs').forget();
       return 'Saved ' + saveAs.replace(/\\/g, '/') + ' (' + Math.max(1, Math.round(res.buf.length / 1024)) + ' KB, ' + (res.type.split(';')[0] || 'unknown type') + ').';
     }
-    return rust.callSync('tools.web.format_fetch_page', { reqUrl: p.url.href, finalUrl: res.url, contentType: res.type, raw: res.buf.toString('utf8'), maxChars: Number(a.max_chars) || TEXT_DEFAULT, offset: Math.max(0, Number(a.offset) || 0) });
+    return rust.call('tools.web.format_fetch_page', { reqUrl: p.url.href, finalUrl: res.url, contentType: res.type, raw: res.buf.toString('utf8'), maxChars: Number(a.max_chars) || TEXT_DEFAULT, offset: Math.max(0, Number(a.offset) || 0) });
   }
   async function imageSearch(agent, a, signal) {
     const q = typeof a.query === 'string' ? a.query.trim().slice(0, 200) : '';
     if (!q) return { error: 'query is required.' }; if (!(await allowed(agent, 'image_search ' + q, signal))) return { error: 'The user denied this web search.' };
     const limit = Math.min(12, Math.max(1, Number(a.limit) || 6));
     const res = await get('https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6&gsrlimit=' + (limit * 2) + '&gsrsearch=' + encodeURIComponent(q + ' filetype:bitmap') + '&prop=imageinfo&iiprop=url|size|mime|extmetadata&iiurlwidth=1600', { signal, ua: APP_UA, accept: 'application/json', maxBytes: MAX_TEXT_BYTES });
-    return res.error ? res : rust.callSync('tools.web.format_image', { query: q, items: parseWikimedia(res.buf.toString('utf8'), limit) });
+    return res.error ? res : rust.call('tools.web.format_image', { query: q, items: await parseWikimedia(res.buf.toString('utf8'), limit) });
   }
   return {
     defs, rewriteGitHubBlob, compactGitHubJson,
