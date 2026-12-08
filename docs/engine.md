@@ -109,7 +109,9 @@ empty. It saves the `list` that nearly every agent made as its first call. Test:
 ## Prompt cache of the Anthropic wire
 
 Anthropic (and MiniMax, which speaks the same protocol) caches only what it is told to: the Anthropic wire now marks the end of the system text (the tools come before it, so
-they are covered) and the last block of the conversation, so that each request of a tool loop reads everything before its newest messages from the cache. The other
+they are covered), the last block of the conversation and the last block of the user turn before it, so that each request of a tool loop reads everything before
+its newest messages from the cache. That earlier block is where the previous request put its mark: without it, a round that added more than about 20 blocks (eight
+parallel calls and their results are 16 or more) lay beyond how far the API looks back by itself, and the whole history was read again uncached. The other
 wires need nothing (OpenAI-style providers and Gemini cache a stable beginning by themselves, which is why the history is not rewritten a little at a time). `ZENITH_PROMPT_CACHE=0`
 leaves the marks out. Test: `test/wires.test.cjs`.
 

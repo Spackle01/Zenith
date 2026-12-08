@@ -127,3 +127,39 @@ fn swarm_ownership_blueprint_and_stream_tool_calls() {
     let gresp = google.into_response();
     assert_eq!(gresp["text"], "Gemini reply");
 }
+
+#[test]
+fn anthropic_request_caches_the_previous_round_too() {
+    let call = |id: &str| json!({ "id": id, "type": "function", "function": { "name": "read", "arguments": "{\"path\":\"a.rs\"}" } });
+    let messages = json!([
+        { "role": "user", "content": "Fix the bug" },
+        { "role": "assistant", "content": "", "tool_calls": [call("c1"), call("c2")] },
+        { "role": "tool", "tool_call_id": "c1", "content": "one" },
+        { "role": "tool", "tool_call_id": "c2", "content": "two" },
+        { "role": "assistant", "content": "", "tool_calls": [call("c3")] },
+        { "role": "tool", "tool_call_id": "c3", "content": "three" },
+    ]);
+    let req = wires::build_request(
+        "anthropic",
+        &json!({ "target": { "url": "https://x", "key": "k" }, "model": "m", "system": "sys", "messages": messages }),
+    );
+    let turns = req["body"]["messages"].as_array().expect("turns");
+    assert_eq!(turns.len(), 5);
+    let marked: Vec<usize> = turns
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t["content"].as_array().is_some_and(|b| b.iter().any(|x| x.get("cache_control").is_some())))
+        .map(|(i, _)| i)
+        .collect();
+    // the last turn, and the previous round's last turn: the tool results of c1 and c2 (only their last block)
+    assert_eq!(marked, vec![2, 4]);
+    assert!(turns[2]["content"][0].get("cache_control").is_none());
+    assert_eq!(turns[2]["content"][1]["cache_control"]["type"], "ephemeral");
+    assert_eq!(req["body"]["system"][0]["cache_control"]["type"], "ephemeral");
+
+    let off = wires::build_request(
+        "anthropic",
+        &json!({ "target": { "url": "https://x", "key": "k" }, "model": "m", "messages": messages, "promptCache": false }),
+    );
+    assert!(!off.to_string().contains("cache_control"));
+}

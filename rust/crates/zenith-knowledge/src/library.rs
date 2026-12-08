@@ -288,7 +288,7 @@ pub struct PresetDoc {
     #[serde(default)]
     pub worker_skills: Vec<String>,
     /// Skills inlined only when the manager's brief asks for an investigation (compare, derive, verify,
-    /// find out ...); otherwise the manager loads them with get_skill if it turns out to need them.
+    /// find out ...); otherwise the manager loads them with `get_skill` if it turns out to need them.
     #[serde(default)]
     pub deep_skills: Vec<String>,
     #[serde(default)]

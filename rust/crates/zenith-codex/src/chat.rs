@@ -181,7 +181,7 @@ struct Scope {
     web: bool,
     fonts: bool,
     video: bool,
-    /// Design Studio specialists: export_artifact, decompose_to_ui_kit, design_save.
+    /// Design Studio specialists: `export_artifact`, `decompose_to_ui_kit`, `design_save`.
     export: bool,
     kit: bool,
     save_design: bool,

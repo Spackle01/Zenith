@@ -352,15 +352,21 @@ pub fn gemini_contents(messages: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-fn mark_last_block(messages: &mut [Value]) {
-    let Some(last) = messages.last_mut().and_then(Value::as_object_mut) else {
-        return;
-    };
-    let Some(Value::Array(arr)) = last.get_mut("content") else {
-        return;
-    };
-    if let Some(last_block) = arr.last_mut().and_then(Value::as_object_mut) {
-        last_block.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+/// Cache breakpoints for an Anthropic request: the last block of the last turn and of the user turn before it.
+/// That earlier block is where the previous round's request put its breakpoint, so this round reads its prefix
+/// from the cache however many blocks the round added (the API looks back only about 20 blocks on its own, and a
+/// round of eight parallel calls adds seventeen).
+fn mark_cache_points(turns: &mut [Value]) {
+    let last = turns.len().saturating_sub(1);
+    let earlier = turns[..last]
+        .iter()
+        .rposition(|t| t.get("role").and_then(Value::as_str) == Some("user"));
+    for at in std::iter::once(last).chain(earlier) {
+        if let Some(Value::Array(blocks)) = turns.get_mut(at).and_then(|t| t.get_mut("content"))
+            && let Some(block) = blocks.last_mut().and_then(Value::as_object_mut)
+        {
+            block.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
+        }
     }
 }
 
@@ -422,7 +428,7 @@ pub fn build_request(wire_id: &str, params: &Value) -> Value {
         "anthropic" => {
             let mut turns = anthropic_turns(&messages);
             if prompt_cache {
-                mark_last_block(&mut turns);
+                mark_cache_points(&mut turns);
             }
             let mut body = Map::new();
             body.insert("model".to_string(), json!(model));
