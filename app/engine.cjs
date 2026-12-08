@@ -86,7 +86,15 @@ async function checkpoint(o, msgs, hard) {
       priority: o.priority, onUsage: o.onUsage, replay: true,
     }) || '').trim();
   } catch (e) { if (o.signal.aborted || (e && e.aborted)) throw new Aborted(); return false; }
-  if (summary.length < 80) return false; msgs.splice(prep.from, prep.cut - prep.from, { role: 'user', content: P.CHECKPOINT_PREFIX + '\n\n<checkpoint>\n' + summary + '\n</checkpoint>' }); return true;
+  if (summary.length < 80) return false; msgs.splice(prep.from, prep.cut - prep.from, { role: 'user', content: P.CHECKPOINT_PREFIX + '\n\n<checkpoint>\n' + summary + '\n</checkpoint>' + todoNote(o) }); return true;
+}
+// The agent's todo list as the harness holds it: the summary may blur or drop an item, this cannot.
+function todoNote(o) {
+  let list = [];
+  try { list = typeof o.todos === 'function' ? o.todos() : []; } catch (e) { list = []; }
+  if (!Array.isArray(list) || !list.length) return '';
+  const mark = { completed: 'x', in_progress: '~' };
+  return '\n\nYour todo list as it stands now ([x] done, [~] in progress):\n' + list.map((t) => '- [' + (mark[t && t.status] || ' ') + '] ' + String((t && t.content) || '')).join('\n');
 }
 let work = null, fileSeq = 0, sched = null, bridge = null, toolList = () => [], toolCall = async () => ({ error: 'No tools.' });
 const sessionCallers = new Map();

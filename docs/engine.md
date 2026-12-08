@@ -32,7 +32,8 @@ alone while it fits. Two steps, the second only when the first is not enough:
      provider's cache of everything up to it), and the newest messages that make up about 128,000 characters (`ZENITH_CHECKPOINT_TAIL`; a third
      of that when the provider refused the size). The cut never separates a tool result from the message that asked for it.
    - The checkpoint comes right after the task, wrapped in `<checkpoint>` with a line that says to go on from it without acknowledging it. A
-     later checkpoint merges the earlier one.
+     later checkpoint merges the earlier one. The agent's todo list (`todo_write`, or its brain to-dos) follows it word for word, marked done,
+     in progress or open: the summary may blur an item, the harness holds the list exactly.
    - It is a model call like any other (the same model, the same admission control, the tokens counted). If it fails the turn goes on with the
      history as it was and does not try again in that turn; Stop during it ends the turn as stopped. The window shows "Summing up the earlier
      work", the agent tree "summing up".

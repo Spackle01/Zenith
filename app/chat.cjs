@@ -314,7 +314,7 @@ function send(contents, req) {
     const turnConfig = {
       model, effort, sys, caller: callerId, session, signal: job.abort.signal, tools: defs, priority: 1000, cli: mem.cli,
       onThink: () => job.emit('think'), onRetry: (n) => job.emit('step', 'Retrying (' + n + ')'), onSumUp: sumUp,
-      onUsage: (u) => swarm.noteUsage('main', u),
+      onUsage: (u) => swarm.noteUsage('main', u), todos: () => (usesSwarm ? harness.todosOf('main') : hctx.todosOf('main')),
       callTool: usesSwarm
         ? (name, args, signal, ctx) => swarm.call('main', name, args, signal, ctx)
         : callStudioTool,

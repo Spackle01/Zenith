@@ -259,7 +259,7 @@ async function run(id) {
         cli, resumeInput: fresh.join('\n\n'), replay: true, priority: Number(inf.priority) || 0, tools: toolsOf(id), signal: ab.signal,
         onUsage: (u) => noteUsage(id, u), onText: () => setActivity(id, 'writing'), onThink: () => setActivity(id, 'thinking'),
         inbox: () => { const m = take(id); for (const c of m) msgs.push({ role: 'user', content: c }); return m; },
-        callTool: (name, args, signal, ctx) => call(id, name, args, signal, ctx), parallel: looksOnly,
+        callTool: (name, args, signal, ctx) => call(id, name, args, signal, ctx), parallel: looksOnly, todos: () => harness.todosOf(id),
         onRetry: () => setActivity(id, 'retrying'), onSumUp: () => setActivity(id, 'summing up'), onHistory: (h) => { history = h; },
       });
     } catch (e) {

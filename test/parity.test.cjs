@@ -135,6 +135,14 @@ app.whenReady().then(async () => {
   check('a tool result still comes right after the assistant message that asked for it', mainReq && pairsIntact(mainReq.messages) && /TAIL-RESULT/.test(JSON.stringify(mainReq.messages)), mainReq && JSON.stringify(mainReq.messages.map((m) => m.role)));
   check('the history the caller keeps is the short one', history && history.length === mainReq.messages.length + 1 && history[1].content.startsWith('Continue from this automatically generated'), history && history.length);
 
+  // the agent's own todo list follows the checkpoint word for word: a summary may blur it, the harness holds it
+  mock.reset();
+  mock.brain = (r) => (isSummary(r) ? { text: SUMMARY } : { text: 'carrying on' });
+  await run({ messages: longHistory(), todos: () => [{ content: 'Wire the chart', status: 'completed' }, { content: 'Fix the legend', status: 'in_progress' }, { content: 'Ship it', status: 'pending' }] });
+  const ck = mains()[0] && String(mains()[0].messages[1].content);
+  check('the todo list follows the checkpoint as the harness holds it', /<\/checkpoint>\n\nYour todo list as it stands now \(\[x\] done, \[~\] in progress\):\n- \[x\] Wire the chart\n- \[~\] Fix the legend\n- \[ \] Ship it$/.test(ck || ''), ck && ck.slice(-220));
+  check('without a list the checkpoint ends with the summary', /<\/checkpoint>$/.test(String(mainReq.messages[1].content)));
+
   // a second round of the same turn does not summarise again: the history is small now
   mock.reset();
   mock.brain = (r) => (isSummary(r) ? { text: SUMMARY } : r.step === 0 ? { calls: [c('read', { n: 1 })] } : { text: 'two rounds' });
