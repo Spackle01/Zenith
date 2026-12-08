@@ -5,7 +5,7 @@ const { binPath, syncPort } = workerData || {};
 // Requests arrive as finished NDJSON lines (rust-bridge.cjs encodes them, with the caller's id) and replies
 // go back as the backend's raw lines: this thread only reads the id at the front of a reply, so neither side
 // clones an object graph across threads, only a string.
-let child = null, pending = [];
+let child = null, pending = [], errTail = '';
 const inflight = new Map();
 const LEAD_ID = /^\{"id":(\d+)[,}]/;
 const failLine = (error) => JSON.stringify({ ok: false, error });
@@ -20,6 +20,9 @@ function failAll(msg) { const line = failLine(msg); for (const [, e] of inflight
 function ensureChild() {
   if (child && !child.killed && child.exitCode === null) return child; pending = []; child = spawn(binPath, ['serve'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   try { parentPort.postMessage({ type: 'pid', pid: child.pid }); } catch {}
+  // the backend writes to standard error only when something panics: kept short for the exit message, and read so
+  // a full pipe can never stall it
+  errTail = ''; child.stderr.setEncoding('utf8'); child.stderr.on('data', (d) => { errTail = (errTail + d).slice(-1500); });
   child.stdout.setEncoding('utf8');
   // a large reply comes in many chunks: they are kept apart until its newline arrives, not rescanned each time
   child.stdout.on('data', (chunk) => {
@@ -36,7 +39,7 @@ function ensureChild() {
     if (from < chunk.length) pending.push(chunk.slice(from));
   });
   child.on('error', (err) => { failAll(`Rust backend spawn error: ${err.message}`); child = null; });
-  child.on('exit', (code, signal) => { failAll(`Rust backend exited unexpectedly (code=${code}, signal=${signal})`); child = null; });
+  child.on('exit', (code, signal) => { const why = errTail.trim().split('\n').filter((l) => /panicked|error/i.test(l)).slice(-2).join(' | '); failAll(`Rust backend exited unexpectedly (code=${code}, signal=${signal})${why ? ': ' + why.slice(0, 600) : ''}`); child = null; });
   child.stdin.on('error', () => {}); return child;
 }
 parentPort.on('message', (msg) => {

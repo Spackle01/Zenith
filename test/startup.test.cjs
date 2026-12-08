@@ -283,3 +283,23 @@ test('window finishes loading quickly even when two enabled MCP servers never re
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
   }
 });
+
+test('the backend worker reads standard error, so a backend that writes a lot there never stalls, and a panic names itself', { skip: process.platform === 'win32' }, async () => {
+  const { Worker } = require('node:worker_threads');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zenith-stderr-'));
+  const bin = path.join(dir, 'backend.sh');
+  // more than a pipe holds on standard error before the first reply, then a panic and an exit
+  fs.writeFileSync(bin, '#!/bin/sh\nhead -c 300000 /dev/zero | tr "\\000" x >&2\necho >&2\nread line\n'
+    + 'echo "thread \'tokio-runtime-worker\' panicked at src/x.rs:1:1: boom" >&2\nexit 101\n', { mode: 0o755 });
+  const w = new Worker(path.join(APP, 'rust-worker.cjs'), { workerData: { binPath: bin } });
+  try {
+    const line = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('the worker got no answer: the backend stalled on a full pipe')), 8000);
+      w.on('message', (m) => { if (m && m.type === 'reply') { clearTimeout(timer); resolve(m.line); } });
+      w.postMessage({ type: 'rpc', clientId: 1, line: JSON.stringify({ id: 1, op: 'system.ping' }) + '\n' });
+    });
+    const reply = JSON.parse(line);
+    assert.equal(reply.ok, false);
+    assert.match(reply.error, /exited unexpectedly \(code=101.*panicked at src\/x\.rs:1:1: boom/);
+  } finally { await w.terminate(); }
+});
