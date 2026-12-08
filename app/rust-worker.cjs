@@ -53,6 +53,7 @@ parentPort.on('message', (msg) => {
     try { proc.stdin.end(); } catch { finish(); }
     return;
   }
+  if (msg.type === 'warm') { try { ensureChild(); } catch {} return; }
   if (msg.type === 'rpc') {
     const entry = { sync: !!msg.sab, sab: msg.sab, clientId: msg.clientId };
     let proc; try { proc = ensureChild(); } catch (err) { return deliver(entry, failLine(err.message)); }

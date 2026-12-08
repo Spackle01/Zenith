@@ -734,6 +734,8 @@ app.on('before-quit', (event) => {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  // the backend's worker thread and process start now, while Electron gets ready (~40 ms the first call would block on)
+  rust.prewarm();
   app.on('second-instance', () => openWindow());
   app.whenReady().then(() => {
     const cacheCleared = session.defaultSession.clearCache().catch(() => {});

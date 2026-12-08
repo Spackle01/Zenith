@@ -72,6 +72,8 @@ function call(op, params = {}) {
   try { w.ref(); } catch {}
   return new Promise((resolve, reject) => { pendingAsync.set(clientId, { resolve, reject }); w.postMessage({ type: 'rpc', line, clientId }); });
 }
+// Starts the worker and its backend process without waiting for them, so the first call does not pay for both.
+function prewarm() { try { const w = ensureWorker(); if (w) w.postMessage({ type: 'warm' }); } catch {} }
 function shutdown() {
   if (!worker) return;
   try {
@@ -81,4 +83,4 @@ function shutdown() {
   try { worker.terminate(); } catch {}
   worker = null; syncLocalPort = null;
 }
-module.exports = { findBinary, asarUnpacked, isAvailable: () => !!findBinary(), callSync, call, shutdown };
+module.exports = { findBinary, asarUnpacked, isAvailable: () => !!findBinary(), callSync, call, prewarm, shutdown };
