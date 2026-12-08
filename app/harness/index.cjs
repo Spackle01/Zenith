@@ -16,7 +16,9 @@ const state = { root: null, scratch: false, access: 'turbo', approver: null, que
 const skillTurn = { active: new Map(), misses: new Set(), tools: new Set(), mutated: false };
 const MUTATING_FS = new Set(['write', 'edit', 'apply_patch', 'delete', 'move']);
 // Tools offered only once the work needs them (assembleDefs): the conversation turns them on up front (chat.rs
-// Scope); a skill that names one, or a page or stylesheet an agent writes, turns it on for the rest of the turn.
+// Scope); a skill that names one, or a page or stylesheet an agent writes, turns it on for the rest of the
+// conversation (chat.cjs hands the names to the next turn): a tool list that shrank again between turns would
+// change the start of every request and cost the whole history its prompt cache.
 const GATED = ['page_check', 'page_audit', 'skill_save', 'design_save'];
 // job_output/job_input/job_kill only matter once a command became a background job: a shell result that names
 // one turns them on, and so does a job still running from an earlier turn (jobsRunning).
@@ -238,7 +240,7 @@ function createSessionContext(opts = {}) {
     scratch: Boolean(opts.root && opts.scratch),
     brain: opts.brain === true,
     work: 0,
-    unlocked: new Set(),
+    unlocked: new Set(Array.isArray(opts.unlocked) ? opts.unlocked.filter((n) => typeof n === 'string') : []),
     brainBase: brain.writeCount(),
     sink: typeof opts.sink === 'function' ? opts.sink : () => {},
     approver: typeof opts.approver === 'function' ? opts.approver : null,
@@ -424,6 +426,7 @@ function createSessionContext(opts = {}) {
     skillTracking: () => ({ active: [...sSkillTurn.active.values()], misses: [...sSkillTurn.misses], tools: [...sSkillTurn.tools], mutated: sSkillTurn.mutated }),
     todosOf: (agent) => sTodos.get(agent) || [],
     killJobs: () => sShell.killAll(),
+    unlockedNames: () => [...s.unlocked],
   };
 }
 // Notes that go with a tool result, in the swarm's shape (orchestrator host.rs wrap_call_result).
@@ -441,11 +444,17 @@ module.exports = {
   isScratch: () => state.scratch,
   toolsRevision: () => state.toolsRev,
   setBrain: (on) => { state.brain = on === true; state.work = 0; state.brainBase = brain.writeCount(); },
-  // once per team turn (chat.cjs): also forget the tools the last turn turned on
-  resetSkillTracking: () => { skillTurn.active.clear(); skillTurn.misses.clear(); skillTurn.tools.clear(); skillTurn.mutated = false; if (state.unlocked.size) { state.unlocked.clear(); state.toolsRev++; } },
+  // once per team turn (chat.cjs): the tools turned on are the ones the conversation turned on so far (keep), none
+  // for a new one
+  resetSkillTracking: (keep) => {
+    skillTurn.active.clear(); skillTurn.misses.clear(); skillTurn.tools.clear(); skillTurn.mutated = false;
+    const next = Array.isArray(keep) ? keep.filter((n) => typeof n === 'string') : [];
+    if (state.unlocked.size || next.length) { state.unlocked.clear(); next.forEach((n) => state.unlocked.add(n)); state.toolsRev++; }
+  },
   skillTracking: () => ({ active: [...skillTurn.active.values()], misses: [...skillTurn.misses], tools: [...skillTurn.tools], mutated: skillTurn.mutated }),
   brainStats: () => ({ work: state.work, wrote: brain.writeCount() - state.brainBase }),
   brainOn: () => state.brain,
+  unlockedNames: () => [...state.unlocked],
   talkOn: () => state.brain && Boolean(brain.root()),
   brainPrompt: (opts) => (state.brain ? brainPrompt.text(opts) : ''),
   brainLive: (opts) => (state.brain ? brainPrompt.live(opts) : ''),

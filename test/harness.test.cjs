@@ -1642,6 +1642,26 @@ app.whenReady().then(async () => {
   const afterLook = namesOf('main', { scoped: true });
   harness.resetSkillTracking();
   check('seeing a page in the project (a list, glob, grep or read that shows one) turns the page checks on too', afterLook.includes('page_check'), afterLook.join(','));
+  harness.resetSkillTracking(['page_check', 'page_audit']);
+  const keptTurn = namesOf('main', { scoped: true });
+  const keptSession = harness.createSessionContext({ studio: 'base', root: ws, unlocked: ['page_check', 'page_audit'] }).defsFor('main', { solo: true, scoped: true }).map((d) => d.name);
+  harness.resetSkillTracking();
+  check('a turn can start with the tools its conversation turned on before (team and one-agent harness)',
+    keptTurn.includes('page_check') && keptTurn.includes('page_audit') && keptSession.includes('page_check') && !namesOf('main', { scoped: true }).includes('page_check'),
+    JSON.stringify({ keptTurn, keptSession }));
+  // Through the chat: a page written in one turn keeps the page checks in the next turn of the same conversation, so
+  // the tool list, which comes first in every request, does not shrink back and drop the history's prompt cache.
+  mock.brain = (r) => (r.who !== 'lead' ? { text: 'unexpected helper' } : r.step === 0 && /write the gate/.test(r.last) ? { calls: [c('write', { path: 'gate/index.html', content: '<!doctype html><title>gate</title>' })] } : { text: 'Done.' });
+  const evU1 = await turn([{ role: 'user', content: 'write the gate' }], 'session-unlock', { work: 'agent' });
+  const u1 = mock.log.filter((e) => e.who === 'lead');
+  const evU2 = await turn([{ role: 'user', content: 'write the gate' }, { role: 'assistant', content: 'Done.' }, { role: 'user', content: 'thanks, now say hi' }], 'session-unlock', { work: 'agent' });
+  const u2 = mock.log.filter((e) => e.who === 'lead').pop();
+  const evU3 = await turn([{ role: 'user', content: 'say hi' }], 'session-unlock-new', { work: 'agent' });
+  const u3 = mock.log.filter((e) => e.who === 'lead').pop();
+  check('tools a conversation turned on stay on in its next turn, and a new conversation starts without them',
+    !errorOf(evU1) && !errorOf(evU2) && !errorOf(evU3) && u1.length >= 2 && !u1[u1.length - 2].tools.includes('page_check') && u1[u1.length - 1].tools.includes('page_check') &&
+    u2.tools.includes('page_check') && u2.tools.join() === u1[u1.length - 1].tools.join() && !u3.tools.includes('page_check'),
+    [errorOf(evU1), errorOf(evU2), errorOf(evU3)].join(' ') + ' | ' + JSON.stringify(u1.slice(-2).map((e) => e.tools.filter((n) => /^page_/.test(n)))) + ' | u2 ' + (u2 && u2.tools.filter((n) => /^page_/.test(n))) + ' | u3 ' + (u3 && u3.tools.filter((n) => /^page_/.test(n))));
   fs.rmSync(path.join(ws, 'gate'), { recursive: true, force: true });
   const dctx = harness.createSessionContext({ studio: 'design', root: ws });
   const RARE_D = /^(?:export_artifact|decompose_to_ui_kit|design_save|present|goal_set)$/;

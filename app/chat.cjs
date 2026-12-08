@@ -192,12 +192,15 @@ function send(contents, req) {
     }
     if (req.access === 'ask' || req.access === 'turbo') setAccess(req.access);
     if (req.retries !== undefined) engine.setRetry(req.retries, req.retryWait); job.session = session;
+    const { mem, continued } = recall(session, model, prep.continuationAnchor);
+    // the tools the conversation turned on so far (harness unlocks) stay on, so the tool list does not shrink back
+    const unlocked = continued && Array.isArray(mem.unlocked) ? mem.unlocked : null;
     let hctx = null;
     if (usesSwarm) {
       harness.setStudio(studioMod.id);
       harness.setRoot(workRoot, { scratch: !root });
       harness.setBrain(brainOn);
-      harness.resetSkillTracking();
+      harness.resetSkillTracking(unlocked);
       job.saver = setInterval(() => rememberTeam(session), 5000); job.saver.unref();
     } else {
       const meta = { contents, jobId: id, studio: studioMod.id };
@@ -209,6 +212,7 @@ function send(contents, req) {
         sink: (ev) => routeHarnessEvent(job, ev),
         approver: (info) => runApprover(info, meta),
         questioner: req && req.automation ? null : (payload, signal) => askUserQuestion(payload, signal, meta),
+        unlocked,
       });
       job.hctx = hctx;
     }
@@ -232,7 +236,6 @@ function send(contents, req) {
       const gate = await hooks.prompt(messages[messages.length - 1].content, hookEnv);
       if (job.cancelled) return job.end(); if (gate.block) return job.fail('A plugin hook refused this message: ' + gate.block); hookContext = gate.context;
     }
-    const { mem, continued } = recall(session, model, prep.continuationAnchor);
     const remembered = Boolean(mem.history) || Boolean(mem.cli && mem.cli.ref && mem.cli.model === model.id);
     const interrupted = continued ? mem.broken : '', gap = continued && (Boolean(interrupted) || !remembered);
     mem.broken = '';
@@ -412,6 +415,7 @@ function send(contents, req) {
     }
     if (job.cancelled) { mem.history = null; mem.broken = 'the user stopped it'; }
     else if (mem.history) remember(mem, forgetPictures(mem.history));
+    mem.unlocked = (hctx || harness).unlockedNames();
     if (!out && !job.cancelled) { mem.broken = 'no answer came back'; return job.fail('No answer came back.'); }
     if (job.changes && !job.cancelled) { const r = await job.changes.finish().catch(() => null); if (r && r.files.length) job.emit('changes', null, r); }
     if (!job.cancelled && !planning && typeof onTurnComplete === 'function') await Promise.resolve(onTurnComplete({ studio: studioMod.id, root: rootOf() || root, latest })).catch(() => {}); job.end();
