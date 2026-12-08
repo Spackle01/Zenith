@@ -4,7 +4,7 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use zenith_studios::{
-    brand_engine, bridge, components, design_docs, designs, preview, prompt, registry, remotion,
+    brand_engine, bridge, components, design_docs, designs, preview, registry, remotion,
     scaffolds, validate,
 };
 
@@ -107,7 +107,6 @@ fn design_docs_parsing_scaffolds_and_validation() {
 fn registry_prompts_preview_and_components_storage() {
     assert_ne!(registry::list().len(), 0);
     assert_eq!(registry::get("design").id, "design");
-    assert!(prompt::format_directive("slides").is_some());
 
     let td = TempDir::new("studio-comp");
     let lib_dir = td.path().join("lib");

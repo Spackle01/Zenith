@@ -47,8 +47,6 @@ fn prompts_bundle_and_helpers_non_empty() {
 fn tool_defs_and_describe_and_is_looking() {
     let shared = defs::shared_core_defs();
     assert!(shared.is_object());
-    let ds = defs::design_studio_defs();
-    assert_ne!(ds.len(), 0);
 
     let main_tools = defs::declared_for_role(&defs::DeclaredRoleInput {
         role: "main".to_string(),
