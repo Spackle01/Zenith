@@ -26,6 +26,11 @@ later request. A result that compaction has shortened is no longer the same and 
 `web_fetch` keeps the pages it fetched (16 MB in all, shared by every agent): a long page read in parts (`offset`) is fetched once, not
 once per part. A later part may come from a copy up to 10 minutes old, the start of a page only from one under 90 seconds old, so a
 check after a deploy sees the new page (`app/harness/web-tools.cjs`).
+A `web_search` or `web_fetch` the model has finished writing starts while the rest of its answer still streams: the stream
+says a call is complete when the next one begins (`WireStream` `Call` events, every wire), and the engine starts it if the
+agent would run it in parallel anyway (`startEarly`). The round uses that result when its call has the same name and the
+same arguments, character for character; otherwise it is dropped (both tools have no side effects). Three fetches in one
+answer no longer wait for the model to finish writing the last one.
 `web_search` answers the same query (any agent, any case) from memory for 10 minutes, and asks Bing first for 10 minutes
 after DuckDuckGo, which turns automated queries away in bursts, found nothing that Bing then found: a search no longer
 costs a refused round trip first.

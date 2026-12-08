@@ -291,7 +291,7 @@ async function runApi(o, exchange) {
   // message more. Nothing of it is shown, and a call in the answer is not run.
   const sumUpHere = exchange ? null : async (ask) => {
     const here = [...msgs, { role: 'user', content: ask }];
-    const r = await request({ ...o, onText: () => {}, onThink: () => {}, onRetry: null, replay: true, summingUp: true }, makeOf(here), wire, here, false);
+    const r = await request({ ...o, onText: () => {}, onThink: () => {}, onCall: null, onRetry: null, replay: true, summingUp: true }, makeOf(here), wire, here, false);
     return r.text;
   };
   for (let round = 0; round < rounds; round++) {
@@ -304,15 +304,16 @@ async function runApi(o, exchange) {
     let chars = sizeOf(msgs);
     if (await compactAsync(msgs, false, chars, compactAt(o))) chars = sizeOf(msgs);
     if (chars >= checkpointAt(o) && !summaryFailed) { if (await checkpoint(o, msgs, false, sumUpHere)) chars = sizeOf(msgs); else summaryFailed = true; }
-    const make = exchange ? null : makeOf(msgs);
-    const r = exchange ? await exchange(o, { msgs, system: msgs[0].content, tools: last ? null : definitions, chars }) : await request(o, make, wire, msgs, Boolean(out), chars);
+    const make = exchange ? null : makeOf(msgs), early = new Map();
+    const r = exchange ? await exchange(o, { msgs, system: msgs[0].content, tools: last ? null : definitions, chars })
+      : await request(last ? o : { ...o, onCall: (c) => startEarly(o, c, early, () => msgs) }, make, wire, msgs, Boolean(out), chars);
     if (r.usage && Number(r.usage.cached) > 0) cachingModels.add(capKey(o));
     if (r.text) out += (out ? '\n\n' : '') + r.text;
     if (!r.calls.length || last) { if (o.onHistory) o.onHistory([...msgs.slice(1), { role: 'assistant', content: r.text || out || '(no report)' }]); return out; }
     const prepared = rust.callSync('codex.engine.prepare_tool_round', { response: r, round });
     const { assistant } = prepared;
     msgs.push(assistant);
-    const results = await runCalls(o, prepared, () => msgs);
+    const results = await runCalls(o, prepared, () => msgs, early);
     const texts = results.map((x) => (typeof x === 'string' ? x : JSON.stringify(x)));
     sameAsBefore(msgs, assistant.tool_calls, texts);
     assistant.tool_calls.forEach((c, n) => msgs.push({ role: 'tool', tool_call_id: c.id, content: texts[n] }));
@@ -339,8 +340,26 @@ function sameAsBefore(msgs, calls, texts) {
     if (name === 'read' || seen.get(t) === 'read') texts[n] = texts[n].replace('nothing changed since', 'the file has not changed since');
   });
 }
-async function runCalls(o, { assistant, inputs, invalid }, history) {
-  const calls = assistant.tool_calls, results = new Array(calls.length), one = (n) => inputs[n] ? o.callTool(calls[n].function.name, inputs[n], o.signal, { history }) : invalid;
+// A web call the model finished writing while the rest of its answer still streams starts at once (the stream says a
+// call is complete when the next one begins): fetching three pages overlaps with writing the calls that follow, instead
+// of waiting for the end of the answer. Only side-effect-free calls the agent runs in parallel anyway; the result is
+// used when the answer's call has the same name and the same arguments, character for character, and dropped if not.
+const EARLY = new Set(['web_search', 'web_fetch']);
+function startEarly(o, c, early, history) {
+  if (!c || !EARLY.has(c.name) || typeof o.parallel !== 'function' || typeof o.callTool !== 'function') return;
+  const raw = String(c.args || '').trim(); let input = null;
+  try { input = JSON.parse(raw); } catch { return; }
+  if (!input || typeof input !== 'object' || Array.isArray(input) || o.parallel(c.name, input) !== true) return;
+  const p = Promise.resolve().then(() => o.callTool(c.name, input, o.signal, { history })); p.catch(() => {});
+  const key = c.name + '\0' + raw; if (!early.has(key)) early.set(key, []); early.get(key).push(p);
+}
+async function runCalls(o, { assistant, inputs, invalid }, history, early) {
+  const calls = assistant.tool_calls, results = new Array(calls.length);
+  const one = (n) => {
+    if (!inputs[n]) return invalid;
+    const f = calls[n].function, started = early && early.get(f.name + '\0' + String(f.arguments || '').trim());
+    return started && started.length ? started.shift() : o.callTool(f.name, inputs[n], o.signal, { history });
+  };
   const together = (n) => typeof o.parallel === 'function' && inputs[n] && o.parallel(calls[n].function.name, inputs[n]) === true;
   const writePathOf = (n) => {
     const nm = calls[n].function.name, inp = inputs[n];

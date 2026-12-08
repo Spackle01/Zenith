@@ -17,6 +17,9 @@ struct ToolCall {
 enum OutputEvent {
     Text(String),
     Think,
+    /// A tool call whose arguments are complete because the next call has begun (calls stream one after another
+    /// on every wire), so a caller may start a side-effect-free one before the answer ends.
+    Call { name: String, args: String },
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -39,6 +42,7 @@ pub struct WireStream {
     calls: BTreeMap<usize, ToolCall>,
     blocks: BTreeMap<u64, usize>,
     next_call: usize,
+    announced: usize,
 }
 
 fn str_field<'a>(value: &'a Value, field: &str) -> &'a str {
@@ -76,6 +80,7 @@ impl WireStream {
             }
             if let Ok(event) = serde_json::from_str::<Value>(data) {
                 self.apply(&sse_step(&self.wire, &event), &mut out);
+                self.announce_complete(&mut out);
                 if out.stop || out.error.is_some() {
                     break;
                 }
@@ -156,6 +161,19 @@ impl WireStream {
                 update,
                 str_field(update, "args"),
             );
+        }
+    }
+
+    fn announce_complete(&mut self, out: &mut OutputChunk) {
+        let complete = self.next_call.saturating_sub(1);
+        while self.announced < complete {
+            if let Some(call) = self.calls.get(&self.announced).filter(|c| !c.name.is_empty()) {
+                out.events.push(OutputEvent::Call {
+                    name: call.name.clone(),
+                    args: call.args.clone(),
+                });
+            }
+            self.announced += 1;
         }
     }
 

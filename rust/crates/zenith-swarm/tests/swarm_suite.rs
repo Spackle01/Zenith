@@ -213,3 +213,30 @@ fn openrouter_claude_request_marks_cache_points() {
     );
     assert!(!off.to_string().contains("cache_control"));
 }
+
+#[test]
+fn a_tool_call_is_announced_once_the_next_one_begins() {
+    let calls_in = |v: &serde_json::Value| -> Vec<(String, String)> {
+        v["events"].as_array().into_iter().flatten().filter(|e| e["type"] == "call").map(|e| (e["text"]["name"].as_str().unwrap_or("").to_string(), e["text"]["args"].as_str().unwrap_or("").to_string())).collect()
+    };
+    // OpenAI: call 0 streams in pieces; it is complete when index 1 appears, and the last one only at the end
+    let mut s = wires::WireStream::new("openai".to_string());
+    let a = serde_json::to_value(s.push_chunk("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c0\",\"function\":{\"name\":\"web_fetch\",\"arguments\":\"{\\\"url\\\":\"}}]}}]}\n\n")).expect("a");
+    assert!(calls_in(&a).is_empty());
+    let b = serde_json::to_value(s.push_chunk("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"https://a.example\\\"}\"}}]}}]}\n\ndata: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"c1\",\"function\":{\"name\":\"web_fetch\",\"arguments\":\"{\\\"url\\\":\\\"https://b.example\\\"}\"}}]}}]}\n\n")).expect("b");
+    assert_eq!(calls_in(&b), vec![("web_fetch".to_string(), "{\"url\":\"https://a.example\"}".to_string())]);
+    let c = serde_json::to_value(s.push_chunk("data: [DONE]\n\n")).expect("c");
+    assert!(calls_in(&c).is_empty());
+    assert_eq!(s.into_response()["calls"].as_array().map(Vec::len), Some(2));
+
+    // Anthropic: a tool_use block's input is complete when the next block starts
+    let mut an = wires::WireStream::new("anthropic".to_string());
+    let ev = |t: &str| format!("data: {t}\n\n");
+    let x = serde_json::to_value(an.push_chunk(&[
+        ev(r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t0","name":"web_search","input":{}}}"#),
+        ev(r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"zenith\"}"}}"#),
+        ev(r#"{"type":"content_block_stop","index":0}"#),
+        ev(r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"web_search","input":{}}}"#),
+    ].concat())).expect("x");
+    assert_eq!(calls_in(&x), vec![("web_search".to_string(), "{\"query\":\"zenith\"}".to_string())]);
+}

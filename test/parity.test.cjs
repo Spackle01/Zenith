@@ -103,6 +103,19 @@ app.whenReady().then(async () => {
   await sleep(200); ctrl.abort();
   check('Stop while looking calls run ends the turn as stopped', (await stopped) === 'aborted');
 
+  // a web call the model finished writing starts while the rest of the answer streams, and runs once
+  reset();
+  mock.reset();
+  mock.brain = (r) => (r.step === 0 ? { callGap: 300, calls: [c('web_fetch', { url: 'https://a.example/' }), c('web_fetch', { url: 'https://b.example/' }), c('read', { path: 'x.txt' })] } : { text: 'fetched' });
+  const t0E = Date.now(), startsE = [];
+  const outEarly = await run({ parallel: () => true, callTool: async (name, args) => { startsE.push([args.url || args.path, Date.now() - t0E]); await sleep(40); return 'RESULT ' + (args.url || args.path); } });
+  const atE = (k) => (startsE.find((x) => x[0] === k) || [k, Infinity])[1], nextE = mock.log[1];
+  const resultsE = nextE ? nextE.messages.filter((m) => m.role === 'tool').map((m) => m.content) : [];
+  check('a web call starts as soon as the next call begins, each call runs once, and the results keep their order',
+    outEarly === 'fetched' && startsE.length === 3 && atE('https://a.example/') < atE('x.txt') - 250 && atE('https://b.example/') <= atE('x.txt')
+      && resultsE.join('|') === 'RESULT https://a.example/|RESULT https://b.example/|RESULT x.txt',
+    JSON.stringify({ startsE, resultsE }));
+
   /* ---------- D. a history that stays too large after trimming is summed up ---------- */
   console.log('\nD. a history that stays too large is summed up in a checkpoint');
   const para = (tag, i) => tag + ' ' + i + ' ' + 'lorem ipsum dolor sit amet '.repeat(20);       // about 540 characters

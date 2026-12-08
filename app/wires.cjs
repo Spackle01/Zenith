@@ -22,6 +22,7 @@ async function readWire(wireId, res, o, alive, hadText) {
       const chunk = await call('push', { chunk: decoder.decode(value, { stream: true }) });
       for (const event of chunk.events) {
         if (event.type === 'think') { o.onThink(); continue; }
+        if (event.type === 'call') { if (o.onCall) o.onCall(event.text); continue; }
         if (separate) { o.onText('\n\n'); separate = false; }
         o.onText(event.text);
       }

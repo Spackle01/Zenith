@@ -7,6 +7,7 @@
 //   const mock = await start();
 //   mock.brain = (req) => ({ text, calls: [{ name, args }], delay, status, hang, breakStream, finish });
 //   req = { model, who: 'lead' | 'm1' | 'm1.w2' | ..., name, sys, messages, step, last, attempt, streamOptions }
+//   reply.callGap = ms between tool calls, as a model writing them one after another
 //   reply.usage = { prompt_tokens, completion_tokens, ... } is sent as the usage chunk a provider ends its stream with
 //     step     how many answers this agent has given in this conversation so far
 //     last     the newest tool result or user message (string)
@@ -57,11 +58,13 @@ function start() {
       if (reply.reasoning) send({ reasoning_content: reply.reasoning });
       if (reply.breakStream) { send({ reasoning_content: 'thinking…' }); return res.destroy(); }
       if (reply.text) for (let i = 0; i < reply.text.length; i += 40) send({ content: reply.text.slice(i, i + 40) });
-      (reply.calls || []).forEach((c, index) => {
-        const args = typeof c.raw === 'string' ? c.raw : JSON.stringify(c.args || {});
+      const calls = reply.calls || [];
+      for (let index = 0; index < calls.length; index++) {
+        if (index && reply.callGap) { await new Promise((ok) => setTimeout(ok, reply.callGap)); if (res.destroyed) return; }   // the model writing the next call
+        const c = calls[index], args = typeof c.raw === 'string' ? c.raw : JSON.stringify(c.args || {});
         send({ tool_calls: [{ index, id: 'call_' + log.length + '_' + index, type: 'function', function: { name: c.name, arguments: '' } }] });
         for (let i = 0; i < args.length; i += 60) send({ tool_calls: [{ index, function: { arguments: args.slice(i, i + 60) } }] });
-      });
+      }
       send({}, reply.finish || ((reply.calls || []).length ? 'tool_calls' : 'stop'));
       if (reply.usage) res.write('data: ' + JSON.stringify({ choices: [], usage: reply.usage }) + '\n\n');   // the last chunk, as providers that report usage send it
       res.write('data: [DONE]\n\n');
