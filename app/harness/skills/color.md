@@ -8,7 +8,7 @@ sources: pbakaus/impeccable (Apache-2.0); vercel-labs/web-interface-guidelines; 
 - 60–30–10: dominant ground, supporting tone, sparing accent.
 - Use `oklch(L C H)`: step lightness at one hue; lower chroma near white and black. Give each a hex fallback.
 - Tint neutrals with the main hue. Prefer near-black on off-white to pure #000 on #fff.
-- Check contrast: body text against its background 4.5:1; large text (24 px, or 19 px bold) and interface parts 3:1. On coloured grounds use a darker or lighter shade of that hue, never grey.
+- Check contrast: body text against its background 4.5:1; large text (24 px, or 18.7 px bold) and interface parts 3:1. On coloured grounds use a darker or lighter shade of that hue, never grey.
 - Design dark themes separately: lighter foreground surfaces, muted accents, no pure white on pure black.
 - Pair colour-based meaning with a label, icon or position.
 - Use gradients only to depict light, depth, water or similar; never to decorate text or buttons.
