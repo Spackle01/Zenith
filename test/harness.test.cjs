@@ -2229,6 +2229,23 @@ app.whenReady().then(async () => {
       hits.length + ' fetches | ' + [p1, p2, p3, p4, p5].map((x) => String(x).slice(0, 60)).join(' || '));
   }
 
+  /* ---------- R5b. the same search is answered from memory, and a turned-away engine is asked second ---------- */
+  console.log('\nR5b. web_search remembers');
+  {
+    const { net } = require('electron'), realFetch = net.fetch, hits = [];
+    const bing = '<ol><li class="b_algo"><h2><a href="https://example.org/zenith-search">Zenith search result</a></h2><p>A snippet about it.</p></li></ol>';
+    net.fetch = async (url) => { hits.push(/duckduckgo/.test(String(url)) ? 'duck' : 'bing'); return /duckduckgo/.test(String(url)) ? new Response('<html>anomaly</html>', { status: 202 }) : new Response(bing, { status: 200, headers: { 'content-type': 'text/html' } }); };
+    const wt = require('../app/harness/web-tools.cjs').createWebTools({});
+    let s1, s2, s3;
+    try {
+      s1 = await wt.call('main', 'web_search', { query: 'zenith cache test one' });
+      s2 = await wt.call('m1', 'web_search', { query: 'Zenith cache test one' });
+      s3 = await wt.call('main', 'web_search', { query: 'zenith cache test two' });
+    } finally { net.fetch = realFetch; }
+    check('a search another agent just made is not sent again, and after DuckDuckGo turned one away Bing is asked first',
+      /zenith-search/.test(String(s1)) && s2 === s1 && /zenith-search/.test(String(s3)) && hits.join() === 'duck,bing,bing', hits.join() + ' | ' + String(s1).slice(0, 120));
+  }
+
   /* ---------- R6. workers of one manager share their system text up to who they are ---------- */
   console.log('\nR6. one system text for sibling workers');
   {

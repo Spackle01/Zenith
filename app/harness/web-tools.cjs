@@ -29,6 +29,10 @@ function pageToCache(key, res) {
   let total = 0; for (const v of pages.values()) total += v.res.buf.length;
   for (const [k, v] of pages) { if (total <= PAGE_BYTES || pages.size <= 1) break; total -= v.res.buf.length; pages.delete(k); }
 }
+// The same search from several agents of a team (or again in a later round) is answered from memory for ten minutes,
+// and DuckDuckGo, which turns automated queries away in bursts, is asked second for ten minutes after it found
+// nothing that Bing then found, instead of costing every search a round trip first.
+const searches = new Map(), SEARCH_KEEP = 10 * 60000; let duckOffUntil = 0;
 function createWebTools(options) {
   const o = options || {}, getRoot = typeof o.getRoot === 'function' ? o.getRoot : () => null, approve = typeof o.approve === 'function' ? o.approve : async () => true;
   const doFetch = (url, init) => { let f = null; try { f = require('electron').net.fetch; } catch {} return (f || fetch)(url, init); };
@@ -48,12 +52,19 @@ function createWebTools(options) {
   async function webSearch(agent, a, signal) {
     const q = typeof a.query === 'string' ? a.query.trim().slice(0, 300) : '';
     if (!q) return { error: 'query is required.' }; if (!(await allowed(agent, 'web_search ' + q, signal))) return { error: 'The user denied this web search.' };
-    const limit = Math.min(15, Math.max(1, Number(a.limit) || 8)); let hits = [];
-    for (const [url, fn] of [['https://html.duckduckgo.com/html/?q=' + encodeURIComponent(q), parseDuck], ['https://www.bing.com/search?q=' + encodeURIComponent(q), parseBing]]) {
+    const limit = Math.min(15, Math.max(1, Number(a.limit) || 8)), key = q.toLowerCase() + '|' + limit, kept = searches.get(key);
+    if (kept && Date.now() - kept.at < SEARCH_KEEP) return kept.out;
+    const engines = [['duck', 'https://html.duckduckgo.com/html/?q=' + encodeURIComponent(q), parseDuck], ['bing', 'https://www.bing.com/search?q=' + encodeURIComponent(q), parseBing]];
+    if (Date.now() < duckOffUntil) engines.reverse();
+    let hits = [];
+    for (const [name, url, fn] of engines) {
       const r = await get(url, { signal, maxBytes: MAX_TEXT_BYTES }); if (r.error === 'Stopped.') return r;
-      if (r.buf && r.status === 200) hits = await fn(r.buf.toString('utf8')).catch(() => []); if (hits.length) break;
+      if (r.buf && r.status === 200) hits = await fn(r.buf.toString('utf8')).catch(() => []);
+      if (hits.length) { if (name === 'bing' && engines[0][0] === 'duck') duckOffUntil = Date.now() + SEARCH_KEEP; else if (name === 'duck') duckOffUntil = 0; break; }
     }
-    return rust.call('tools.web.format_search', { query: q, hits, limit });
+    const out = await rust.call('tools.web.format_search', { query: q, hits, limit });
+    if (hits.length) { searches.delete(key); searches.set(key, { at: Date.now(), out }); if (searches.size > 200) searches.delete(searches.keys().next().value); }
+    return out;
   }
   async function webFetch(agent, a, signal) {
     const p = publicUrl(a.url); if (p.error) return p;

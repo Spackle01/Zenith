@@ -26,6 +26,9 @@ later request. A result that compaction has shortened is no longer the same and 
 `web_fetch` keeps the pages it fetched (16 MB in all, shared by every agent): a long page read in parts (`offset`) is fetched once, not
 once per part. A later part may come from a copy up to 10 minutes old, the start of a page only from one under 90 seconds old, so a
 check after a deploy sees the new page (`app/harness/web-tools.cjs`).
+`web_search` answers the same query (any agent, any case) from memory for 10 minutes, and asks Bing first for 10 minutes
+after DuckDuckGo, which turns automated queries away in bursts, found nothing that Bing then found: a search no longer
+costs a refused round trip first.
 
 A long job keeps every file it read, and the provider's prompt cache keeps the unchanged start of the history cheap, so the history is left
 alone while it fits. Two steps, the second only when the first is not enough:
