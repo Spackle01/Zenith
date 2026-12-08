@@ -394,6 +394,8 @@ impl FsToolEngine {
             ));
         }
         let end = total.min(off + lim - 1);
+        // numbers padded to the widest one shown, not to six: a 300-line file read is ~20% smaller
+        let width = end.to_string().len();
         let mut out = Vec::with_capacity(end - off + 2);
         for line_no in off..=end {
             let line = &lines[line_no - 1];
@@ -402,7 +404,7 @@ impl FsToolEngine {
             } else {
                 line.clone()
             };
-            out.push(format!("{line_no:>6}\t{shown}"));
+            out.push(format!("{line_no:>width$}\t{shown}"));
         }
         if end < total {
             out.push(format!(
