@@ -280,7 +280,9 @@ async function runApi(o, exchange) {
     if (await compactAsync(msgs, false, chars, compactAt(o))) chars = sizeOf(msgs);
     if (chars >= checkpointAt(o) && !summaryFailed) { if (await checkpoint(o, msgs, false)) chars = sizeOf(msgs); else summaryFailed = true; }
     const make = exchange ? null : async (maxOut = MAX_OUT) => {
-      const req = await wire.buildAsync({ target, model: o.model.id, system: msgs[0].content, messages: msgs.slice(1), tools: last ? null : tools, maxTokens: maxOut });
+      // The last round keeps the tools: they come first in what the provider caches, and Anthropic refuses a history
+      // with tool calls in it when no tools are defined. The message above asks for the answer; calls are not run.
+      const req = await wire.buildAsync({ target, model: o.model.id, system: msgs[0].content, messages: msgs.slice(1), tools, maxTokens: maxOut });
       if (o.model.provider === 'opencode-go') req.headers['x-opencode-session'] = String(o.session || ('zenith-' + (o.caller || 'main')));
       const cacheKey = cacheKeyFor(req.url, o); if (cacheKey) req.body.prompt_cache_key = cacheKey; return req;
     };

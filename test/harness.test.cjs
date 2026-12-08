@@ -2105,6 +2105,24 @@ app.whenReady().then(async () => {
   chat.configure({ root: () => ws });
   harness.setBrain(false);
 
+  /* ---------- R3. the step limit ---------- */
+  console.log('\nR3. the last round of a turn');
+  {
+    mock.reset();
+    mock.brain = (r) => (/step limit of this turn/.test(r.last) ? { text: 'Stopped at the limit: read a.txt twice.' } : { calls: [c('read', { path: 'a.txt' })] });
+    const readDef = { name: 'read', description: 'Read a file', parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } };
+    let ran = 0;
+    engine.registerCaller('limit-test', { list: () => [readDef], call: async () => { ran++; return 'file text'; } });
+    const out = await engine.turn({ model: LEAD, sys: 'You are the lead.', caller: 'limit-test', signal: new AbortController().signal, maxRounds: 3,
+      tools: [readDef], callTool: async () => { ran++; return 'file text'; }, messages: [{ role: 'user', content: 'read it' }] }).catch((e) => 'err:' + e.message);
+    engine.unregisterCaller('limit-test');
+    const reqs = mock.log;
+    check('the last round of a turn keeps the tool list (the cached start of the request, and what Anthropic needs with tool calls in the history), asks for the answer and runs no call',
+      out === 'Stopped at the limit: read a.txt twice.' && reqs.length === 3 && reqs.every((e) => e.tools.join() === 'read') && ran === 2 &&
+      /step limit of this turn/.test(String(reqs[2].messages[reqs[2].messages.length - 1].content)),
+      out + ' | ' + reqs.map((e) => e.tools.join('+') || '(none)').join(' / ') + ' | ran ' + ran);
+  }
+
   /* ---------- R2. OpenAI's own API gets a cache key per conversation ---------- */
   console.log('\nR2. prompt cache key');
   {
