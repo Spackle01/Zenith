@@ -1559,11 +1559,10 @@ impl BackendState {
                     .get("allowOutside")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let guard = self
+                let loc = self
                     .fs_tools
                     .lock()
-                    .map_err(|_| anyhow::anyhow!("FsToolEngine lock poisoned"))?;
-                let loc = guard
+                    .map_err(|_| anyhow::anyhow!("FsToolEngine lock poisoned"))?
                     .locate(
                         root.as_deref(),
                         &extra,
@@ -1575,10 +1574,14 @@ impl BackendState {
                 if loc.outside && !allow_outside {
                     bail!("Path is outside the workspace: {raw_path}");
                 }
-                let out = guard
-                    .list_dir(&loc.abs, &loc.rel, depth)
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
-                Ok(json!({ "rel": loc.rel, "output": out }))
+                // walks run without the engine lock and off the runtime's threads (as glob and grep)
+                let rel = loc.rel.clone();
+                let out = tokio::task::spawn_blocking(move || {
+                    FsToolEngine::list_dir(&loc.abs, &loc.rel, depth)
+                })
+                .await?
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+                Ok(json!({ "rel": rel, "output": out }))
             }
             "tools.fs.glob_files" => {
                 let root = opt_str(p, "root").map(PathBuf::from);
@@ -1597,11 +1600,10 @@ impl BackendState {
                     .unwrap_or(false);
                 let raw_path = opt_str(p, "path").unwrap_or(".");
                 let pattern = req_str(p, "pattern")?;
-                let guard = self
+                let loc = self
                     .fs_tools
                     .lock()
-                    .map_err(|_| anyhow::anyhow!("FsToolEngine lock poisoned"))?;
-                let loc = guard
+                    .map_err(|_| anyhow::anyhow!("FsToolEngine lock poisoned"))?
                     .locate(
                         root.as_deref(),
                         &extra,
@@ -1613,10 +1615,13 @@ impl BackendState {
                 if loc.outside && !allow_outside {
                     bail!("Path is outside the workspace: {raw_path}");
                 }
-                let base = root.as_deref().unwrap_or(&loc.abs);
-                let out = guard
-                    .glob_files(base, &loc.abs, pattern)
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                let base = root.unwrap_or_else(|| loc.abs.clone());
+                let pattern = pattern.to_string();
+                let out = tokio::task::spawn_blocking(move || {
+                    FsToolEngine::glob_files(&base, &loc.abs, &pattern)
+                })
+                .await?
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
                 Ok(json!({ "output": out }))
             }
             "tools.fs.grep" => {
@@ -1643,11 +1648,10 @@ impl BackendState {
                     .unwrap_or(false);
                 let context = opt_usize(p, "context").unwrap_or(0);
                 let files_only = p.get("filesOnly").and_then(Value::as_bool).unwrap_or(false);
-                let guard = self
+                let loc = self
                     .fs_tools
                     .lock()
-                    .map_err(|_| anyhow::anyhow!("FsToolEngine lock poisoned"))?;
-                let loc = guard
+                    .map_err(|_| anyhow::anyhow!("FsToolEngine lock poisoned"))?
                     .locate(
                         root.as_deref(),
                         &extra,
@@ -1659,18 +1663,24 @@ impl BackendState {
                 if loc.outside && !allow_outside {
                     bail!("Path is outside the workspace: {raw_path}");
                 }
-                let base = root.as_deref().unwrap_or(&loc.abs);
-                let out = guard
-                    .grep(
-                        base,
+                // a search over a big tree holds neither the engine lock (every agent's reads and
+                // edits wait on it) nor one of the runtime's few threads
+                let base = root.unwrap_or_else(|| loc.abs.clone());
+                let pattern = pattern.to_string();
+                let include = include.map(str::to_string);
+                let out = tokio::task::spawn_blocking(move || {
+                    FsToolEngine::grep(
+                        &base,
                         &loc.abs,
-                        pattern,
-                        include,
+                        &pattern,
+                        include.as_deref(),
                         ignore_case,
                         context,
                         files_only,
                     )
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                })
+                .await?
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
                 Ok(json!({ "output": out }))
             }
             "tools.shell.run" => {

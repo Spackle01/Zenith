@@ -811,7 +811,7 @@ impl FsToolEngine {
     }
 
     /// List directory entries sorted folders-first up to `depth` (`1..=4`).
-    pub fn list_dir(&self, abs: &Path, rel: &str, depth: usize) -> Result<String, String> {
+    pub fn list_dir(abs: &Path, rel: &str, depth: usize) -> Result<String, String> {
         let st = fs::metadata(abs).map_err(|_| format!("No such folder: {rel}"))?;
         if !st.is_dir() {
             return Err(format!("Not a folder: {rel}"));
@@ -830,7 +830,7 @@ impl FsToolEngine {
     }
 
     /// Recursive glob search sorted newest-first, reporting skipped build/dependency directories.
-    pub fn glob_files(&self, root: &Path, abs: &Path, pattern: &str) -> Result<String, String> {
+    pub fn glob_files(root: &Path, abs: &Path, pattern: &str) -> Result<String, String> {
         let glob = Glob::new(pattern).map_err(|e| format!("Invalid glob pattern: {e}"))?;
         let mut builder = GlobSetBuilder::new();
         builder.add(glob);
@@ -881,9 +881,13 @@ impl FsToolEngine {
     }
 
     /// Recursive regex content search supporting `context`, `ignore_case`, and `files_only`.
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    ///
+    /// It holds no engine state, so the backend runs it without the engine lock: a search over a big
+    /// tree no longer holds every other agent's read and edit. Files are read and tested a batch at a
+    /// time on several threads, and a file whose text has no match at all is never split into lines;
+    /// the output keeps the walk's order and stops where the one-file-at-a-time search stopped.
+    #[allow(clippy::too_many_arguments)]
     pub fn grep(
-        &self,
         root: &Path,
         abs: &Path,
         pattern: &str,
@@ -896,110 +900,62 @@ impl FsToolEngine {
             .case_insensitive(ignore_case)
             .build()
             .map_err(|e| format!("Invalid regular expression: {e}"))?;
+        // the same pattern over the whole text, `^` and `$` at every line end, CRLF included: a file
+        // it finds nothing in has no matching line
+        // (none for a pattern anchored to the text's own start or end, or turning multi-line off)
+        let whole = if ["\\A", "\\z", "(?-"].iter().any(|t| pattern.contains(t)) {
+            None
+        } else {
+            RegexBuilder::new(pattern)
+                .case_insensitive(ignore_case)
+                .multi_line(true)
+                .crlf(true)
+                .build()
+                .ok()
+        };
         let inc_glob = include
             .filter(|s| !s.is_empty())
             .map(|p| Glob::new(p).map(|g| g.compile_matcher()))
             .transpose()
             .map_err(|e| format!("Invalid include glob: {e}"))?;
-        let ctx_n = context.min(5);
-        let mut out = Vec::new();
-        let mut count = 0usize;
-        let mut stopped = false;
-        let mut skipped = BTreeSet::new();
-
-        let mut scan_one = |full: &Path, rel: String| -> bool {
-            let Some(name) = full.file_name().map(|n| n.to_string_lossy().into_owned()) else {
-                return true;
-            };
-            if let Some(m) = &inc_glob
-                && !m.is_match(&name)
-            {
-                return true;
-            }
-            let Ok(st) = fs::metadata(full) else {
-                return true;
-            };
-            if st.len() > MAX_GREP_BYTES {
-                return true;
-            }
-            let Ok(bytes) = fs::read(full) else {
-                return true;
-            };
-            let Some(text) = decode_text(&bytes) else {
-                return true;
-            };
-            let lines: Vec<&str> = text.split('\n').map(|l| l.trim_end_matches('\r')).collect();
-            let mut matched = Vec::new();
-            for (idx, line) in lines.iter().enumerate() {
-                if re.is_match(line) {
-                    matched.push(idx);
-                    count += 1;
-                    if count >= MAX_GREP {
-                        stopped = true;
-                        break;
-                    }
-                }
-            }
-            if matched.is_empty() {
-                return !stopped;
-            }
-            if files_only {
-                let word = if matched.len() == 1 {
-                    "match"
-                } else {
-                    "matches"
-                };
-                out.push(format!("{rel} ({} {word})", matched.len()));
-            } else if ctx_n == 0 {
-                out.push(rel);
-                for idx in matched {
-                    let snippet: String = lines[idx].trim().chars().take(300).collect();
-                    out.push(format!("  {}: {snippet}", idx + 1));
-                }
-            } else {
-                let hit_set: BTreeSet<usize> = matched.iter().copied().collect();
-                let mut show = BTreeSet::new();
-                for idx in &matched {
-                    let lo = idx.saturating_sub(ctx_n);
-                    let hi = (*idx + ctx_n).min(lines.len().saturating_sub(1));
-                    for j in lo..=hi {
-                        show.insert(j);
-                    }
-                }
-                out.push(rel);
-                let mut prev: Option<usize> = None;
-                for idx in show {
-                    if let Some(p) = prev
-                        && idx > p + 1
-                    {
-                        out.push("  --".to_string());
-                    }
-                    let marker = if hit_set.contains(&idx) { ':' } else { '-' };
-                    let snippet: String = lines[idx].chars().take(300).collect();
-                    out.push(format!("  {}{marker} {snippet}", idx + 1));
-                    prev = Some(idx);
-                }
-            }
-            !stopped
+        let mut found = GrepOut {
+            out: Vec::new(),
+            count: 0,
+            stopped: false,
+            ctx_n: context.min(5),
+            files_only,
         };
+        let mut skipped = BTreeSet::new();
 
         let st = fs::metadata(abs).map_err(|_| "Target does not exist.".to_string())?;
         if st.is_file() {
             let rel = to_slash(abs.strip_prefix(root).unwrap_or(abs));
-            let _ = scan_one(abs, rel);
+            found.flush(&mut vec![(abs.to_path_buf(), rel)], &re, whole.as_ref());
         } else if st.is_dir() {
+            let mut pending: Vec<(PathBuf, String)> = Vec::new();
             walk_collect(
                 abs,
                 root,
-                &mut |full, rel, _| scan_one(full, rel),
+                &mut |full, rel, _| {
+                    let included = inc_glob.as_ref().is_none_or(|m| {
+                        full.file_name()
+                            .is_some_and(|n| m.is_match(n.to_string_lossy().as_ref()))
+                    });
+                    if included {
+                        pending.push((full.to_path_buf(), rel));
+                    }
+                    pending.len() < GREP_BATCH || found.flush(&mut pending, &re, whole.as_ref())
+                },
                 &mut skipped,
             );
+            found.flush(&mut pending, &re, whole.as_ref());
         }
 
+        let mut out = found.out;
         if out.is_empty() {
             out.push("No matches.".to_string());
         }
-        if stopped {
+        if found.stopped {
             out.push(format!("[stopped at {MAX_GREP} matches]"));
         }
         if !skipped.is_empty() {
@@ -1010,6 +966,142 @@ impl FsToolEngine {
             ));
         }
         Ok(out.join("\n"))
+    }
+}
+
+/// Files a search reads and tests together before it writes their lines in walk order.
+const GREP_BATCH: usize = 96;
+
+/// The text of a file the whole-text test matched, or `None` (too big, unreadable, binary, no match).
+fn grep_text(full: &Path, whole: Option<&regex::Regex>) -> Option<String> {
+    let st = fs::metadata(full).ok()?;
+    if st.len() > MAX_GREP_BYTES {
+        return None;
+    }
+    let bytes = fs::read(full).ok()?;
+    let text = decode_text(&bytes)?;
+    whole.is_none_or(|w| w.is_match(&text)).then_some(text)
+}
+
+/// A search's output so far.
+struct GrepOut {
+    out: Vec<String>,
+    count: usize,
+    stopped: bool,
+    ctx_n: usize,
+    files_only: bool,
+}
+
+impl GrepOut {
+    /// Read and test `batch` on several threads, write its matches in order and empty it. False once the
+    /// search has its `MAX_GREP` matches.
+    fn flush(
+        &mut self,
+        batch: &mut Vec<(PathBuf, String)>,
+        re: &regex::Regex,
+        whole: Option<&regex::Regex>,
+    ) -> bool {
+        if self.stopped || batch.is_empty() {
+            batch.clear();
+            return !self.stopped;
+        }
+        let texts: Vec<Option<String>> = if batch.len() == 1 {
+            vec![grep_text(&batch[0].0, whole)]
+        } else {
+            let threads = std::thread::available_parallelism()
+                .map_or(4, std::num::NonZeroUsize::get)
+                .clamp(1, 8)
+                .min(batch.len());
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let slots: Vec<std::sync::Mutex<Option<String>>> =
+                batch.iter().map(|_| std::sync::Mutex::new(None)).collect();
+            std::thread::scope(|sc| {
+                for _ in 0..threads {
+                    sc.spawn(|| {
+                        loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some((full, _)) = batch.get(i) else { break };
+                            let text = grep_text(full, whole);
+                            if let Ok(mut slot) = slots[i].lock() {
+                                *slot = text;
+                            }
+                        }
+                    });
+                }
+            });
+            slots
+                .into_iter()
+                .map(|m| m.into_inner().ok().flatten())
+                .collect()
+        };
+        for ((_, rel), text) in batch.drain(..).zip(texts) {
+            if let Some(text) = text {
+                self.file(rel, &text, re);
+            }
+            if self.stopped {
+                break;
+            }
+        }
+        batch.clear();
+        !self.stopped
+    }
+
+    /// One file's matching lines, with context, up to the search's `MAX_GREP` matches.
+    fn file(&mut self, rel: String, text: &str, re: &regex::Regex) {
+        let lines: Vec<&str> = text.split('\n').map(|l| l.trim_end_matches('\r')).collect();
+        let mut matched = Vec::new();
+        for (idx, line) in lines.iter().enumerate() {
+            if re.is_match(line) {
+                matched.push(idx);
+                self.count += 1;
+                if self.count >= MAX_GREP {
+                    self.stopped = true;
+                    break;
+                }
+            }
+        }
+        if matched.is_empty() {
+            return;
+        }
+        let out = &mut self.out;
+        if self.files_only {
+            let word = if matched.len() == 1 {
+                "match"
+            } else {
+                "matches"
+            };
+            out.push(format!("{rel} ({} {word})", matched.len()));
+        } else if self.ctx_n == 0 {
+            out.push(rel);
+            for idx in matched {
+                let snippet: String = lines[idx].trim().chars().take(300).collect();
+                out.push(format!("  {}: {snippet}", idx + 1));
+            }
+        } else {
+            let ctx_n = self.ctx_n;
+            let hit_set: BTreeSet<usize> = matched.iter().copied().collect();
+            let mut show = BTreeSet::new();
+            for idx in &matched {
+                let lo = idx.saturating_sub(ctx_n);
+                let hi = (*idx + ctx_n).min(lines.len().saturating_sub(1));
+                for j in lo..=hi {
+                    show.insert(j);
+                }
+            }
+            out.push(rel);
+            let mut prev: Option<usize> = None;
+            for idx in show {
+                if let Some(p) = prev
+                    && idx > p + 1
+                {
+                    out.push("  --".to_string());
+                }
+                let marker = if hit_set.contains(&idx) { ':' } else { '-' };
+                let snippet: String = lines[idx].chars().take(300).collect();
+                out.push(format!("  {}{marker} {snippet}", idx + 1));
+                prev = Some(idx);
+            }
+        }
     }
 }
 

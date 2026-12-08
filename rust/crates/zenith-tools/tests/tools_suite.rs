@@ -94,15 +94,14 @@ fn fs_tools_read_write_edit_list_glob_and_grep() {
         .expect("edit");
     assert_ne!(ed, "");
 
-    let listed = state.list_dir(root, ".", 2).expect("list");
+    let listed = fs_tools::FsToolEngine::list_dir(root, ".", 2).expect("list");
     assert!(listed.contains("src"));
 
-    let globbed = state.glob_files(root, root, "**/*.txt").expect("glob");
+    let globbed = fs_tools::FsToolEngine::glob_files(root, root, "**/*.txt").expect("glob");
     assert!(globbed.contains("hello.txt"));
 
-    let grepped = state
-        .grep(root, root, "TWO", None, false, 10, false)
-        .expect("grep");
+    let grepped =
+        fs_tools::FsToolEngine::grep(root, root, "TWO", None, false, 10, false).expect("grep");
     assert!(grepped.contains("line TWO"));
 
     state.forget("main");
@@ -300,4 +299,38 @@ fn read_stops_at_its_text_budget_and_says_where_to_go_on() {
     let s = eng.read("a", Some(&tmp), &small, "small.txt", None, None).expect("read small");
     assert_eq!(s, "1\ta\n2\tb");
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn grep_reads_files_in_batches_and_keeps_walk_order_and_limits() {
+    use fs_tools::FsToolEngine;
+    let td = TempDir::new("grepbatch");
+    let root = td.path();
+    // more files than one batch, names that sort in walk order, every third without a match
+    for i in 0..250 {
+        let body = if i % 3 == 0 { "nothing here\n".to_string() } else { format!("head\r\nhit {i}\r\ntail\n") };
+        std::fs::write(root.join(format!("f{i:03}.txt")), body).expect("write");
+    }
+    std::fs::write(root.join("bin.dat"), b"hit\0\0binary").expect("write");
+    let all = FsToolEngine::grep(root, root, "^hit \\d+$", None, false, 0, true).expect("grep");
+    let files: Vec<&str> = all.lines().filter(|l| l.starts_with('f')).collect();
+    assert_eq!(files.len(), 166, "{all}");
+    assert!(files.windows(2).all(|w| w[0] < w[1]), "walk order kept");
+    assert!(!all.contains("bin.dat"));
+    // the 250-match stop falls where a one-file-at-a-time search stops
+    let many = FsToolEngine::grep(root, root, "^(head|hit|tail)", None, false, 0, false).expect("grep");
+    assert!(many.ends_with("[stopped at 250 matches]"), "{many}");
+    let shown = many.lines().filter(|l| l.starts_with("  ")).count();
+    assert_eq!(shown, 250);
+    assert!(many.contains("f125.txt") && !many.contains("f126.txt"), "{many}");
+    // anchors to the text's own start still match each line's start, as before
+    let a = FsToolEngine::grep(root, root, "\\Ahit 1\\b", None, false, 0, true).expect("grep");
+    assert!(a.starts_with("f001.txt (1 match)"), "{a}");
+    // context lines and a single file target
+    let one = root.join("f002.txt");
+    let ctx = FsToolEngine::grep(root, &one, "hit", None, true, 1, false).expect("grep");
+    assert_eq!(ctx, "f002.txt\n  1- head\n  2: hit 2\n  3- tail");
+    // include filter and no match
+    let none = FsToolEngine::grep(root, root, "hit", Some("*.md"), false, 0, false).expect("grep");
+    assert_eq!(none, "No matches.");
 }
