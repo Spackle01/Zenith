@@ -137,9 +137,10 @@ app.whenReady().then(async () => {
   check('composition starts by itself when all three are ready, with their results as hand-over', /# Hand-over from those you waited for/.test(deckBrief) && /Concept posted/.test(deckBrief) && /FACT-A/.test(deckBrief) && /TOKEN-A/.test(deckBrief), deckBrief.slice(0, 900));
   check('its brief carries the plan, the board and the request', deckBrief.includes(PLAN) && /CONCEPT: a dive log/.test(deckBrief) && deckBrief.includes(REQUEST), deckBrief.slice(-600));
   const deckReqs = mock.log.filter((e) => e.who === deck && e.attempt === 1);
-  check('the tools a manager has for its workers come with its first worker: subagent_spawn from the start, subagent_wait from the round after',
-    deckReqs.length >= 2 && deckReqs[0].tools.includes('subagent_spawn') && !['subagent_wait', 'subagent_status', 'subagent_stop', 'subagent_message', 'subagent_result'].some((n) => deckReqs[0].tools.includes(n))
-      && ['subagent_wait', 'subagent_status', 'subagent_stop', 'subagent_message', 'subagent_result'].every((n) => deckReqs[1].tools.includes(n)), JSON.stringify(deckReqs.slice(0, 2).map((e) => e.tools)));
+  // tools come first in what a provider caches: a list that grows when the first worker starts would send the manager's brief again uncached
+  check('a manager has the tools for its workers from the start, and its tool list stays the same when its first worker starts',
+    deckReqs.length >= 2 && ['subagent_spawn', 'subagent_wait', 'subagent_status', 'subagent_stop', 'subagent_message', 'subagent_result'].every((n) => deckReqs[0].tools.includes(n))
+      && deckReqs[1].tools.join() === deckReqs[0].tools.join(), JSON.stringify(deckReqs.slice(0, 2).map((e) => e.tools)));
   const deckSys = sysOf(deck);
   check('a manager works by its preset and skills, plus the one the lead added', /the Composition Manager/.test(deckSys) && /You answer for the whole fitting together/.test(deckSys) && /## Skill: Structure and contract/.test(deckSys) && /## Skill: Slide decks/.test(deckSys) && /## Skill: Motion/.test(deckSys), deckSys.slice(0, 500));
   check('and is told which skills it can pass on', /Skills you can pass:/.test(deckSys) && /- visual-qa:/.test(deckSys) && /your standard set: clean-code/.test(deckSys), deckSys.slice(deckSys.indexOf('# Your workers'), deckSys.indexOf('# Your workers') + 500));
