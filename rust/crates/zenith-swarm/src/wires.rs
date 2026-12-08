@@ -557,36 +557,6 @@ pub fn build_request(wire_id: &str, params: &Value) -> Value {
     }
 }
 
-/// Remap request body messages and system instructions cleanly for retries/compaction.
-pub fn remap_body(wire_id: &str, body: &Value, msgs: &[Value], system: &str) -> Value {
-    let mut next = body.as_object().cloned().unwrap_or_default();
-    let tail = if msgs.len() > 1 { &msgs[1..] } else { &[] };
-    match wire_id {
-        "anthropic" => {
-            next.insert("messages".to_string(), Value::Array(anthropic_turns(tail)));
-            if !system.is_empty() {
-                next.insert("system".to_string(), json!(system));
-            }
-        }
-        "google" => {
-            next.insert("contents".to_string(), Value::Array(gemini_contents(tail)));
-            if !system.is_empty() {
-                next.insert(
-                    "systemInstruction".to_string(),
-                    json!({ "parts": [{ "text": system }] }),
-                );
-            }
-        }
-        _ => {
-            let mut out_msgs = Vec::with_capacity(tail.len() + 1);
-            out_msgs.push(json!({ "role": "system", "content": system }));
-            out_msgs.extend_from_slice(tail);
-            next.insert("messages".to_string(), Value::Array(out_msgs));
-        }
-    }
-    Value::Object(next)
-}
-
 fn sse_count(v: Option<&Value>) -> u64 {
     v.and_then(Value::as_f64)
         .filter(|n| n.is_finite() && *n >= 0.0)

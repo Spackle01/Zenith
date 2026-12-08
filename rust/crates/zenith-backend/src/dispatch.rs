@@ -2757,13 +2757,6 @@ fn dispatch_swarm_stateless(op: &str, p: &Value) -> Result<Value> {
             let wire_id = req_str(p, "wireId")?;
             Ok(swarm_wires::build_request(wire_id, p))
         }
-        "swarm.wires.remap" => {
-            let wire_id = req_str(p, "wireId")?;
-            let body = p.get("body").cloned().unwrap_or_else(|| json!({}));
-            let msgs = req_array(p, "messages")?;
-            let system = opt_str(p, "system").unwrap_or("");
-            Ok(swarm_wires::remap_body(wire_id, &body, &msgs, system))
-        }
         "swarm.decision.clean_prefs" => {
             let raw = p.get("raw").cloned().unwrap_or(Value::Null);
             Ok(swarm_decision::clean_prefs(&raw))

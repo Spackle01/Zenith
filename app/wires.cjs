@@ -10,10 +10,6 @@ const buildFromRust = (wireId, p) => rust.callSync('swarm.wires.build', buildPar
 // The engine's path: the whole history goes to the backend and back for every request (7-9 ms for 300K chars);
 // waiting for it blocks the main thread, which serves every other agent's stream, only while it is copied.
 const buildFromRustAsync = (wireId, p) => rust.call('swarm.wires.build', buildParams(wireId, p));
-const remapInRust = (wireId, body, msgs, system) => {
-  const next = rust.callSync('swarm.wires.remap', { wireId, body, messages: msgs, system: system || '' });
-  for (const k of Object.keys(next)) body[k] = next[k];
-};
 async function readWire(wireId, res, o, alive, hadText) {
   const id = ++streamSeq, decoder = new TextDecoder(), call = (op, params) => rust.call('swarm.wires.stream.' + op, { id, ...params });
   await call('start', { wireId });
@@ -44,7 +40,6 @@ const mkWire = (id, extra = {}) => ({
   buildAsync: (p) => buildFromRustAsync(id, p),
   setEffort: extra.setEffort || (() => {}),
   effortOn: extra.effortOn || (() => false),
-  remap: (body, msgs, system) => remapInRust(id, body, msgs, system),
   ...(extra.dropUsage ? { dropUsage: extra.dropUsage } : {}),
   read: (res, o, alive, hadText) => readWire(id, res, o, alive, hadText),
 });
