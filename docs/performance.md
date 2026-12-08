@@ -119,6 +119,9 @@ does once; skills and presets lost what a model does anyway and what another tex
   ready server (listening on, ready in, Local: http://…, Serving HTTP on, compiled successfully, a localhost URL), then
   1.5 s of quiet while the process lives on, makes it a job at once: "Ready after 1s and still running"
   (`SERVER_READY` in `shell_tools.rs`). A build that prints and finishes is waited for as before.
+  The same for a command that asks a question (stdin stays open for `job_input`): a last line such as `Ok to proceed? (y)`,
+  `[y/N]`, `Password:` or `? Project name: ›`, quiet for 2.5 s, returns "Waiting for input (it asks: …)" as a job
+  that `job_input` answers, instead of waiting out the timeout.
 - **Page checks wait for the page, not the clock.** Without `wait_ms`, `page_check` and `page_audit` read a page once it has
   settled instead of after a fixed 1.5 s: no request in flight (CDP Network), no short timer pending (a preload counts
   `setTimeout` up to 2 s, `page-check-preload.cjs`), no finite animation or transition running, fonts and images loaded,

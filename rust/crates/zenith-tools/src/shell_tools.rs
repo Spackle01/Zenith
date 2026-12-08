@@ -30,6 +30,26 @@ static SERVER_READY: LazyLock<Regex> = LazyLock::new(|| {
     .expect("server ready re")
 });
 
+/// The same for a command that asks a question (stdin stays open for `job_input`, so it would wait out the timeout):
+/// its last line reads like a prompt and nothing has come for `PROMPT_QUIET`.
+const PROMPT_QUIET: Duration = Duration::from_millis(2500);
+static ASKS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\(y/n\)|\[y/n\]|\(yes/no\)|\[yes/no\]|\bok to proceed\b|\bpress (?:any key|enter|return)\b|\b(?:password|passphrase|username)\b[^\n]*:\s*$|^\?\s+\S[^\n]*(?:›|»|:)|\?\s*(?:\([^)\n]*\)|›[^\n]*|»[^\n]*)?\s*$",
+    )
+    .expect("asks re")
+});
+
+fn last_line_asks(text: &str) -> Option<String> {
+    let mut from = text.len().saturating_sub(600);
+    while !text.is_char_boundary(from) {
+        from += 1;
+    }
+    let tail = clean_terminal(&text[from..]);
+    let last = tail.trim_end_matches(['\n', '\r', ' ']).rsplit('\n').next().unwrap_or("").trim().to_string();
+    (!last.is_empty() && ASKS.is_match(&last)).then_some(last)
+}
+
 fn reads_like_ready_server(text: &str) -> bool {
     let mut from = text.len().saturating_sub(4000);
     while !text.is_char_boundary(from) {
@@ -42,6 +62,7 @@ enum Waited {
     Exited(std::io::Result<std::process::ExitStatus>),
     TimedOut,
     ServerReady,
+    Asks(String),
 }
 
 /// Public snapshot of a tracked shell job.
@@ -420,8 +441,13 @@ impl ShellManager {
                     let end = out.end_cursor();
                     if end != seen {
                         (seen, quiet_since) = (end, now);
-                    } else if end > 0 && now - quiet_since >= SERVER_QUIET && reads_like_ready_server(&out.buf) {
-                        break Waited::ServerReady;
+                    } else if end > 0 && now - quiet_since >= SERVER_QUIET {
+                        if reads_like_ready_server(&out.buf) {
+                            break Waited::ServerReady;
+                        }
+                        if now - quiet_since >= PROMPT_QUIET && let Some(q) = last_line_asks(&out.buf) {
+                            break Waited::Asks(q);
+                        }
                     }
                 }
             }
@@ -445,8 +471,9 @@ impl ShellManager {
                 Ok(format!("Exit code {code}\n\n{cleaned}"))
             }
             Waited::Exited(Err(e)) => Err(format!("Command wait failed: {e}")),
-            Waited::TimedOut | Waited::ServerReady => {
+            Waited::TimedOut | Waited::ServerReady | Waited::Asks(_) => {
                 let ready = matches!(outcome, Waited::ServerReady);
+                let asks = if let Waited::Asks(q) = &outcome { Some(zenith_core::textutil::clip(q, 200)) } else { None };
                 let (text, read_cursor) = out_buf.lock().await.snapshot_all();
                 let cleaned = format_output_with_spill(&text, spill_dir, &id);
                 self.insert_job(ShellJob {
@@ -462,6 +489,12 @@ impl ShellManager {
                     stdin,
                     child: Some(child),
                 })?;
+                if let Some(q) = asks {
+                    let secs = now_ms().saturating_sub(started_at).div_ceil(1000);
+                    return Ok(format!(
+                        "Waiting for input after {secs}s (it asks: {q}); it continues as job {id}. Answer with job_input (end with \\n), or job_kill it and run it with a flag that skips the question (--yes, -y, CI=1).\n\n{cleaned}"
+                    ));
+                }
                 if ready {
                     let secs = now_ms().saturating_sub(started_at).div_ceil(1000);
                     return Ok(format!(
@@ -616,7 +649,7 @@ fn format_output_with_spill(raw: &str, spill_dir: Option<&std::path::Path>, job_
 
 #[cfg(all(test, unix))]
 mod server_ready_tests {
-    use super::{ShellManager, reads_like_ready_server};
+    use super::{ShellManager, last_line_asks, reads_like_ready_server};
     use std::time::Instant;
 
     #[test]
@@ -633,6 +666,30 @@ mod server_ready_tests {
         for line in ["Compiling zenith v0.1.0", "Running 42 tests", "npm install: added 120 packages"] {
             assert!(!reads_like_ready_server(line), "{line}");
         }
+    }
+
+    #[test]
+    fn questions_on_the_last_line_are_recognised() {
+        for text in ["Need to install create-vite\nOk to proceed? (y) ", "Overwrite? [y/N] ", "? Project name: › my-app", "Password: ", "Continue (yes/no)? "] {
+            assert!(last_line_asks(text).is_some(), "{text}");
+        }
+        for text in ["Compiling...\n", "Is it done? yes, it is\nBuilding", "watching for changes\n"] {
+            assert!(last_line_asks(text).is_none(), "{text}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_question_becomes_a_job_that_job_input_answers() {
+        let dir = std::env::temp_dir();
+        let shell = ShellManager::default();
+        let t0 = Instant::now();
+        let out = shell.run_shell("q", "printf 'Ok to proceed? (y) '; read a; echo \"got $a\"", &dir, 20_000, false).await.expect("asks");
+        assert!(out.starts_with("Waiting for input after") && out.contains("Ok to proceed? (y)") && out.contains("as job"), "{out}");
+        assert!(t0.elapsed().as_millis() < 6_000, "took {:?}", t0.elapsed());
+        let id = out.split("as job ").nth(1).and_then(|r| r.split('.').next()).expect("job id").to_string();
+        let answered = shell.job_input("q", &id, "y\n", 1_000).await.expect("input");
+        let all = format!("{answered}{}", shell.job_output("q", &id, 1_000).await.unwrap_or_default());
+        assert!(all.contains("got y"), "{all}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
