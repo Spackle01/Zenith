@@ -158,8 +158,14 @@ app.whenReady().then(async () => {
   process.env.ZENITH_CHECKPOINT_CHARS = '10000000';
   mock.reset();
   mock.brain = (r) => (isSummary(r) ? { text: SUMMARY } : r.messages.length > 40 ? { status: 400, message: 'This model\'s maximum context length is 8192 tokens.' } : { text: 'fits now' });
-  const outD4 = await run({ messages: longHistory() });
+  // a model of its own: the refusal teaches the engine this model's size, which the next check reads
+  const SMALL = { ...MODEL, id: 'small-context' };
+  const outD4 = await run({ model: SMALL, messages: longHistory() });
   check('a request refused for its size is summed up and sent again', outD4 === 'fits now' && summaries().length === 1 && mains().length === 2 && mains()[1].messages.length < 40, 'mains ' + mains().length + ', summaries ' + summaries().length);
+  // the next turn on that model sums up before it sends: no request is refused (and resent) for the same size again
+  mock.reset();
+  const outD5 = await run({ model: SMALL, messages: longHistory() });
+  check('a model refused for its size once is summed up below that size from then on', outD5 === 'fits now' && summaries().length === 1 && mains().length === 1 && mains()[0].messages.length < 40, 'mains ' + mains().length + ', summaries ' + summaries().length);
   delete process.env.ZENITH_CHECKPOINT_CHARS; delete process.env.ZENITH_CHECKPOINT_TAIL;
 
   // Stop while the checkpoint is written ends the turn as stopped

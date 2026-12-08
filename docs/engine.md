@@ -36,6 +36,9 @@ alone while it fits. Two steps, the second only when the first is not enough:
    - It is a model call like any other (the same model, the same admission control, the tokens counted). If it fails the turn goes on with the
      history as it was and does not try again in that turn; Stop during it ends the turn as stopped. The window shows "Summing up the earlier
      work", the agent tree "summing up".
+3. **A model's own size, learned.** These limits fit large-context models. A model that refuses a request for its size gets a cap of 85% of
+   that history (never under 16,000 characters) for as long as the app runs: from then on its histories are trimmed at three quarters of the cap,
+   summed up at the cap, and keep a tail of at most 30% of it. A small-context model is refused once, not each time its history grows back.
 
 The ordinary `/compact` command does the same for the whole conversation on request.
 

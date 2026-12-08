@@ -48,7 +48,7 @@ function sizeOf(msgs) {
   }
   return total;
 }
-const compactNeeded = (msgs, force, chars) => Array.isArray(msgs) && msgs.length > 1 && (force || chars === undefined || chars >= CONTEXT_CHARS);
+const compactNeeded = (msgs, force, chars, at = CONTEXT_CHARS) => Array.isArray(msgs) && msgs.length > 1 && (force || chars === undefined || chars >= at);
 const compactParams = (msgs, force, chars) => ({ messages: msgs, force: Boolean(force), contextChars: chars === undefined ? CONTEXT_CHARS : 0 });
 const compactApply = (msgs, res) => { if (!res || !res.changed) return false; msgs.splice(0, msgs.length, ...res.messages); return true; };
 function compact(msgs, force, chars) {
@@ -56,13 +56,26 @@ function compact(msgs, force, chars) {
 }
 // the turn's own: a history at the limit is ~320K characters, every round while it stays there; nothing else
 // touches msgs while the turn waits for it
-async function compactAsync(msgs, force, chars) {
-  return compactNeeded(msgs, force, chars) && compactApply(msgs, await rust.call('codex.history.compact', compactParams(msgs, force, chars)));
+async function compactAsync(msgs, force, chars, at) {
+  return compactNeeded(msgs, force, chars, at) && compactApply(msgs, await rust.call('codex.history.compact', compactParams(msgs, force, chars)));
 }
 const checkpointChars = () => Number(process.env.ZENITH_CHECKPOINT_CHARS) || Math.round(CONTEXT_CHARS * 1.3);
 const checkpointTail = (hard) => (Number(process.env.ZENITH_CHECKPOINT_TAIL) || Math.round(CONTEXT_CHARS * 0.4)) / (hard ? 3 : 1);
+// A model's context, learned from its refusals: a history of n characters refused for its length caps that model
+// at 85% of n. Later rounds (and later turns) compact below three quarters of the cap and sum up at the cap,
+// so a small-context model is not refused, and resent, each time its history grows back.
+const contextCap = new Map(), CAP_FLOOR = 16000;
+const capKey = (o) => (o && o.model ? o.model.provider + '/' + o.model.id : '');
+const capOf = (o) => contextCap.get(capKey(o)) || 0;
+function learnCap(o, chars) {
+  const k = capKey(o), cap = Math.max(CAP_FLOOR, Math.round(chars * 0.85));
+  if (k && chars > 0 && (!contextCap.has(k) || cap < contextCap.get(k))) contextCap.set(k, cap);
+}
+const compactAt = (o) => { const c = capOf(o); return c ? Math.min(CONTEXT_CHARS, Math.round(c * 0.75)) : CONTEXT_CHARS; };
+const checkpointAt = (o) => { const c = capOf(o); return c ? Math.min(checkpointChars(), c) : checkpointChars(); };
 async function checkpoint(o, msgs, hard) {
-  const prep = await rust.call('codex.history.prepare_checkpoint', { messages: msgs, tail: Math.trunc(checkpointTail(hard)) });
+  const c = capOf(o), tail = c ? Math.min(checkpointTail(hard), c * 0.3) : checkpointTail(hard);
+  const prep = await rust.call('codex.history.prepare_checkpoint', { messages: msgs, tail: Math.trunc(tail) });
   if (!prep) return false; if (o.onSumUp) await o.onSumUp();
   const P = require('./harness/prompts.cjs');
   let summary = '';
@@ -195,6 +208,7 @@ async function request(o, make, wire, msgs, hadText, chars) {
         if (cls.effortRefusal && wire.effortOn(req.body) && effIdx < effTries.length - 1) { effIdx++; attempt--; continue; }
         if (res.status === 400 && outIdx < outTries.length - 1 && /max[_ ]?(?:output[_ ]?|completion[_ ]?)?tokens|output.*limit|exceeds.*maximum/i.test(failure)) { outIdx++; attempt--; continue; }
         if (cls.contextLimit) {
+          learnCap(o, sizeOf(msgs));
           if (!squeezed && await compactAsync(msgs, true)) { squeezed = true; attempt--; continue; }
           if (!summed && await checkpoint(o, msgs, true)) { summed = true; attempt--; continue; }
         }
@@ -246,8 +260,8 @@ async function runApi(o, exchange) {
     const last = round === rounds - 1;
     if (last) msgs.push({ role: 'user', content: LAST_ROUND });
     let chars = sizeOf(msgs);
-    if (await compactAsync(msgs, false, chars)) chars = sizeOf(msgs);
-    if (chars >= checkpointChars() && !summaryFailed) { if (await checkpoint(o, msgs, false)) chars = sizeOf(msgs); else summaryFailed = true; }
+    if (await compactAsync(msgs, false, chars, compactAt(o))) chars = sizeOf(msgs);
+    if (chars >= checkpointAt(o) && !summaryFailed) { if (await checkpoint(o, msgs, false)) chars = sizeOf(msgs); else summaryFailed = true; }
     const make = exchange ? null : async (maxOut = MAX_OUT) => {
       const req = await wire.buildAsync({ target, model: o.model.id, system: msgs[0].content, messages: msgs.slice(1), tools: last ? null : tools, maxTokens: maxOut });
       if (o.model.provider === 'opencode-go') req.headers['x-opencode-session'] = String(o.session || ('zenith-' + (o.caller || 'main'))); return req;
