@@ -244,13 +244,14 @@ function brief({ instrument, inst, bars5, now, variant = 'prep', ids = seqIds() 
     if (prevProf.poc !== null) lv.push({ kind: 'prev_poc', p: P(prevProf.poc) }, { kind: 'prev_vah', p: P(prevProf.vah) }, { kind: 'prev_val', p: P(prevProf.val) });
   }
   const levels = lv.sort((a, b) => b.p - a.p).map((x) => ({ id: ids('R', `${x.kind}:${x.p}`), ...x }));
-  const bar = (b) => ({ t: iso(b.t), o: P(b.o), h: P(b.h), l: P(b.l), c: P(b.c), v: Math.round(b.v || 0) });
+  const bar = (b) => [iso(b.t), P(b.o), P(b.h), P(b.l), P(b.c), Math.round(b.v || 0)]; // as bar_columns names them
   const out = {
     ok: true, instrument, variant, as_of: iso(last.t + 5 * MIN), price: P(price), tick,
     atr: { '5m': P(atr5), '15m': P(atr15) }, profile_step: step,
     zones: zs, fvgs: gaps, levels,
     structure: { '15m': structure(b15.slice(-160)), '1h': structure(b60.slice(-160)), '4h': structure(b240.slice(-120)) },
     sideways_15m: sidewaysRun(b15, atr15),
+    bar_columns: ['t', 'o', 'h', 'l', 'c', 'v'],
     bars_15m: b15.slice(-12).map(bar),
     data_note: inst.kind === 'stock' ? 'IEX volume: a slice of the market; judge zone shape, not size. No footprint.' : 'Crypto volume from Alpaca only. No footprint.',
   };

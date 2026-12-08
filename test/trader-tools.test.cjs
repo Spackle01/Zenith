@@ -208,7 +208,10 @@ test('role tools: chart brief, zones and closed bars for the Chart Analyst', asy
   assert.deepEqual(z.zones.map((x) => x.id), b.zones.map((x) => x.id), 'the same ids in both');
   const bars = await harness.call('chart', 'market_bars', { instrument: 'SPY', timeframe: '1h', limit: 5 });
   assert.equal(bars.bars.length, 5);
-  assert.ok(Date.parse(bars.bars[4].t) + 60 * MIN <= f.now(), 'only closed bars');
+  assert.deepEqual(bars.columns, ['t', 'o', 'h', 'l', 'c', 'v']);
+  const [t, o, h, l, c] = bars.bars[4];
+  assert.ok(Date.parse(t) + 60 * MIN <= f.now(), 'only closed bars');
+  assert.ok(l <= Math.min(o, c) && h >= Math.max(o, c), 'one row is one bar in column order');
   assert.equal((await harness.call('chart', 'chart_brief', { instrument: 'GLD' })).ok, false);
   assert.match((await harness.call('chart', 'calendar_events', {})).error, /no tool "calendar_events"/);
 });
