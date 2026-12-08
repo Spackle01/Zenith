@@ -19,6 +19,10 @@ wrote it (`runCalls`):
 
 ## What the history costs
 
+A tool result of 1,500 characters or more that is the same, character for character, as a result still in the history (a file read again that has not
+changed, the same search) goes in as a one-line note pointing at the earlier one: the model has it above, and each copy would be read again with every
+later request. A result that compaction has shortened is no longer the same and comes in full.
+
 A long job keeps every file it read, and the provider's prompt cache keeps the unchanged start of the history cheap, so the history is left
 alone while it fits. Two steps, the second only when the first is not enough:
 

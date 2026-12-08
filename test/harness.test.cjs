@@ -2123,6 +2123,24 @@ app.whenReady().then(async () => {
       out + ' | ' + reqs.map((e) => e.tools.join('+') || '(none)').join(' / ') + ' | ran ' + ran);
   }
 
+  /* ---------- R4. a result already in the history is not sent again ---------- */
+  console.log('\nR4. the same result twice');
+  {
+    fs.writeFileSync(path.join(ws, 'long.txt'), 'a line of the long file\n'.repeat(120));
+    mock.reset();
+    mock.brain = (r) => {
+      if (r.step === 0 || r.step === 1) return { calls: [c('read', { path: 'long.txt' })] };
+      if (r.step === 2) { fs.appendFileSync(path.join(ws, 'long.txt'), 'one more line\n'); return { calls: [c('read', { path: 'long.txt' })] }; }
+      return { text: 'Read it three times.' };
+    };
+    const evSame = await turn([{ role: 'user', content: 'read long.txt' }], 'session-same', { work: 'agent' });
+    const last = mock.log[mock.log.length - 1], toolMsgs = last ? last.messages.filter((m) => m.role === 'tool').map((m) => String(m.content)) : [];
+    check('a file read again unchanged comes as a short note pointing at the earlier result; read after a change it comes in full',
+      !errorOf(evSame) && toolMsgs.length === 3 && toolMsgs[0].length > 2500 && /^\[Zenith: the same result, character for character, as an earlier read result/.test(toolMsgs[1]) &&
+      /the file has not changed since/.test(toolMsgs[1]) && toolMsgs[1].length < 300 && /one more line/.test(toolMsgs[2]),
+      errorOf(evSame) + ' | ' + toolMsgs.map((t) => t.length + ':' + t.slice(0, 80)).join(' || '));
+  }
+
   /* ---------- R2. OpenAI's own API gets a cache key per conversation ---------- */
   console.log('\nR2. prompt cache key');
   {

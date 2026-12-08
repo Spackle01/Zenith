@@ -293,11 +293,31 @@ async function runApi(o, exchange) {
     const { assistant } = prepared;
     msgs.push(assistant);
     const results = await runCalls(o, prepared, () => msgs);
-    assistant.tool_calls.forEach((c, n) => msgs.push({ role: 'tool', tool_call_id: c.id, content: typeof results[n] === 'string' ? results[n] : JSON.stringify(results[n]) }));
+    const texts = results.map((x) => (typeof x === 'string' ? x : JSON.stringify(x)));
+    sameAsBefore(msgs, assistant.tool_calls, texts);
+    assistant.tool_calls.forEach((c, n) => msgs.push({ role: 'tool', tool_call_id: c.id, content: texts[n] }));
     const shown = vision.take(o.caller);
     if (shown.length) msgs.push(await seeing(o, shown));
   }
   return out;
+}
+// A long tool result that is the same, character for character, as one still in the history (a file read again that
+// has not changed, the same search) is not sent a second time: the model has it above, and every copy would be read
+// again with each later request. A result that compaction shortened is no longer the same and comes in full.
+const SAME_MIN = 1500;
+function sameAsBefore(msgs, calls, texts) {
+  if (!texts.some((t) => t && t.length >= SAME_MIN)) return;
+  const names = new Map(), seen = new Map();
+  for (const m of msgs) {
+    if (m.role === 'assistant' && Array.isArray(m.tool_calls)) for (const c of m.tool_calls) names.set(c.id, c.function && c.function.name);
+    else if (m.role === 'tool' && typeof m.content === 'string' && m.content.length >= SAME_MIN) seen.set(m.content, names.get(m.tool_call_id) || 'tool');
+  }
+  texts.forEach((t, n) => {
+    if (!t || t.length < SAME_MIN || !seen.has(t)) return;
+    const name = calls[n] && calls[n].function ? calls[n].function.name : 'tool';
+    texts[n] = '[Zenith: the same result, character for character, as an earlier ' + seen.get(t) + ' result that is still above in this conversation (nothing changed since): read it there. ' + t.length + ' characters, not repeated.]';
+    if (name === 'read' || seen.get(t) === 'read') texts[n] = texts[n].replace('nothing changed since', 'the file has not changed since');
+  });
 }
 async function runCalls(o, { assistant, inputs, invalid }, history) {
   const calls = assistant.tool_calls, results = new Array(calls.length), one = (n) => inputs[n] ? o.callTool(calls[n].function.name, inputs[n], o.signal, { history }) : invalid;
