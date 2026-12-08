@@ -73,13 +73,24 @@ function learnCap(o, chars) {
 }
 const compactAt = (o) => { const c = capOf(o); return c ? Math.min(CONTEXT_CHARS, Math.round(c * 0.75)) : CONTEXT_CHARS; };
 const checkpointAt = (o) => { const c = capOf(o); return c ? Math.min(checkpointChars(), c) : checkpointChars(); };
-async function checkpoint(o, msgs, hard) {
+// A model whose answers report prompt-cache reads keeps the conversation cached between requests.
+const cachingModels = new Set();
+// Where the provider caches, the checkpoint is asked for at the end of the conversation as it stands: the whole
+// history is read from the cache (a tenth of the price, and quick), whole rather than as a transcript with every tool
+// result cut to 700 characters, and in the agent's own words. Elsewhere, or when that answer is not a checkpoint, a
+// transcript of the part to replace goes to a fresh request, as before.
+const SUM_UP_HERE = (P) => P.COMPACT.replace('Condense the conversation in the message below', 'Stop working for this one answer: condense this whole conversation') + '\n\nWrite the checkpoint now, as text, without calling a tool.';
+async function checkpoint(o, msgs, hard, here) {
   const c = capOf(o), tail = c ? Math.min(checkpointTail(hard), c * 0.3) : checkpointTail(hard);
   const prep = await rust.call('codex.history.prepare_checkpoint', { messages: msgs, tail: Math.trunc(tail) });
   if (!prep) return false; if (o.onSumUp) await o.onSumUp();
   const P = require('./harness/prompts.cjs');
   let summary = '';
-  try {
+  if (here && !hard && !c && cachingModels.has(capKey(o))) {
+    try { summary = String(await here(SUM_UP_HERE(P)) || '').trim(); } catch (e) { if (o.signal.aborted || (e && e.aborted)) throw new Aborted(); }
+    if (summary.length < 80) summary = '';
+  }
+  if (!summary) try {
     summary = String(await turn({
       model: o.model, sys: P.COMPACT, messages: [{ role: 'user', content: prep.prompt }],
       caller: (o.caller || 'agent') + '-checkpoint', session: (o.session || 'x') + '-checkpoint', signal: o.signal, tools: null,
@@ -225,7 +236,7 @@ async function request(o, make, wire, msgs, hadText, chars) {
         if (cls.effortRefusal && wire.effortOn(req.body) && effIdx < effTries.length - 1) { effIdx++; attempt--; continue; }
         if (res.status === 400 && outIdx < outTries.length - 1 && /max[_ ]?(?:output[_ ]?|completion[_ ]?)?tokens|output.*limit|exceeds.*maximum/i.test(failure)) { outIdx++; attempt--; continue; }
         if (cls.contextLimit) {
-          learnCap(o, sizeOf(msgs));
+          learnCap(o, sizeOf(msgs)); if (o.summingUp) throw fatal(failure);
           if (!squeezed && await compactAsync(msgs, true)) { squeezed = true; attempt--; continue; }
           if (!summed && await checkpoint(o, msgs, true)) { summed = true; attempt--; continue; }
         }
@@ -269,6 +280,20 @@ async function runApi(o, exchange) {
   let tools = schemas(), system = withInstructions(o.sys);
   const msgs = await rust.call('codex.history.prepare', { system, messages: o.messages }), rounds = Math.max(2, Number(o.maxRounds) || MAX_ROUNDS);
   let out = '', summaryFailed = false;
+  // The last round keeps the tools: they come first in what the provider caches, and Anthropic refuses a history
+  // with tool calls in it when no tools are defined. The message above asks for the answer; calls are not run.
+  const makeOf = (list) => async (maxOut = MAX_OUT) => {
+    const req = await wire.buildAsync({ target, model: o.model.id, system: list[0].content, messages: list.slice(1), tools, maxTokens: maxOut });
+    if (o.model.provider === 'opencode-go') req.headers['x-opencode-session'] = String(o.session || ('zenith-' + (o.caller || 'main')));
+    const cacheKey = cacheKeyFor(req.url, o); if (cacheKey) req.body.prompt_cache_key = cacheKey; return req;
+  };
+  // The checkpoint asked for on the conversation as the provider has it cached: same tools, system and history, one
+  // message more. Nothing of it is shown, and a call in the answer is not run.
+  const sumUpHere = exchange ? null : async (ask) => {
+    const here = [...msgs, { role: 'user', content: ask }];
+    const r = await request({ ...o, onText: () => {}, onThink: () => {}, onRetry: null, replay: true, summingUp: true }, makeOf(here), wire, here, false);
+    return r.text;
+  };
   for (let round = 0; round < rounds; round++) {
     const nextDefs = round > 0 && definitions ? listToolsFor(o.caller) : definitions;
     const sig = sigOf(nextDefs);
@@ -278,15 +303,10 @@ async function runApi(o, exchange) {
     if (last) msgs.push({ role: 'user', content: LAST_ROUND });
     let chars = sizeOf(msgs);
     if (await compactAsync(msgs, false, chars, compactAt(o))) chars = sizeOf(msgs);
-    if (chars >= checkpointAt(o) && !summaryFailed) { if (await checkpoint(o, msgs, false)) chars = sizeOf(msgs); else summaryFailed = true; }
-    const make = exchange ? null : async (maxOut = MAX_OUT) => {
-      // The last round keeps the tools: they come first in what the provider caches, and Anthropic refuses a history
-      // with tool calls in it when no tools are defined. The message above asks for the answer; calls are not run.
-      const req = await wire.buildAsync({ target, model: o.model.id, system: msgs[0].content, messages: msgs.slice(1), tools, maxTokens: maxOut });
-      if (o.model.provider === 'opencode-go') req.headers['x-opencode-session'] = String(o.session || ('zenith-' + (o.caller || 'main')));
-      const cacheKey = cacheKeyFor(req.url, o); if (cacheKey) req.body.prompt_cache_key = cacheKey; return req;
-    };
+    if (chars >= checkpointAt(o) && !summaryFailed) { if (await checkpoint(o, msgs, false, sumUpHere)) chars = sizeOf(msgs); else summaryFailed = true; }
+    const make = exchange ? null : makeOf(msgs);
     const r = exchange ? await exchange(o, { msgs, system: msgs[0].content, tools: last ? null : definitions, chars }) : await request(o, make, wire, msgs, Boolean(out), chars);
+    if (r.usage && Number(r.usage.cached) > 0) cachingModels.add(capKey(o));
     if (r.text) out += (out ? '\n\n' : '') + r.text;
     if (!r.calls.length || last) { if (o.onHistory) o.onHistory([...msgs.slice(1), { role: 'assistant', content: r.text || out || '(no report)' }]); return out; }
     const prepared = rust.callSync('codex.engine.prepare_tool_round', { response: r, round });

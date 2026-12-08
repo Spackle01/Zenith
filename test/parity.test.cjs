@@ -186,6 +186,33 @@ app.whenReady().then(async () => {
   check('Stop while the checkpoint is written ends the turn as stopped', (await stopped2) === 'aborted');
   delete process.env.ZENITH_CHECKPOINT_CHARS; delete process.env.ZENITH_CHECKPOINT_TAIL;
 
+  // a provider that reports cache reads is asked for the checkpoint on the conversation it has cached: the same
+  // system, tools and history, one message more; the checkpoint then replaces the same early part as before
+  process.env.ZENITH_CHECKPOINT_CHARS = '20000'; process.env.ZENITH_CHECKPOINT_TAIL = '6000';
+  const CACHING = { ...MODEL, id: 'caching-1' }, CACHED = { prompt_tokens: 1000, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 900 } };
+  const isHere = (r) => /^Stop working for this one answer: condense this whole conversation/.test(String(r.last || ''));
+  const heres = () => mock.log.filter((e) => /Stop working for this one answer/.test(String((e.messages[e.messages.length - 1] || {}).content || '')));
+  mock.reset();
+  mock.brain = () => ({ text: 'warm', usage: CACHED });
+  await run({ model: CACHING });
+  mock.reset();
+  mock.brain = (r) => (isSummary(r) ? { text: SUMMARY } : isHere(r) ? { text: SUMMARY.replace('SUMMARY-MARK', 'HERE-MARK'), usage: CACHED } : { text: 'carrying on', usage: CACHED });
+  const outE = await run({ model: CACHING, messages: longHistory() });
+  const hereReq = heres()[0], afterHere = mains().filter((e) => !heres().includes(e))[0];
+  check('with a caching provider the checkpoint is asked for on the cached conversation, not in a fresh request', outE === 'carrying on' && summaries().length === 0 && heres().length === 1
+    && hereReq.sys === 'You are a test agent.' && hereReq.tools.length === 1 && hereReq.messages.length === longHistory().length + 1 && /Write the checkpoint now, as text/.test(hereReq.messages[hereReq.messages.length - 1].content),
+    'summaries ' + summaries().length + ', heres ' + heres().length + (hereReq ? ', sys ' + hereReq.sys.slice(0, 30) + ', n ' + hereReq.messages.length : ''));
+  check('and that checkpoint replaces the early part, with the task and the newest messages kept', afterHere && afterHere.messages[0].content === 'THE TASK: build the dashboard.'
+    && /<checkpoint>\n## Request and intent\n- HERE-MARK/.test(afterHere.messages[1].content) && /LATE-USER/.test(afterHere.messages[afterHere.messages.length - 1].content) && afterHere.messages.length < 20 && pairsIntact(afterHere.messages),
+    afterHere && JSON.stringify(afterHere.messages.map((m) => m.role + ':' + String(m.content).slice(0, 24))));
+  // an answer there that is no checkpoint (a tool call) falls back to the fresh request
+  mock.reset();
+  mock.brain = (r) => (isSummary(r) ? { text: SUMMARY } : isHere(r) ? { calls: [c('read', { n: 1 })], usage: CACHED } : { text: 'carrying on', usage: CACHED });
+  const outE2 = await run({ model: CACHING, messages: longHistory(), callTool: async () => { throw new Error('a call in the checkpoint answer must not run'); } });
+  check('a checkpoint answer that is a tool call is not run, and the fresh request writes it instead', outE2 === 'carrying on' && heres().length === 1 && summaries().length === 1
+    && /SUMMARY-MARK/.test(mains().filter((e) => !heres().includes(e))[0].messages[1].content), 'heres ' + heres().length + ', summaries ' + summaries().length);
+  delete process.env.ZENITH_CHECKPOINT_CHARS; delete process.env.ZENITH_CHECKPOINT_TAIL;
+
   /* ---------- the real chat pipeline: notes for agents, and the card of what a turn changed ---------- */
   const catalog = require('../app/catalog.cjs');
   catalog.roster = async () => [];
