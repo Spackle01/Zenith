@@ -114,6 +114,12 @@ does once; skills and presets lost what a model does anyway and what another tex
   and said so in the result; a `path` inside one still searches it); a `job_output` poll on an 8 MiB shell buffer
   3 800 → 0.3 ms; a cold `page_check` 5 721 → 1 715 ms (the `about:blank` pre-load that stalled in an offscreen window is
   gone) and the hidden browser slots write at most three scratch pages.
+- **Page checks wait for the page, not the clock.** Without `wait_ms`, `page_check` and `page_audit` read a page once it has
+  settled instead of after a fixed 1.5 s: no request in flight (CDP Network), no short timer pending (a preload counts
+  `setTimeout` up to 2 s, `page-check-preload.cjs`), no finite animation or transition running, fonts and images loaded,
+  and the DOM unchanged over two looks 100 ms apart; at least 300 ms, at most the default. A still page 1 600 → 430 ms,
+  a page that starts on a 700 ms timer is read after it (~1 000 ms), a 0.8 s fade after it ends. An endless loop of
+  timers or animations keeps the old full wait.
 
 ## Start
 

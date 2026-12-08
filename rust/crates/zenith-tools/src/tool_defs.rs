@@ -361,7 +361,7 @@ const RAW_VIEW: &str = r##"[
         },
         "wait_ms": {
           "type": "integer",
-          "description": "Ms to wait before evaluating (default 1500).",
+          "description": "Ms to wait before evaluating (default: until the page settles, at most 1500).",
           "minimum": 0,
           "maximum": 15000
         },
@@ -427,7 +427,7 @@ const RAW_VIEW: &str = r##"[
         },
         "wait_ms": {
           "type": "integer",
-          "description": "Wait ms per view (default 1500).",
+          "description": "Wait ms per view (default: until it settles, at most 1500).",
           "minimum": 0,
           "maximum": 8000
         }

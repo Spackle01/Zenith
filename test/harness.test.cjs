@@ -1377,6 +1377,17 @@ app.whenReady().then(async () => {
   const ph = await harness.call('main', 'page_check', { html: '<script src="vals.js"></script><script>window.v = SHARED.STEM_TOP[1];</script>', expression: 'v', wait_ms: 200 });
   const phj = json(ph);
   check('page_check tries a page given as text, with the workspace files in reach, and leaves nothing behind', phj && phj.loaded === true && phj.value === 0.55 && !phj.errors.length && !fs.readdirSync(ws).some((n) => /zenith-check/.test(n)), typeof ph === 'string' ? ph.slice(0, 400) : JSON.stringify(ph));
+  {
+    // without wait_ms a page is read once it settles: a static one well before the fixed 1.5 s, one that starts on a
+    // short timer or runs a fade only after that has happened
+    const timed = async (args) => { const t0 = Date.now(), r = json(await harness.call('main', 'page_check', args)); return { r, ms: Date.now() - t0 }; };
+    const fixed = await timed({ html: '<h1>Still</h1>', wait_ms: 1500 }), quick = await timed({ html: '<h1>Still</h1>' });
+    const late = await timed({ html: '<body><script>setTimeout(() => { window.v = 7; document.body.append("ready"); }, 700);</script></body>', expression: 'v' });
+    const fade = await timed({ html: '<h1 id="h" style="transition:opacity .8s">Hi</h1><script>requestAnimationFrame(() => requestAnimationFrame(() => { h.style.opacity = "0.2"; }));</script>', expression: 'Number(getComputedStyle(h).opacity)' });
+    check('without wait_ms page_check reads a still page as soon as it settles, and waits for a short timer and a fade',
+      quick.r && quick.r.loaded === true && quick.ms < fixed.ms - 600 && late.r && late.r.value === 7 && fade.r && fade.r.value === 0.2,
+      JSON.stringify({ fixed: fixed.ms, quick: quick.ms, late: [late.ms, late.r && late.r.value], fade: [fade.ms, fade.r && fade.r.value] }));
+  }
   fs.writeFileSync(path.join(ws, 'deck.html'), '<!doctype html><title>Deck</title><style>body{margin:0;background:#101820;color:#f2f2f2;font:24px Georgia}section{display:none;width:100vw;height:100vh;overflow:hidden}section.on{display:block}.box{width:200px;height:40px;overflow:hidden;white-space:nowrap}.faint{color:#1a2630}</style>' +
     '<section id="s1"><h1>One clear slide</h1><p>With a readable line of text.</p></section>' +
     '<section id="s2"><div class="box">This sentence is far too long for the small box it sits in</div><p class="faint">Hard to read</p></section>' +
