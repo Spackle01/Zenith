@@ -100,7 +100,9 @@ module.exports = {
     if (!root) return '';
     let info; try { info = workspace.inspectWorkspace(root); } catch (e) { return ''; }
     if (!info || !info.ok || !info.totalFiles) return '';
-    return '# The design workspace now (inspect_workspace refreshes this)\n' + workspace.summarizeWorkspaceInspection(info);
+    const note = '# The design workspace now (inspect_workspace refreshes this)\n' + workspace.summarizeWorkspaceInspection(info);
+    // unchanged since the history last carried it: the model has it already
+    return typeof ctx.seen === 'function' && ctx.seen(note) ? '' : note;
   },
   isLooking: (name, args) => tools.isLooking(name, args),
   parallel: (name, args) => tools.isLooking(name, args),

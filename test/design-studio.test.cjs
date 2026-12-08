@@ -177,9 +177,10 @@ app.whenReady().then(async () => {
       const plan = prompt.systemPrompt({ plan: true }, null, {});
       check('plan mode leaves out the resource list and the build sections', /read-only planning/.test(plan) && !/Concrete scaffolds/.test(plan));
       const note = ds.requestNote({}, { root: ws }), emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ds-empty-'));
-      check('each request carries the design view of the workspace, so the first round needs no inspect_workspace',
+      check('each request carries the design view of the workspace, so the first round needs no inspect_workspace, unless the history carries the same view already',
         /^# The design workspace now/.test(note) && /Entry candidates:/.test(note) && /DESIGN\.md:/.test(note) &&
         ds.requestNote({}, { root: emptyDir }) === '' && ds.requestNote({}, {}) === '' &&
+        ds.requestNote({}, { root: ws, seen: (t) => t === note }) === '' && ds.requestNote({}, { root: ws, seen: () => false }) === note &&
         !/Prefer `inspect_workspace` first/.test(plain) && /carries the design workspace summary/.test(plain), note.slice(0, 300));
     });
 
