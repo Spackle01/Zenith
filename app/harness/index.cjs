@@ -12,7 +12,7 @@ const {
   brain, brainTools, brainPrompt, brainTasks, plugins, pluginTools, designTools, skillTools, managerTools,
   S, TODO, GOAL_SET, GOAL, PRESENT, ASK_USER, REQUEST_WORKSPACE, READ_ONLY, spillDir, attachmentsDir, rel, cut,
 } = shared;
-const state = { root: null, scratch: false, access: 'turbo', approver: null, questioner: null, sink: () => {}, brain: false, studio: 'base', work: 0, brainBase: 0, toolsRev: 0, unlocked: new Set() }, todos = new Map();
+const state = { root: null, scratch: false, access: 'turbo', approver: null, questioner: null, sink: () => {}, brain: false, studio: 'base', work: 0, brainBase: 0, toolsRev: 0, unlocked: new Set(), started: new Map(), own: new Map(), browserUsers: new Set() }, todos = new Map();
 const skillTurn = { active: new Map(), misses: new Set(), tools: new Set(), mutated: false };
 const MUTATING_FS = new Set(['write', 'edit', 'apply_patch', 'delete', 'move']);
 // Tools offered only once the work needs them (assembleDefs): the conversation turns them on up front (chat.rs
@@ -77,7 +77,7 @@ function assembleDefs(env, role, opts = {}) {
       role === 'main' && !opts.report ? (noFolder ? [ASK_USER, REQUEST_WORKSPACE] : [ASK_USER]) : [],
     );
   }
-  const bDefs = !scoped || opts.browser || browserTools.isOpen() ? browserTools.defs : browserTools.openDef;
+  const bDefs = !scoped || opts.browser || (env.browserOpen ? env.browserOpen() : browserTools.isOpen()) ? browserTools.defs : browserTools.openDef;
   // page_check/page_audit check pages: offered for web work, or once an agent writes a page (unlockFrom)
   const pages = !scoped || opts.web || has(env, 'page_check') ? t.view.defs : [];
   list = list.concat(shellDefs(env, t.shell), pages, t.images.defs, t.web.defs, bDefs, plugins.defs(), env.brain ? [] : [TODO]); if (env.brain) list = list.concat(brainTools.defsFor(true));
@@ -106,7 +106,21 @@ function assembleDefs(env, role, opts = {}) {
   if (role === 'main' && opts.goal) list.push(GOAL); return list;
 }
 const globalTools = { files, shell, view, images, web };
-const defsFor = (role, opts = {}) => assembleDefs({ studio: state.studio, brain: state.brain, scratch: state.scratch, root: state.root, tools: globalTools, team: true, unlocked: state.unlocked }, role, opts);
+// A manager's or worker's gated tools (GATED, job tools, the browser beyond browser_open) are those turned on when it
+// started, by anyone, and those it turned on itself since: one agent writing a page or opening a tab must not change
+// every other agent's tool list mid-run, since tools come first in what a provider caches and each of them would
+// send its whole conversation again uncached. An agent that starts later (Kritik after the builders) gets what the
+// team turned on by then. The lead keeps the team's (its final page check), and the conversation the union.
+const agentGates = (agent) => {
+  if (!agent || agent === 'main') return {};
+  let start = state.started.get(agent);
+  if (!start) state.started.set(agent, start = { unlocked: new Set(state.unlocked), browser: browserTools.isOpen() });
+  const own = state.own.get(agent), unlocked = own && own.size ? new Set([...start.unlocked, ...own]) : start.unlocked;
+  return { unlocked, browserOpen: () => browserTools.isOpen() && (start.browser || state.browserUsers.has(agent)) };
+};
+const gatesKey = (agent) => { const g = agentGates(agent); return g.unlocked ? [...g.unlocked].sort().join(',') + '|' + (g.browserOpen() ? 1 : 0) : ''; };
+const defsFor = (role, opts = {}) => assembleDefs({ studio: state.studio, brain: state.brain, scratch: state.scratch, root: state.root, tools: globalTools, team: true, unlocked: state.unlocked,
+  ...(opts.gateAgent ? agentGates(opts.gateAgent) : {}) }, role, opts);
 const describe = (name, args) => rust.callSync('harness.describe', { studio: state.studio, name: String(name || ''), args: args || {} });
 const isLooking = (name, args) => rust.callSync('harness.is_looking', { studio: state.studio, name: String(name || ''), args: args || {} });
 // a result over 40K characters is cut and the rest spilled to a file, off the main thread (shell output can be megabytes);
@@ -114,7 +128,9 @@ const isLooking = (name, args) => rust.callSync('harness.is_looking', { studio: 
 const fit = (result) => (typeof result !== 'string' || result.length <= 40000 ? result : rust.call('harness.fit', { text: result, spillFile: path.join(spillDir(), 'tool-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7) + '.txt') }));
 async function call(agent, name, args, signal) {
   const result = await callInner(agent, name, args, signal);
-  if (unlockFrom(state.unlocked, name, args, result)) state.toolsRev++; // the swarm's tool lists are cached by this
+  let own = state.own.get(agent); if (!own) state.own.set(agent, own = new Set());
+  // the swarm's tool lists are cached by toolsRev
+  if (unlockFrom(state.unlocked, name, args, result) | unlockFrom(own, name, args, result)) state.toolsRev++;
   return result;
 }
 async function callInner(agent, name, args, signal) {
@@ -134,9 +150,10 @@ async function callInner(agent, name, args, signal) {
       if (grp.defs.some((d) => d.name === name)) return fit(await (extra ? grp.call(agent, name, a, signal) : grp.call(agent, name, a)));
     }
     if (browserTools.NAMES.has(name)) {
-      const wasOpen = browserTools.isOpen();
+      const wasOpen = browserTools.isOpen(), wasUser = state.browserUsers.has(agent);
       const out = fit(await browserTools.call(agent, name, a, { approve: askUser }));
-      if (browserTools.isOpen() !== wasOpen) state.toolsRev++;
+      state.browserUsers.add(agent);
+      if (browserTools.isOpen() !== wasOpen || !wasUser) state.toolsRev++;
       return out;
     }
     if (decisionTools.enabled() && decisionTools.defs.some((d) => d.name === name)) return fit(await decisionTools.call(name, a));
@@ -442,14 +459,15 @@ module.exports = {
   setRoot: (p, opts) => { state.root = p || null; state.scratch = Boolean(p && opts && opts.scratch); files.forgetGrants(); images.forgetGrants(); },
   root: () => state.root,
   isScratch: () => state.scratch,
-  toolsRevision: () => state.toolsRev,
+  toolsRevision: () => state.toolsRev, gatesKey,
   setBrain: (on) => { state.brain = on === true; state.work = 0; state.brainBase = brain.writeCount(); },
   // once per team turn (chat.cjs): the tools turned on are the ones the conversation turned on so far (keep), none
   // for a new one
   resetSkillTracking: (keep) => {
     skillTurn.active.clear(); skillTurn.misses.clear(); skillTurn.tools.clear(); skillTurn.mutated = false;
     const next = Array.isArray(keep) ? keep.filter((n) => typeof n === 'string') : [];
-    if (state.unlocked.size || next.length) { state.unlocked.clear(); next.forEach((n) => state.unlocked.add(n)); state.toolsRev++; }
+    if (state.unlocked.size || next.length) { state.unlocked.clear(); next.forEach((n) => state.unlocked.add(n)); }
+    state.started.clear(); state.own.clear(); state.browserUsers.clear(); state.toolsRev++;
   },
   skillTracking: () => ({ active: [...skillTurn.active.values()], misses: [...skillTurn.misses], tools: [...skillTurn.tools], mutated: skillTurn.mutated }),
   brainStats: () => ({ work: state.work, wrote: brain.writeCount() - state.brainBase }),

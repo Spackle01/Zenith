@@ -1659,6 +1659,17 @@ app.whenReady().then(async () => {
   check('a turn can start with the tools its conversation turned on before (team and one-agent harness)',
     keptTurn.includes('page_check') && keptTurn.includes('page_audit') && keptSession.includes('page_check') && !namesOf('main', { scoped: true }).includes('page_check'),
     JSON.stringify({ keptTurn, keptSession }));
+  // in a team, one agent's page does not change the tools of an agent at work (tools come first in what a provider
+  // caches): the writer gets the page checks from its next round, an agent that starts later from its first, the lead too
+  const gated = (agent) => namesOf('worker', { scoped: true, design: true, gateAgent: agent });
+  const runningBefore = gated('m1.w1'), writerBefore = gated('m1.w2');
+  await harness.call('m1.w2', 'write', { path: 'gate/b.html', content: '<!doctype html><title>b</title>' });
+  const runningAfter = gated('m1.w1'), writerAfter = gated('m1.w2'), later = gated('m1.w3'), leadAfter = namesOf('main', { scoped: true, gateAgent: 'main' });
+  harness.resetSkillTracking();
+  check('a page one team agent writes turns the page checks on for it, the agents that start later and the lead, not for one already at work',
+    runningBefore.join() === runningAfter.join() && !runningAfter.includes('page_check') && !writerBefore.includes('page_check') && writerAfter.includes('page_check')
+      && later.includes('page_check') && later.includes('page_audit') && leadAfter.includes('page_check'),
+    JSON.stringify({ runningAfter: runningAfter.includes('page_check'), writerAfter: writerAfter.includes('page_check'), later: later.includes('page_check'), lead: leadAfter.includes('page_check') }));
   // Through the chat: a page written in one turn keeps the page checks in the next turn of the same conversation, so
   // the tool list, which comes first in every request, does not shrink back and drop the history's prompt cache.
   mock.brain = (r) => (r.who !== 'lead' ? { text: 'unexpected helper' } : r.step === 0 && /write the gate/.test(r.last) ? { calls: [c('write', { path: 'gate/index.html', content: '<!doctype html><title>gate</title>' })] } : { text: 'Done.' });

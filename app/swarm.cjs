@@ -104,7 +104,8 @@ function toolsEntry(caller) {
   const { grant } = inf.toolCache;
   // every agent's tools also depend on what the conversation asked for (chat.rs Scope), which the orchestrator's key leaves out
   const noTeam = caller === 'main' && !inf.hasTeam;
-  const key = inf.toolCache.key + '|' + SCOPE_KEYS.map((k) => (mainOpts[k] ? 1 : 0)).join('') + (noTeam ? '|noteam' : '');
+  // and on what this agent turned on itself (harness agentGates)
+  const key = inf.toolCache.key + '|' + SCOPE_KEYS.map((k) => (mainOpts[k] ? 1 : 0)).join('') + (noTeam ? '|noteam' : '') + '|' + harness.gatesKey(caller);
   let hit = toolsCache.get(key);
   if (!hit) {
     // Managers and workers get browser_open until a tab is open (then all browser tools, as for the lead);
@@ -112,7 +113,7 @@ function toolsEntry(caller) {
     // system (the orchestrator's pages flag: not research, writing, backend, tidy or efficiency). The page checks
     // and skill_save follow the conversation, as for the lead, or the agent's own work (harness unlockFrom).
     const base = caller === 'main' ? mainOpts : { delegate: f.delegate, architect: f.architect, early: f.early, coach: f.coach, portion: f.portion, commands: f.commands, scoped: true, design: f.pages !== false || Boolean(mainOpts.design), web: mainOpts.web, skills: mainOpts.skills, saveDesign: mainOpts.saveDesign, skillWriter: f.skillWriter };
-    const all = harness.defsFor(inf.role, { ...base, decision: f.decision, grant }), defs = noTeam ? all.filter((d) => !TEAM_LATER.has(d.name)) : all;
+    const all = harness.defsFor(inf.role, { ...base, decision: f.decision, grant, gateAgent: caller }), defs = noTeam ? all.filter((d) => !TEAM_LATER.has(d.name)) : all;
     hit = { defs, names: new Set(defs.map((d) => d.name)) }; toolsCache.set(key, hit);
   }
   return hit;
