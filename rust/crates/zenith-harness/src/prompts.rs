@@ -367,7 +367,7 @@ pub fn brain_prompt_text(
             "Your list was made for you and is your plan: your brief shows it with your items, so start from there (brain_tasks rereads it later). Before spawning, brain_task add one item per independently buildable piece, with its check. Spawn in one step, each task naming its items (\"Do T3 and T4 in [[your list]]\"); use needs for items with prerequisites (after T3). Spawns without numbers get their own line. Assign, drop or tick additions from workers. Zenith flags unowned items when you wait. Tick your verified items and reread the list before reporting.",
         ),
         "worker" => Some(
-            "Your items are in your manager's list (your brief names it). Claim them with brain_task; mark done with a verified result or block with reason. Add missing work for your manager to assign. Reread before reporting.",
+            "Your items are in your manager's list (your brief names them); Zenith marks them started as you begin, so do not claim them again. Mark each done with a verified result or block it with the reason; claim any other item before you take it. Add missing work for your manager to assign. Reread before reporting.",
         ),
         "solo" => Some(
             "Search the brain for the task's subject before starting substantial work. Reuse a matching task list or start one with brain_task_plan. Claim each item before starting and mark it done with proof, blocked with a reason, or drop it if no longer needed. Record reusable findings and decisions in the brain as you work.",

@@ -1952,13 +1952,14 @@ app.whenReady().then(async () => {
       return { calls: [c('subagent_wait', { timeout: 30 })] };
     }
     if (r.name === 'Slide writer') {
-      if (r.step === 0) return { calls: [c('brain_task', { action: 'claim', ids: ['T2', 'T3'] })] };
+      if (r.step === 0) { try { const bd = fs.readdirSync(path.join(ws2, 'Brains'))[0]; writerStartList = file2('Brains/' + bd + '/Tasks/Deck builder.md') || ''; } catch (e) {} return { calls: [c('brain_task', { action: 'claim', ids: ['T2', 'T3'] })] }; }
       if (r.step === 1) return { calls: [c('write', { path: 'slides.html', content: '<h1>Seahorses</h1>' })] };
       if (r.step === 2) return { calls: [c('brain_task', { action: 'done', ids: ['T2'], result: 'slides.html has the title slide' })] };
       return { text: 'Wrote slides.html.' };
     }
     return { text: 'unexpected agent' };
   };
+  let writerStartList = '';
   const evR = await turn([{ role: 'user', content: 'make me a seahorse deck' }], 'session-r', { brain: true });
   const brainDir = fs.existsSync(path.join(ws2, 'Brains')) ? fs.readdirSync(path.join(ws2, 'Brains'))[0] : '';
   const leadR = mock.log.filter((e) => e.who === 'lead')[0];
@@ -1997,6 +1998,10 @@ app.whenReady().then(async () => {
   check('a worker\'s brief carries its list and its items; claiming took them before the work began',
     writerR && /T2 Write the title slide @m1\.w1/.test(writerR.messages[0].content) && /\[\[Deck builder\]\]/.test(writerR.messages[0].content) && toolTexts('m1.w1').some((t) => /^Took T2, T3/.test(t)),
     writerR ? writerR.messages[0].content.slice(0, 700) : 'no worker');
+  check('a worker\'s items are already started when its first request goes out, and its brief says so (no claim round needed)',
+    /- \[\/\] T2 Write the title slide @m1\.w1/.test(writerStartList) && /- \[\/\] T3 Write the facts slide @m1\.w1/.test(writerStartList) &&
+    writerR && /marked started for you as you begin/.test(writerR.messages[0].content) && /do not claim them again/.test(writerR.sys),
+    writerStartList);
   check('what an agent left open is closed with its report, and the manager\'s tick shows',
     /- \[x\] T3 Write the facts slide @m1\.w1.* → Wrote slides\.html/.test(listText) && /- \[x\] T1 deck\.html exists @m1 → slides\.html written by the worker/.test(listText) && /- \[x\] T1 \[\[Deck builder\]\].*@m1 → /.test(jobText),
     listText + ' || ' + jobText);

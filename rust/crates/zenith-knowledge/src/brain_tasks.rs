@@ -1769,7 +1769,7 @@ pub fn brief(project: &Path, st: &TasksState, agent: &str) -> String {
         lines.push(if keeper {
             "Your items:".to_string()
         } else {
-            "Your items (claim each before you start it):".to_string()
+            "Your items (marked started for you as you begin; tick each done with its checked result):".to_string()
         });
         for it in mine.into_iter().take(12) {
             lines.push(item_text(it));
